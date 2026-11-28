@@ -5,7 +5,9 @@ import { SECURITY_POLICY } from '../config/policy.mjs';
 import { decodeHashedManifest, sha256File, verifyCycloneDxDocument } from './image-evidence-integrity.mjs';
 import { imageSbomIdentityBindings, isImageSbomIdentityProperty } from './image-sbom-identity.mjs';
 import { parseDockerImageInspect, verifyImageEngineBinding } from './image-identity.mjs';
-import { expectedScanCategories } from './image-scan-contract.mjs';
+import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
+import { expectedPackageEcosystems, expectedScanCategories } from './image-scan-contract.mjs';
+import { validateTrivyVulnerabilityRecord } from '../scanners/trivy-vulnerability-report.mjs';
 
 const [inventoryPathArgument, artifactsPathArgument] = process.argv.slice(2);
 if (!inventoryPathArgument || !artifactsPathArgument || process.argv.length !== 4) {
@@ -241,6 +243,21 @@ for (const expected of inventory.expectedArtifacts) {
     failUnless(evidence.buildxConfigDigest === evidence.dockerEngineConfigDigest
       && /^[a-f0-9]{64}$/.test(evidence.buildxOciArchiveSha256 ?? ''),
     `${expected.artifactName}: hashed OCI export does not bind the Docker Engine config identity.`);
+    try {
+      const rawIdentity = verifyOciIdentityEvidence({
+        identityEvidence: evidence.buildxOciIdentity,
+        expectedRef,
+        expectedPlatform: expected.expectedPlatform,
+        metadata: buildxMetadata,
+        actionDigest: evidence.buildxActionDigest,
+      });
+      failUnless(rawIdentity.manifestDigest === evidence.buildxDigest
+        && rawIdentity.configDigest === evidence.buildxConfigDigest
+        && rawIdentity.mediaType === descriptorMediaType,
+      `${expected.artifactName}: retained raw OCI documents do not bind the expected manifest/config identity.`);
+    } catch (error) {
+      failures.push(`${expected.artifactName}: retained raw OCI identity validation failed: ${error.message}`);
+    }
     failUnless(['config-digest', 'manifest-descriptor'].includes(evidence.dockerImageIdKind)
       && evidence.sourceImageDigest === buildxManifestDigest
       && evidence.sourceManifestMediaType === descriptorMediaType
@@ -406,8 +423,9 @@ for (const expected of inventory.expectedArtifacts) {
     && result.sbom.bindingOutcome === 'success',
   `${expected.artifactName}: CycloneDX generation or image identity binding did not complete successfully.`);
 
-  failUnless(trivy.SchemaVersion === SECURITY_POLICY.formats.trivyImageSchemaVersion && typeof trivy.ArtifactName === 'string'
-    && Array.isArray(trivy.Results),
+  failUnless(trivy.SchemaVersion === SECURITY_POLICY.formats.trivyImageSchemaVersion
+    && trivy.Trivy?.Version === SECURITY_POLICY.tools.trivy
+    && typeof trivy.ArtifactName === 'string' && Array.isArray(trivy.Results),
   `${expected.artifactName}: Trivy JSON does not have the expected report structure.`);
   const trivyResults = Array.isArray(trivy.Results) ? trivy.Results : null;
   failUnless(trivy.ArtifactName === imageId,
@@ -434,17 +452,58 @@ for (const expected of inventory.expectedArtifacts) {
     failUnless(typeof trivy.Metadata.OS?.Family === 'string' && trivy.Metadata.OS.Family.length > 0,
       `${expected.artifactName}: Trivy OS package scan has no detected OS identity.`);
   }
-  for (const scanResult of trivyResults ?? []) {
-    if (!scanResult || typeof scanResult !== 'object'
-      || (scanResult.Vulnerabilities !== undefined && !Array.isArray(scanResult.Vulnerabilities))) {
-      failures.push(`${expected.artifactName}: Trivy JSON contains an invalid scan result entry.`);
+  const ecosystemEvidence = new Set();
+  for (const [resultIndex, scanResult] of (trivyResults ?? []).entries()) {
+    if (!scanResult || typeof scanResult !== 'object' || Array.isArray(scanResult)
+      || typeof scanResult.Target !== 'string' || scanResult.Target.length === 0
+      || (Object.hasOwn(scanResult, 'Class') && (typeof scanResult.Class !== 'string' || scanResult.Class.length === 0))
+      || (Object.hasOwn(scanResult, 'Type') && (typeof scanResult.Type !== 'string' || scanResult.Type.length === 0))
+      || (scanResult.Vulnerabilities !== undefined && !Array.isArray(scanResult.Vulnerabilities))
+      || (scanResult.Packages !== undefined && !Array.isArray(scanResult.Packages))) {
+      failures.push(`${expected.artifactName}: Trivy JSON contains malformed scan result ${resultIndex}.`);
       continue;
     }
-    for (const vulnerability of scanResult.Vulnerabilities ?? []) {
+    for (const pkg of scanResult.Packages ?? []) {
+      if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)
+        || typeof pkg.Name !== 'string' || pkg.Name.length === 0
+        || typeof pkg.Version !== 'string' || pkg.Version.length === 0
+        || (Object.hasOwn(pkg, 'Identifier') && (!pkg.Identifier || typeof pkg.Identifier !== 'object'
+          || Array.isArray(pkg.Identifier)
+          || (Object.hasOwn(pkg.Identifier, 'PURL') && typeof pkg.Identifier.PURL !== 'string')))) {
+        failures.push(`${expected.artifactName}: Trivy package inventory contains a malformed package identity in result ${resultIndex}.`);
+        continue;
+      }
+      const packageUrl = pkg.Identifier?.PURL;
+      if (scanResult.Class === 'lang-pkgs' && typeof packageUrl === 'string') {
+        const match = packageUrl.match(/^pkg:([^/]+)\//);
+        if (match) ecosystemEvidence.add(match[1].toLowerCase());
+      }
+    }
+    for (const [findingIndex, vulnerability] of (scanResult.Vulnerabilities ?? []).entries()) {
+      try {
+        validateTrivyVulnerabilityRecord(vulnerability, `image ${expected.artifactName} result ${resultIndex} finding ${findingIndex}`);
+      } catch (error) {
+        failures.push(`${expected.artifactName}: ${error.message}`);
+        continue;
+      }
       if (SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.includes(vulnerability?.Severity)) {
         failures.push(`${expected.artifactName}: Trivy reports ${vulnerability.Severity} ${vulnerability.VulnerabilityID ?? 'vulnerability'} in ${vulnerability.PkgName ?? 'an image package'}.`);
       }
     }
+  }
+  for (const category of expectedCategories) {
+    failUnless((trivyResults ?? []).some((result) => result?.Class === category
+      && Array.isArray(result.Packages) && result.Packages.length > 0),
+    `${expected.artifactName}: expected ${category} coverage has no complete package inventory; enable Trivy list-all-pkgs.`);
+  }
+  const expectedEcosystems = expectedPackageEcosystems(expected);
+  for (const ecosystem of expectedEcosystems) {
+    failUnless(ecosystemEvidence.has(ecosystem),
+      `${expected.artifactName}: Trivy lang-pkgs inventory is missing expected ${ecosystem} package identities.`);
+    const sbomHasEcosystem = Array.isArray(rawSbom.components) && rawSbom.components.some((component) =>
+      typeof component?.purl === 'string' && component.purl.toLowerCase().startsWith(`pkg:${ecosystem}/`));
+    failUnless(sbomHasEcosystem,
+      `${expected.artifactName}: independent Syft SBOM is missing expected ${ecosystem} package identities.`);
   }
 
   verifyCycloneDxDocument(rawSbom, `${expected.artifactName} raw`, failures);

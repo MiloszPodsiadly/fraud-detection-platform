@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { SECURITY_POLICY } from "../config/policy.mjs";
 import { runBoundedProcess } from "../lib/run-bounded-process.mjs";
 
-export const MAVEN_GOAL = `org.apache.maven.plugins:maven-dependency-plugin:${SECURITY_POLICY.tools.mavenDependencyPlugin}:go-offline`;
+export const MAVEN_RESOLUTION_SCRIPT = "scripts/security/sbom/generate-maven-sbom.sh";
 export const MAX_ATTEMPTS = SECURITY_POLICY.processLimits.mavenResolutionAttempts;
 export const MAX_TOTAL_RETRY_WAIT_MS = SECURITY_POLICY.processLimits.mavenRetryWaitMs;
 export const MAX_TOTAL_DURATION_MS = SECURITY_POLICY.processLimits.mavenResolutionTotalMs;
@@ -64,7 +64,7 @@ export async function runMavenResolution({
     const remainingMs = maxTotalDurationMs - (monotonicNow() - startedAt);
     if (remainingMs <= 0) {
       return { status: 124, attempts: attempt - 1, totalWaitMs, failureKind: "timeout",
-        message: "Maven dependency prefetch exceeded its total execution deadline." };
+        message: "Maven resolved-inventory generation exceeded its total execution deadline." };
     }
 
     let result;
@@ -80,14 +80,14 @@ export async function runMavenResolution({
       const cause = result.error ? result.error.code ?? "spawn error" : failureKind;
       return { status: result.status ?? (failureKind === "timeout" ? 124 : 1), attempts: attempt,
         totalWaitMs, failureKind,
-        message: `Maven dependency prefetch stopped (${failureKind}; ${cause}).` };
+        message: `Maven resolved-inventory generation stopped (${failureKind}; ${cause}).` };
     }
     if (result.status === 0) return { status: 0, attempts: attempt, totalWaitMs };
 
     const failureKind = classifyMavenFailure(result, output);
     if (attempt === maxAttempts || failureKind !== "network") {
       return { status: result.status ?? 1, attempts: attempt, totalWaitMs, failureKind,
-        message: `Maven dependency prefetch failed after ${attempt} attempt(s) (${failureKind}).` };
+        message: `Maven resolved-inventory generation failed after ${attempt} attempt(s) (${failureKind}).` };
     }
 
     const retryAfterMs = retryAfterMilliseconds(output, now());
@@ -102,24 +102,22 @@ export async function runMavenResolution({
         attempts: attempt,
         totalWaitMs,
         failureKind: remainingBeforeRetryMs <= 0 || delayMs >= remainingBeforeRetryMs ? "timeout" : "network",
-        message: `Maven requested a ${delaySeconds}s retry delay beyond the remaining ${budgetSeconds}s bounded budget; stopping without an early retry.`
+        message: `Maven resolved-inventory generation requested a ${delaySeconds}s retry delay beyond the remaining ${budgetSeconds}s bounded budget; stopping without an early retry.`
       };
     }
 
-    console.log(`Maven dependency prefetch attempt ${attempt} failed transiently; waiting ${Math.ceil(delayMs / 1000)}s before retry.`);
+    console.log(`Maven resolved-inventory generation attempt ${attempt} failed transiently; waiting ${Math.ceil(delayMs / 1000)}s before retry.`);
     await sleep(delayMs);
     totalWaitMs += delayMs;
   }
   return { status: 1, attempts: maxAttempts, totalWaitMs, failureKind: "network",
-    message: "Maven dependency prefetch exhausted its retry budget." };
+    message: "Maven resolved-inventory generation exhausted its retry budget." };
 }
 
 function executeMaven({ timeoutMs, signal }) {
-  const mavenRepository = path.join(REPOSITORY_ROOT, "target", "security", "home", ".m2", "repository");
-  const executable = process.env.MAVEN_BIN ?? (process.platform === "win32" ? "mvn.cmd" : "mvn");
-  return runBoundedProcess(executable, ["-B", "-C", "-ntp", `-Dmaven.repo.local=${mavenRepository}`, MAVEN_GOAL], {
+  const executable = process.env.MAVEN_BASH_BIN ?? "bash";
+  return runBoundedProcess(executable, [MAVEN_RESOLUTION_SCRIPT], {
     cwd: REPOSITORY_ROOT,
-    shell: process.platform === "win32",
     timeoutMs,
     maxOutputBytes: 2 * 1024 * 1024,
     signal,
@@ -137,9 +135,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       process.exitCode = result.status;
       return;
     }
-    console.log(`Maven dependencies and plugins are locally available after ${result.attempts} attempt(s).`);
+    console.log(`Maven reactor dependencies, plugin inventory and CycloneDX SBOM were generated after ${result.attempts} attempt(s).`);
   }).catch((error) => {
-    console.error(`Maven dependency prefetch failed unexpectedly (${error.message}).`);
+    console.error(`Maven resolved-inventory generation failed unexpectedly (${error.message}).`);
     process.exitCode = 1;
   }).finally(() => {
     process.removeListener("SIGINT", abort);

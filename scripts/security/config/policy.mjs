@@ -17,6 +17,7 @@ export function validateSecurityPolicy(config) {
     && value.every((item) => typeof item === "string" && pattern.test(item))
     && new Set(value).size === value.length;
   const requiredFiles = config?.platformGate?.requiredFiles;
+  const platformGate = config?.platformGate;
   const imageValidationJobs = config?.platformGate?.imageValidationJobs;
   const imageIdentity = config?.imageIdentity;
   const evidenceFiles = config?.artifacts?.imageEvidenceFiles;
@@ -74,6 +75,23 @@ export function validateSecurityPolicy(config) {
     || !record(config.platformGate)
     || typeof config.platformGate.artifactName !== "string" || !/^[a-z0-9-]+$/.test(config.platformGate.artifactName)
     || !uniqueStrings(config.platformGate.requiredProducerJobs, /^[a-z0-9_-]+$/)
+    || !uniqueStrings(platformGate.kafkaImageConsumers, /^[a-z0-9_-]+$/)
+    || !uniqueStrings(platformGate.kafkaImageRequiredStatusJobs, /^[a-z0-9_-]+$/)
+    || !uniqueStrings(platformGate.kafkaRuntimeEvidenceJobs, /^[a-z0-9_-]+$/)
+    || platformGate.kafkaRuntimeEvidenceJobs.some((job) => !platformGate.kafkaImageConsumers.includes(job))
+    || platformGate.kafkaImageConsumers
+      .filter((job) => platformGate.requiredProducerJobs.includes(job))
+      .some((job) => !platformGate.kafkaImageRequiredStatusJobs.includes(job))
+    || platformGate.kafkaImageRequiredStatusJobs.some((job) => !platformGate.requiredProducerJobs.includes(job))
+    || typeof platformGate.kafkaImageConsumerArtifactPrefix !== "string"
+    || !/^[a-z0-9-]+$/.test(platformGate.kafkaImageConsumerArtifactPrefix)
+    || typeof platformGate.kafkaRuntimeEvidenceArtifactPrefix !== "string"
+    || !/^[a-z0-9-]+$/.test(platformGate.kafkaRuntimeEvidenceArtifactPrefix)
+    || platformGate.kafkaImageConsumerArtifactPrefix === platformGate.kafkaRuntimeEvidenceArtifactPrefix
+    || !uniqueStrings(platformGate.securityEvidenceJobs, /^[a-z0-9_-]+$/)
+    || !uniqueStrings(platformGate.functionalProofJobs, /^[a-z0-9_-]+$/)
+    || [...platformGate.securityEvidenceJobs, ...platformGate.functionalProofJobs]
+      .some((job) => !platformGate.requiredProducerJobs.includes(job))
     || !uniqueStrings(config.platformGate.requiredArtifactBases, /^[a-z0-9-]+$/)
     || !uniqueStrings(config.platformGate.historicalImageArtifacts, /^[a-z0-9-]+$/)
     || !record(imageValidationJobs)
@@ -81,12 +99,16 @@ export function validateSecurityPolicy(config) {
     || !uniqueStrings(imageValidationJobs.historical, /^[a-z0-9-]+$/)
     || !record(requiredFiles)
     || ["npmAudit", "pythonAudit", "repositoryConfig", "secretProof", "vulnerabilityCombined", "vulnerabilitySummary",
-      "vulnerabilityRepositoryReport", "vulnerabilityMavenReport", "imageValidationSummary"]
+      "vulnerabilityRepositoryReport", "vulnerabilityMavenReport", "imageValidationSummary",
+      "kafkaImageConsumers", "kafkaRuntimeConsumerEvidence"]
       .some((key) => typeof requiredFiles[key] !== "string" || !safeJsonFileName.test(requiredFiles[key]))
     || !uniqueStrings(requiredFiles.sbomDocuments, safeJsonFileName)
     || !record(evidenceFiles)
     || Object.values(evidenceFiles).some((name) => typeof name !== "string" || !safeJsonFileName.test(name))
-    || new Set(Object.values(evidenceFiles)).size !== Object.values(evidenceFiles).length) {
+    || new Set(Object.values(evidenceFiles)).size !== Object.values(evidenceFiles).length
+    || new Set([
+      ...Object.entries(requiredFiles).flatMap(([key, value]) => key === "sbomDocuments" ? value : [value]),
+    ]).size !== Object.entries(requiredFiles).flatMap(([key, value]) => key === "sbomDocuments" ? value : [value]).length) {
     throw new Error("Central security policy is malformed.");
   }
   return deepFreeze(config);

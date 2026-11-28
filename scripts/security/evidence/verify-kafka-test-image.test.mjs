@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
-import { KAFKA_TEST_IMAGE, validateKafkaTestImageEvidence } from './verify-kafka-test-image.mjs';
+import {
+  KAFKA_TEST_IMAGE,
+  bindKafkaProducerEvidence,
+  runKafkaImageVerification,
+  validateKafkaTestImageEvidence,
+} from './verify-kafka-test-image.mjs';
 import { createOciImageArchive } from './oci-image-archive.test-support.mjs';
 
 const fixture = createOciImageArchive({ imageRef: KAFKA_TEST_IMAGE });
@@ -77,6 +82,43 @@ test('rejects a loaded Engine image whose config is not the Buildx output config
   })), /not cryptographically bound to the verified source index or platform manifest and config/);
 });
 
+test('identity mismatch stops verification before any docker run probe', () => {
+  const calls = [];
+  const evidence = validEvidence();
+  assert.throws(() => runKafkaImageVerification({
+    ...evidence,
+    execute(command, args) {
+      calls.push({ command, args });
+      return JSON.stringify([{ ...evidence.image, Id: `sha256:${'c'.repeat(64)}` }]);
+    },
+  }), /not cryptographically bound/);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args.slice(0, 2), ['image', 'inspect']);
+});
+
+test('runtime probes use the verified immutable image ID with pulls disabled', () => {
+  const calls = [];
+  const evidence = validEvidence();
+  const result = runKafkaImageVerification({
+    ...evidence,
+    execute(command, args) {
+      calls.push({ command, args });
+      if (args[0] === 'image') return JSON.stringify([evidence.image]);
+      if (args.includes('--entrypoint') && args[args.indexOf('--entrypoint') + 1] === 'java') return evidence.javaVersionOutput;
+      if (args.includes('--entrypoint') && args[args.indexOf('--entrypoint') + 1] === '/opt/kafka/bin/kafka-topics.sh') return evidence.kafkaVersionOutput;
+      return evidence.compressionJarOutput;
+    },
+  });
+  const probes = calls.filter((call) => call.args[0] === 'run');
+  assert.equal(probes.length, 3);
+  for (const probe of probes) {
+    assert.ok(probe.args.includes('--pull=never'));
+    assert.ok(probe.args.includes(configDigest));
+    assert.ok(!probe.args.includes(KAFKA_TEST_IMAGE));
+  }
+  assert.equal(result.imageIdDigest, configDigest);
+});
+
 test('accepts a containerd Engine manifest ID when its descriptor binds the Buildx config', () => {
   const image = validEvidence().image;
   const result = validateKafkaTestImageEvidence(validEvidence({
@@ -86,7 +128,12 @@ test('accepts a containerd Engine manifest ID when its descriptor binds the Buil
       Descriptor: {
         digest: manifestDigest,
         mediaType: 'application/vnd.oci.image.manifest.v1+json',
-        annotations: { 'config.digest': configDigest },
+        annotations: {
+          'config.digest': configDigest,
+          'io.containerd.image.name': 'docker.io/apache/kafka:4.4.0-temurin-25.0.5.1_2-r3',
+          'org.opencontainers.image.created': '2026-11-28T13:08:29Z',
+          'org.opencontainers.image.ref.name': '4.4.0-temurin-25.0.5.1_2-r3',
+        },
       },
       RepoDigests: [`fdp-local/kafka@${manifestDigest}`],
     },
@@ -124,4 +171,19 @@ test('rejects an unreviewed Dockerfile input even when the labels still claim th
   assert.throws(() => validateKafkaTestImageEvidence(validEvidence({
     dockerfileText: 'FROM apache/kafka:latest',
   })), /Dockerfile is missing reviewed build inputs/);
+});
+
+test('binds a consumer attempt 2 to the exact producer artifact from attempt 1', () => {
+  const identity = validateKafkaTestImageEvidence(validEvidence());
+  const shared = {
+    testedGitSha: 'a'.repeat(40),
+    runId: '12345',
+    ...identity,
+  };
+  const producer = { ...shared, runAttempt: '1' };
+  const consumer = { ...shared, runAttempt: '2' };
+  const bound = bindKafkaProducerEvidence(consumer, producer, { artifactId: '987654', producerAttempt: '1' });
+  assert.deepEqual(bound, { producerArtifactId: '987654', producerRunAttempt: '1' });
+  assert.throws(() => bindKafkaProducerEvidence(consumer, producer, { artifactId: '987654', producerAttempt: '2' }), /producer artifact ID, revision, run, or attempt/);
+  assert.throws(() => bindKafkaProducerEvidence(consumer, producer, { artifactId: 'not-an-id', producerAttempt: '1' }), /producer artifact ID, revision, run, or attempt/);
 });

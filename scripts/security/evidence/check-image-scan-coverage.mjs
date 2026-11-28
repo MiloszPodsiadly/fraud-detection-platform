@@ -409,9 +409,9 @@ const topLevelComposeVolumes = kafkaCompose.match(/^volumes:\s*\n([\s\S]*)$/m)?.
 if (composeKafkaImages.length !== 2 || composeKafkaImages.some((image) => image !== localKafkaImage)) {
   failures.push(`${kafkaComposePath}: broker and topic initializer must use the same reviewed local Kafka image`);
 }
-if (!/^    pull_policy:\s*build\s*$/m.test(brokerComposeBlock)
+if (!/^    pull_policy:\s*\$\{KAFKA_PULL_POLICY:-build\}\s*$/m.test(brokerComposeBlock)
   || !/^    pull_policy:\s*never\s*$/m.test(topicInitializerComposeBlock)) {
-  failures.push(`${kafkaComposePath}: Kafka broker must build locally and topic initialization must never pull a substitute image`);
+  failures.push(`${kafkaComposePath}: Kafka broker must default to a local build with a controlled preloaded-image override, and topic initialization must never pull a substitute image`);
 }
 if (composeClusterIds.length !== 1 || composeClusterIds[0] !== "4L6g3nShT-eMCtK--X86sw") {
   failures.push(`${kafkaComposePath}: Kafka must define one stable KRaft cluster ID`);

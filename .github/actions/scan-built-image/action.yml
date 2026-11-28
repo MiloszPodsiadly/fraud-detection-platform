@@ -104,6 +104,7 @@ runs:
         cache: false
         scanners: vuln
         vuln-type: os,library
+        list-all-pkgs: 'true'
         format: json
         output: ${{ inputs.output-directory }}/${{ steps.security-policy.outputs.trivy_image_file }}
         severity: ${{ steps.security-policy.outputs.blocking_vulnerability_severities }}
@@ -161,7 +162,7 @@ runs:
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: ${{ inputs.artifact-name }}-${{ github.sha }}
+        name: ${{ inputs.artifact-name }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
         path: ${{ inputs.output-directory }}
         if-no-files-found: error
         retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}

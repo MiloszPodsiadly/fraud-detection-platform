@@ -77,6 +77,9 @@ const evidence = {
   buildxDigest: process.env.IDENTITY_SOURCE === 'buildx-loaded-image' ? identity.manifestDigest : null,
   buildxConfigDigest: process.env.IDENTITY_SOURCE === 'buildx-loaded-image' ? identity.configDigest : null,
   buildxOciArchiveSha256: process.env.IDENTITY_SOURCE === 'buildx-loaded-image' ? identity.archiveSha256 : null,
+  buildxOciIdentity: process.env.IDENTITY_SOURCE === 'buildx-loaded-image' ? identity.ociIdentityEvidence : null,
+  workflowRunId: process.env.GITHUB_RUN_ID ?? null,
+  workflowRunAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
 };
 if (evidence.dockerEngineConfigDigest !== evidence.platformConfigDigest
   || evidence.scannedImageDigest !== evidence.dockerEngineId) {

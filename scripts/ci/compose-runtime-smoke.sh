@@ -122,15 +122,22 @@ fi
 compose_parallel_limit="${COMPOSE_PARALLEL_LIMIT:-1}"
 echo "Using Docker Compose parallel limit for runtime smoke: $compose_parallel_limit"
 if [[ "${KAFKA_PRELOADED_IMAGE:-false}" == "true" ]]; then
-  kafka_image="fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3"
+  kafka_image="$KAFKA_VERIFIED_IMAGE_REF"
   expected_kafka_id="$(node -e 'const fs=require("node:fs");process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).imageIdDigest)' target/kafka-test-image-evidence.json)"
   actual_kafka_id="$(docker image inspect "$kafka_image" --format '{{.Id}}')"
-  if [[ -z "$expected_kafka_id" || "$actual_kafka_id" != "$expected_kafka_id" ]]; then
+  if [[ -z "$expected_kafka_id" || "$actual_kafka_id" != "$expected_kafka_id" \
+    || "$KAFKA_VERIFIED_IMAGE_ID" != "$expected_kafka_id" \
+    || "$KAFKA_VERIFIED_IMAGE_PLATFORM" != "linux/amd64" ]]; then
     echo "Compose Kafka image differs from the verified same-run shared artifact." >&2
     exit 1
   fi
   export KAFKA_PULL_POLICY=never
-  buildable_services_text="$("${compose[@]}" config --format json | node -e 'const fs=require("node:fs");const services=JSON.parse(fs.readFileSync(0,"utf8")).services??{};const wanted=new Set(process.argv.slice(1));for(const [name,service] of Object.entries(services)){if(wanted.has(name)&&service.build)process.stdout.write(`${name}\n`)}' "${services[@]}")"
+  compose_config="$("${compose[@]}" config --format json)"
+  if ! printf '%s' "$compose_config" | node -e 'const c=JSON.parse(require("node:fs").readFileSync(0,"utf8"));if(c.services?.kafka?.pull_policy!=="never"||c.services?.["kafka-topics-init"]?.pull_policy!=="never")process.exit(1)'; then
+    echo "Preloaded Compose config must set pull_policy: never for the broker and topic initializer." >&2
+    exit 1
+  fi
+  buildable_services_text="$(printf '%s' "$compose_config" | node -e 'const fs=require("node:fs");const services=JSON.parse(fs.readFileSync(0,"utf8")).services??{};const wanted=new Set(process.argv.slice(1));for(const [name,service] of Object.entries(services)){if(name!=="kafka"&&wanted.has(name)&&service.build)process.stdout.write(`${name}\n`)}' "${services[@]}")"
   buildable_services=()
   if [[ -n "$buildable_services_text" ]]; then
     mapfile -t buildable_services <<< "$buildable_services_text"
@@ -138,8 +145,14 @@ if [[ "${KAFKA_PRELOADED_IMAGE:-false}" == "true" ]]; then
   if [[ ${#buildable_services[@]} -gt 0 ]]; then
     "${compose[@]}" --parallel "$compose_parallel_limit" build "${buildable_services[@]}"
   fi
+  actual_kafka_id="$(docker image inspect "$kafka_image" --format '{{.Id}}')"
+  if [[ "$actual_kafka_id" != "$expected_kafka_id" ]]; then
+    echo "The verified Kafka image identity changed while other Compose services were built." >&2
+    exit 1
+  fi
   "${compose[@]}" --parallel "$compose_parallel_limit" up --no-build -d "${services[@]}"
 else
+  export KAFKA_PULL_POLICY=build
   "${compose[@]}" --parallel "$compose_parallel_limit" up --build -d "${services[@]}"
 fi
 
@@ -312,4 +325,18 @@ else
     failed_service="ml-inference-service"
     exit 1
   fi
+fi
+
+if [[ "${KAFKA_PRELOADED_IMAGE:-false}" == "true" ]]; then
+  broker_id="$("${compose[@]}" ps -q kafka)"
+  initializer_id="$("${compose[@]}" ps -a -q kafka-topics-init)"
+  if [[ -z "$broker_id" || -z "$initializer_id" ]]; then
+    echo "Compose did not retain both the Kafka broker and topic initializer containers." >&2
+    exit 1
+  fi
+  inspect_format='{{.Id}}|{{.Image}}|{{.Config.Image}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}<no value>{{end}}'
+  broker_inspect="$(docker inspect --format "$inspect_format" "$broker_id")"
+  initializer_inspect="$(docker inspect --format "$inspect_format" "$initializer_id")"
+  node scripts/security/run-security-gate.mjs kafka-runtime-evidence \
+    "$variant" "$broker_inspect" "$initializer_inspect"
 fi

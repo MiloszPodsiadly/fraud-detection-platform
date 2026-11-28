@@ -6,17 +6,20 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
-import { expectedScanCategories } from './image-scan-contract.mjs';
+import { after, test } from 'node:test';
+import { expectedPackageEcosystems, expectedScanCategories } from './image-scan-contract.mjs';
+import { createOciImageArchive } from './oci-image-archive.test-support.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const validator = resolve(scriptDirectory, 'validate-image-scan-evidence.mjs');
 const testedGitSha = 'a'.repeat(40);
-const imageIdDigest = `sha256:${'1'.repeat(64)}`;
-const buildxManifestDigest = `sha256:${'2'.repeat(64)}`;
+const imageRef = `fdp-local/alert-service:${testedGitSha}`;
+const ociFixture = createOciImageArchive({ imageRef });
+after(() => ociFixture.cleanup());
+const imageIdDigest = ociFixture.configDigest;
+const buildxManifestDigest = ociFixture.manifestDigest;
 const platformManifestDigest = `sha256:${'3'.repeat(64)}`;
 const artifactName = `backend-image-alert-service-security-${testedGitSha}`;
-const imageRef = `fdp-local/alert-service:${testedGitSha}`;
 const buildxMediaType = 'application/vnd.oci.image.manifest.v1+json';
 const registryManifestMediaType = 'application/vnd.oci.image.manifest.v1+json';
 const registryIndexMediaType = 'application/vnd.oci.image.index.v1+json';
@@ -44,6 +47,9 @@ function rawSbom() {
     components: [{
       name: 'alpine-baselayout', type: 'library', version: '3.6.5',
       purl: 'pkg:apk/alpine-baselayout@3.6.5', 'bom-ref': 'pkg:apk/alpine-baselayout@3.6.5',
+    }, {
+      name: 'alert-service-fixture', type: 'library', version: '1.0.0',
+      purl: 'pkg:maven/example/alert-service-fixture@1.0.0', 'bom-ref': 'pkg:maven/example/alert-service-fixture@1.0.0',
     }],
   };
 }
@@ -72,16 +78,7 @@ function derivedIdentityProperties(evidence) {
 }
 
 function baselineFixture() {
-  const buildxMetadata = {
-    'containerimage.digest': buildxManifestDigest,
-    'containerimage.config.digest': imageIdDigest,
-    'containerimage.descriptor': {
-      digest: buildxManifestDigest,
-      mediaType: buildxMediaType,
-      size: 321,
-      annotations: { 'config.digest': imageIdDigest },
-    },
-  };
+  const buildxMetadata = structuredClone(ociFixture.metadata);
   const evidence = {
     schemaVersion: 3,
     testedGitSha,
@@ -107,7 +104,8 @@ function baselineFixture() {
     buildxActionDigest: buildxManifestDigest,
     buildxDigest: buildxManifestDigest,
     buildxConfigDigest: imageIdDigest,
-    buildxOciArchiveSha256: 'd'.repeat(64),
+    buildxOciArchiveSha256: ociFixture.archiveSha256,
+    buildxOciIdentity: ociFixture.rawIdentityEvidence,
   };
   const raw = rawSbom();
   const bound = structuredClone(raw);
@@ -145,11 +143,16 @@ function baselineFixture() {
     registryIdentity: null,
     trivy: {
       SchemaVersion: 2,
+      Trivy: { Version: '0.76.2' },
       ArtifactName: imageIdDigest,
       Metadata: { ImageID: imageIdDigest, OS: { Family: 'ubuntu', Name: 'Ubuntu 24.04' } },
       Results: [
-        { Target: 'rootfs/var/lib/dpkg/status', Class: 'os-pkgs', Type: 'ubuntu', Vulnerabilities: [] },
-        { Target: 'app.jar', Class: 'lang-pkgs', Type: 'jar', Vulnerabilities: [] },
+        { Target: 'rootfs/var/lib/dpkg/status', Class: 'os-pkgs', Type: 'ubuntu', Packages: [
+          { Name: 'alpine-baselayout', Version: '3.6.5', Identifier: { PURL: 'pkg:apk/alpine-baselayout@3.6.5' } },
+        ], Vulnerabilities: [] },
+        { Target: 'app.jar', Class: 'lang-pkgs', Type: 'jar', Packages: [
+          { Name: 'alert-service-fixture', Version: '1.0.0', Identifier: { PURL: 'pkg:maven/example/alert-service-fixture@1.0.0' } },
+        ], Vulnerabilities: [] },
       ],
     },
     rawSbom: raw,
@@ -186,7 +189,7 @@ function useRegistryImage(fixture, sourceIsIndex = true) {
     ...fixture.inventory.expectedArtifacts[0],
     imageRef: registryImageRef,
     source: 'registry-pinned',
-    expectedScanCategories: ['os-pkgs'],
+    expectedScanCategories: expectedScanCategories({ logicalName: 'alert-service', source: 'registry-pinned' }),
   };
   fixture.evidence.imageRef = registryImageRef;
   Object.assign(fixture.evidence, {
@@ -203,6 +206,7 @@ function useRegistryImage(fixture, sourceIsIndex = true) {
     buildxDigest: null,
     buildxConfigDigest: null,
     buildxOciArchiveSha256: null,
+    buildxOciIdentity: null,
   });
   fixture.dockerImageInspect = {
     Id: imageIdDigest,
@@ -537,6 +541,27 @@ test('requires OS and language package categories for all historical alert-servi
   }
 });
 
+test('requires image-specific language ecosystems in both Trivy and independent Syft inventories', () => {
+  assert.deepEqual(expectedPackageEcosystems({ logicalName: 'mongodb' }), ['golang', 'npm']);
+  assert.deepEqual(expectedPackageEcosystems({ logicalName: 'grafana' }), ['golang', 'npm']);
+  assert.deepEqual(expectedPackageEcosystems({ logicalName: 'python-runtime' }), ['pypi']);
+  assert.deepEqual(expectedPackageEcosystems({ logicalName: 'analyst-console-ui' }), []);
+
+  const missingTrivyPackage = runValidator((fixture) => {
+    delete fixture.trivy.Results[1].Packages[0].Identifier.PURL;
+  });
+  assert.notEqual(missingTrivyPackage.status, 0);
+  assert.match(missingTrivyPackage.stderr, /missing expected maven package identities/i);
+
+  const missingSbomPackage = runValidator((fixture) => {
+    fixture.rawSbom.components = fixture.rawSbom.components.filter((component) => !component.purl.startsWith('pkg:maven/'));
+    fixture.boundSbom = structuredClone(fixture.rawSbom);
+    fixture.boundSbom.metadata.properties.push(...derivedIdentityProperties(fixture.evidence));
+  });
+  assert.notEqual(missingSbomPackage.status, 0);
+  assert.match(missingSbomPackage.stderr, /independent Syft SBOM is missing expected maven/i);
+});
+
 test('rejects an image SBOM with incomplete package identity', () => {
   const result = runValidator((fixture) => {
     delete fixture.rawSbom.components[0].purl;
@@ -566,7 +591,9 @@ test('rejects a failed scanner outcome', () => {
 
 test('rejects a HIGH vulnerability finding', () => {
   const result = runValidator((fixture) => {
-    fixture.trivy.Results = [{ Vulnerabilities: [{ Severity: 'HIGH', VulnerabilityID: 'TEST-HIGH', PkgName: 'fixture' }] }];
+    fixture.trivy.Results[1].Vulnerabilities = [{
+      Severity: 'HIGH', VulnerabilityID: 'TEST-HIGH', PkgName: 'alert-service-fixture', InstalledVersion: '1.0.0',
+    }];
   });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /reports HIGH/i);
@@ -574,11 +601,33 @@ test('rejects a HIGH vulnerability finding', () => {
 
 test('rejects a CRITICAL vulnerability finding', () => {
   const result = runValidator((fixture) => {
-    fixture.trivy.Results = [{ Vulnerabilities: [{ Severity: 'CRITICAL', VulnerabilityID: 'TEST-CRITICAL', PkgName: 'fixture' }] }];
+    fixture.trivy.Results[1].Vulnerabilities = [{
+      Severity: 'CRITICAL', VulnerabilityID: 'TEST-CRITICAL', PkgName: 'alert-service-fixture', InstalledVersion: '1.0.0',
+    }];
   });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /reports CRITICAL/i);
 });
+
+test('rejects malformed image vulnerability records while retaining artifact diagnostics', () => {
+  for (const vulnerability of [null, {}, { ...validImageFinding(), Severity: 'SEVERE' },
+    { ...validImageFinding(), FixedVersion: { version: '2.0.0' } }]) {
+    const result = runValidator((fixture) => { fixture.trivy.Results[1].Vulnerabilities = [vulnerability]; });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /malformed vulnerability evidence/i);
+    const summary = JSON.parse(result.summary);
+    assert.equal(summary.artifactDiagnostics[0].status, 'failure');
+  }
+});
+
+function validImageFinding() {
+  return {
+    VulnerabilityID: 'CVE-2026-12345',
+    PkgName: 'alert-service-fixture',
+    InstalledVersion: '1.0.0',
+    Severity: 'HIGH',
+  };
+}
 
 test('rejects stale revision evidence', () => {
   const result = runValidator((fixture) => { fixture.evidence.testedGitSha = 'b'.repeat(40); });

@@ -7,6 +7,7 @@ import { SECURITY_POLICY } from '../config/policy.mjs';
 import { IMAGE_SECURITY_INVENTORY } from '../config/image-inventory.mjs';
 import { validateTrivyVulnerabilityReport } from '../scanners/trivy-vulnerability-report.mjs';
 import { mavenCoordinateFromPurl, verifyMavenTrivyPackageCoverage } from '../sbom/maven-sbom-inventory.mjs';
+import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
 
 const POLICY_PATH = fileURLToPath(new URL('../config/security-policy.json', import.meta.url));
 const INVENTORY_PATH = fileURLToPath(new URL('../config/image-security-inventory.json', import.meta.url));
@@ -21,6 +22,8 @@ export function buildPlatformSecurityEvidence({
   prMergeSha = '',
   runId,
   runAttempt,
+  kafkaProducerArtifactId,
+  kafkaProducerAttempt,
   repository,
   ref,
   workflow,
@@ -64,9 +67,15 @@ export function buildPlatformSecurityEvidence({
   if (prMergeSha && prMergeSha !== testedGitSha) failures.push('Tested revision does not match the recorded PR merge revision.');
   if (!/^\d+$/.test(String(runId ?? ''))) failures.push('Workflow run ID is missing or malformed.');
   if (!/^\d+$/.test(String(runAttempt ?? ''))) failures.push('Workflow run attempt is missing or malformed.');
+  if (!/^\d+$/.test(String(kafkaProducerArtifactId ?? ''))
+    || !/^\d+$/.test(String(kafkaProducerAttempt ?? ''))
+    || Number(kafkaProducerAttempt) > Number(runAttempt)) {
+    failures.push('Exact Kafka producer artifact ID or producer attempt is missing or malformed.');
+  }
   if (typeof repository !== 'string' || !repository.includes('/')) failures.push('Repository identity is missing or malformed.');
 
   const root = path.resolve(artifactDirectory);
+  const artifactSuffix = `${String(runId)}-${String(runAttempt)}-${testedGitSha}`;
   const artifactDirectories = new Map();
   try {
     for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -84,10 +93,10 @@ export function buildPlatformSecurityEvidence({
   }
 
   const requiredArtifactNames = SECURITY_POLICY.platformGate.requiredArtifactBases
-    .map((base) => `${base}-${testedGitSha}`);
+    .map((base) => `${base}-${artifactSuffix}`);
   const imageArtifactNames = [
-    ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => `${entry.artifactName}-${testedGitSha}`),
-    ...SECURITY_POLICY.platformGate.historicalImageArtifacts.map((name) => `${name}-${testedGitSha}`),
+    ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => `${entry.artifactName}-${artifactSuffix}`),
+    ...SECURITY_POLICY.platformGate.historicalImageArtifacts.map((name) => `${name}-${artifactSuffix}`),
   ];
   for (const artifactName of [...requiredArtifactNames, ...imageArtifactNames]) {
     if (!artifactDirectories.has(artifactName)) failures.push(`Required same-run evidence artifact is missing: ${artifactName}.`);
@@ -112,7 +121,7 @@ export function buildPlatformSecurityEvidence({
     }
   };
 
-  const npmAudit = readArtifactJson(`npm-audit-${testedGitSha}`, contractFiles.npmAudit, 'npm audit report');
+  const npmAudit = readArtifactJson(`npm-audit-${artifactSuffix}`, contractFiles.npmAudit, 'npm audit report');
   if (npmAudit) {
     const counts = npmAudit.metadata?.vulnerabilities;
     const levels = ['info', 'low', 'moderate', 'high', 'critical'];
@@ -126,7 +135,7 @@ export function buildPlatformSecurityEvidence({
       failures.push(`npm audit report contains blocking vulnerabilities (${blockingFindings}).`);
     }
   }
-  const pythonAudit = readArtifactJson(`pip-audit-${testedGitSha}`, contractFiles.pythonAudit, 'pip-audit report');
+  const pythonAudit = readArtifactJson(`pip-audit-${artifactSuffix}`, contractFiles.pythonAudit, 'pip-audit report');
   if (pythonAudit) {
     if (!Array.isArray(pythonAudit.dependencies) || pythonAudit.dependencies.length === 0 || !Array.isArray(pythonAudit.fixes)
       || pythonAudit.dependencies.some((dependency) => !dependency || typeof dependency.name !== 'string'
@@ -139,12 +148,12 @@ export function buildPlatformSecurityEvidence({
     }
   }
   const repositoryConfig = readArtifactJson(
-    `repository-config-scan-${testedGitSha}`, contractFiles.repositoryConfig, 'repository configuration report',
+    `repository-config-scan-${artifactSuffix}`, contractFiles.repositoryConfig, 'repository configuration report',
   );
   if (repositoryConfig && (!Array.isArray(repositoryConfig.Results) || !Number.isInteger(repositoryConfig.SchemaVersion))) {
     failures.push('Repository configuration report has an unsupported Trivy JSON schema.');
   }
-  const secretProof = readArtifactJson(`repository-secret-proof-${testedGitSha}`, contractFiles.secretProof, 'safe secret proof summary');
+  const secretProof = readArtifactJson(`repository-secret-proof-${artifactSuffix}`, contractFiles.secretProof, 'safe secret proof summary');
   if (secretProof && (secretProof.testedGitSha !== testedGitSha
     || secretProof.trivyVersion !== SECURITY_POLICY.tools.trivy
     || secretProof.offlineSecretOnlyScan !== 'success'
@@ -157,12 +166,12 @@ export function buildPlatformSecurityEvidence({
     failures.push('Safe secret proof summary does not match the required revision and controls.');
   }
 
-  const vulnerabilityArtifact = `repository-vulnerability-evidence-${testedGitSha}`;
+  const vulnerabilityArtifact = `repository-vulnerability-evidence-${artifactSuffix}`;
   const vulnerabilityCombined = readArtifactJson(vulnerabilityArtifact, contractFiles.vulnerabilityCombined, 'combined Trivy vulnerability report');
   const vulnerabilitySummary = readArtifactJson(vulnerabilityArtifact, contractFiles.vulnerabilitySummary, 'Trivy vulnerability decision summary');
   const repositoryReport = readArtifactJson(vulnerabilityArtifact, contractFiles.vulnerabilityRepositoryReport, 'repository Trivy source report');
   const mavenReport = readArtifactJson(vulnerabilityArtifact, contractFiles.vulnerabilityMavenReport, 'resolved Maven Trivy source report');
-  const sbomArtifact = `resolved-cyclonedx-sbom-${testedGitSha}`;
+  const sbomArtifact = `resolved-cyclonedx-sbom-${artifactSuffix}`;
   let mavenPackageCoverage = null;
   let trivySourcesValid = false;
   if (repositoryReport && mavenReport && vulnerabilityCombined) {
@@ -284,7 +293,7 @@ export function buildPlatformSecurityEvidence({
     }
   }
 
-  const kafkaConsumersArtifact = `kafka-image-consumers-${testedGitSha}`;
+  const kafkaConsumersArtifact = `kafka-image-consumers-${artifactSuffix}`;
   const kafkaConsumersSummary = readArtifactJson(
     kafkaConsumersArtifact, contractFiles.kafkaImageConsumers, 'shared Kafka image consumer summary',
   );
@@ -293,12 +302,15 @@ export function buildPlatformSecurityEvidence({
     const actualConsumers = Array.isArray(kafkaConsumersSummary.consumers)
       ? kafkaConsumersSummary.consumers.map((consumer) => consumer?.job)
       : [];
-    if (kafkaConsumersSummary.schemaVersion !== 1 || kafkaConsumersSummary.outcome !== 'success'
+    if (kafkaConsumersSummary.schemaVersion !== 2 || kafkaConsumersSummary.outcome !== 'success'
       || kafkaConsumersSummary.testedGitSha !== testedGitSha
       || kafkaConsumersSummary.runId !== String(runId)
       || String(kafkaConsumersSummary.runAttempt) !== String(runAttempt)
+      || String(kafkaConsumersSummary.producerArtifactId) !== String(kafkaProducerArtifactId)
+      || String(kafkaConsumersSummary.producerRunAttempt) !== String(kafkaProducerAttempt)
       || kafkaConsumersSummary.imagePlatform !== SECURITY_POLICY.platforms.image
       || !/^sha256:[a-f0-9]{64}$/.test(kafkaConsumersSummary.imageIdDigest ?? '')
+      || !SECURITY_POLICY.imageIdentity.dockerImageIdKinds.includes(kafkaConsumersSummary.dockerImageIdKind)
       || !/^sha256:[a-f0-9]{64}$/.test(kafkaConsumersSummary.buildxManifestDigest ?? '')
       || !/^sha256:[a-f0-9]{64}$/.test(kafkaConsumersSummary.buildxConfigDigest ?? '')
       || !/^[a-f0-9]{64}$/.test(kafkaConsumersSummary.ociArchiveSha256 ?? '')
@@ -306,11 +318,80 @@ export function buildPlatformSecurityEvidence({
       || JSON.stringify(actualConsumers) !== JSON.stringify(expectedConsumers)) {
       failures.push('Shared Kafka consumer summary is incomplete or belongs to another image, revision, or run attempt.');
     } else if (kafkaConsumersSummary.consumers.some((consumer) =>
-      consumer.imageIdDigest !== kafkaConsumersSummary.imageIdDigest
+      consumer.producerArtifactId !== kafkaConsumersSummary.producerArtifactId
+      || String(consumer.producerRunAttempt) !== String(kafkaConsumersSummary.producerRunAttempt)
+      || String(consumer.consumerRunAttempt) !== String(runAttempt)
+      || consumer.imageIdDigest !== kafkaConsumersSummary.imageIdDigest
       || consumer.manifestDigest !== kafkaConsumersSummary.buildxManifestDigest
       || consumer.configDigest !== kafkaConsumersSummary.buildxConfigDigest
       || consumer.ociArchiveSha256 !== kafkaConsumersSummary.ociArchiveSha256)) {
       failures.push('A Kafka consumer does not match the aggregated producer image identity.');
+    }
+    const runtimeJobs = SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs;
+    const runtimeConsumerJobs = Array.isArray(kafkaConsumersSummary.runtimeConsumers)
+      ? kafkaConsumersSummary.runtimeConsumers.map((consumer) => consumer?.job)
+      : [];
+    if (kafkaConsumersSummary.runtimeConsumerCount !== runtimeJobs.length
+      || JSON.stringify(runtimeConsumerJobs) !== JSON.stringify(runtimeJobs)
+      || JSON.stringify(kafkaConsumersSummary.runtimeEvidenceJobs) !== JSON.stringify(runtimeJobs)) {
+      failures.push('Shared Kafka runtime consumption evidence is missing or has an ambiguous job inventory.');
+    }
+    if (Array.isArray(kafkaConsumersSummary.runtimeConsumers) && kafkaConsumersSummary.runtimeConsumers.some((consumer) =>
+      consumer.producerArtifactId !== kafkaConsumersSummary.producerArtifactId
+      || String(consumer.producerRunAttempt) !== String(kafkaConsumersSummary.producerRunAttempt)
+      || consumer.imageIdDigest !== kafkaConsumersSummary.imageIdDigest
+      || consumer.manifestDigest !== kafkaConsumersSummary.buildxManifestDigest
+      || consumer.configDigest !== kafkaConsumersSummary.buildxConfigDigest
+      || consumer.ociArchiveSha256 !== kafkaConsumersSummary.ociArchiveSha256
+      || consumer.brokerImageId !== kafkaConsumersSummary.imageIdDigest
+      || consumer.initializerImageId !== kafkaConsumersSummary.imageIdDigest)) {
+      failures.push('A Kafka runtime consumer does not match the aggregated producer image identity.');
+    }
+  }
+
+  const kafkaScanEntry = Object.values(IMAGE_SECURITY_INVENTORY.groups).flat()
+    .find((entry) => entry.logicalName === 'apache-kafka-runtime');
+  if (!kafkaScanEntry) {
+    failures.push('Central image inventory has no apache-kafka-runtime scan entry.');
+  } else {
+    const kafkaScanArtifact = `${kafkaScanEntry.artifactName}-${artifactSuffix}`;
+    const kafkaScanEvidence = readArtifactJson(kafkaScanArtifact, EVIDENCE_FILES.evidence, 'Kafka image scan identity evidence');
+    const kafkaScanResult = readArtifactJson(kafkaScanArtifact, EVIDENCE_FILES.scanResult, 'Kafka image scan result');
+    const kafkaBuildMetadata = readArtifactJson(kafkaScanArtifact, EVIDENCE_FILES.buildxMetadata, 'Kafka Buildx metadata');
+    if (kafkaScanEvidence) {
+      if (kafkaScanEvidence.testedGitSha !== testedGitSha
+        || String(kafkaScanEvidence.workflowRunId) !== String(runId)
+        || String(kafkaScanEvidence.workflowRunAttempt) !== String(runAttempt)
+        || kafkaScanEvidence.imageRef !== kafkaConsumersSummary?.imageRef
+        || kafkaScanEvidence.imagePlatform !== kafkaConsumersSummary?.imagePlatform
+        || kafkaScanEvidence.imageIdDigest !== kafkaConsumersSummary?.imageIdDigest
+        || kafkaScanEvidence.dockerImageIdKind !== kafkaConsumersSummary?.dockerImageIdKind
+        || kafkaScanEvidence.buildxDigest !== kafkaConsumersSummary?.buildxManifestDigest
+        || kafkaScanEvidence.buildxConfigDigest !== kafkaConsumersSummary?.buildxConfigDigest
+        || kafkaScanEvidence.buildxOciArchiveSha256 !== kafkaConsumersSummary?.ociArchiveSha256) {
+        failures.push('Kafka image scanner evidence belongs to a different image, SHA, run attempt, or platform than the shared consumers.');
+      }
+      try {
+        const rawIdentity = verifyOciIdentityEvidence({
+          identityEvidence: kafkaScanEvidence.buildxOciIdentity,
+          expectedRef: kafkaScanEvidence.imageRef,
+          expectedPlatform: kafkaScanEvidence.imagePlatform,
+          metadata: kafkaBuildMetadata,
+          actionDigest: kafkaScanEvidence.buildxActionDigest,
+        });
+        if (rawIdentity.manifestDigest !== kafkaConsumersSummary?.buildxManifestDigest
+          || rawIdentity.configDigest !== kafkaConsumersSummary?.buildxConfigDigest) {
+          failures.push('Kafka scanner raw OCI documents disagree with the shared producer and consumer manifest/config identity.');
+        }
+      } catch (error) {
+        failures.push(`Kafka scanner raw OCI identity could not be independently verified: ${error.message}`);
+      }
+    }
+    if (!kafkaScanResult || kafkaScanResult.scannerInputImageId !== kafkaConsumersSummary?.imageIdDigest
+      || kafkaScanResult.testedGitSha !== testedGitSha
+      || kafkaScanResult.workflowRunId !== String(runId)
+      || kafkaScanResult.workflowRunAttempt !== String(runAttempt)) {
+      failures.push('Kafka Trivy scanner target is not bound to the same immutable shared consumer image and run attempt.');
     }
   }
 
@@ -319,11 +400,11 @@ export function buildPlatformSecurityEvidence({
   }
 
   const expectedImageCounts = {
-    [`image-scan-validation-${testedGitSha}`]: {
+    [`image-scan-validation-${artifactSuffix}`]: {
       count: Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().length,
       requiredJobs: SECURITY_POLICY.platformGate.imageValidationJobs.inventory,
     },
-    [`fdp-image-scan-validation-${testedGitSha}`]: {
+    [`fdp-image-scan-validation-${artifactSuffix}`]: {
       count: SECURITY_POLICY.platformGate.historicalImageArtifacts.length,
       requiredJobs: SECURITY_POLICY.platformGate.imageValidationJobs.historical,
     },
@@ -521,6 +602,8 @@ function main(args) {
     prMergeSha: process.env.PR_MERGE_SHA ?? '',
     runId: process.env.GITHUB_RUN_ID,
     runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+    kafkaProducerArtifactId: process.env.KAFKA_PRODUCER_ARTIFACT_ID,
+    kafkaProducerAttempt: process.env.KAFKA_PRODUCER_ATTEMPT,
     repository: process.env.GITHUB_REPOSITORY,
     ref: process.env.GITHUB_REF,
     workflow: process.env.GITHUB_WORKFLOW,

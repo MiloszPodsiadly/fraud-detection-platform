@@ -31,7 +31,7 @@ services:
   kafka:
     <<: *service-defaults
     image: fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3
-    pull_policy: build
+    pull_policy: ${KAFKA_PULL_POLICY:-build}
     build:
       context: ..
       dockerfile: deployment/Dockerfile.kafka

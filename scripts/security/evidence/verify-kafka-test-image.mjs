@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SECURITY_POLICY } from '../config/policy.mjs';
 import { IMAGE_SECURITY_INVENTORY, imageEntry } from '../config/image-inventory.mjs';
+import { sanitizeDockerImageInspect } from './image-identity.mjs';
 import { verifyBuildxImageMetadata } from './verify-buildx-image-metadata.mjs';
 
 const KAFKA_RECIPE = IMAGE_SECURITY_INVENTORY.recipes.kafka;
@@ -22,15 +23,12 @@ const EXPECTED_RECIPE_INPUTS = [
   ...KAFKA_RECIPE.compressionJars.flatMap((jar) => [`${jar.name}-${jar.version}.jar`, jar.sha256]),
 ];
 
-export function validateKafkaTestImageEvidence({
+export function validateKafkaTestImageIdentity({
   imageRef,
   buildDigest,
   buildMetadataJson,
   ociArchivePath,
   image,
-  javaVersionOutput,
-  kafkaVersionOutput,
-  compressionJarOutput,
   dockerfileText,
 }) {
   if (imageRef !== KAFKA_TEST_IMAGE) {
@@ -63,19 +61,6 @@ export function validateKafkaTestImageEvidence({
     }
   }
 
-  if (!javaVersionOutput.includes(`java.version = ${KAFKA_JAVA_VERSION.split('+')[0]}`)
-    || !new RegExp(`^\\s*java\\.runtime\\.version = ${escapeRegExp(KAFKA_JAVA_VERSION)}(?:-LTS)?\\s*$`, 'm').test(javaVersionOutput)
-    || !javaVersionOutput.includes('java.vendor = Eclipse Adoptium')) {
-    throw new Error(`The loaded Kafka image does not run the pinned patched Temurin ${KAFKA_JAVA_VERSION} runtime.`);
-  }
-  if (!kafkaVersionOutput.includes(KAFKA_RECIPE.version)) {
-    throw new Error(`The loaded Kafka image does not execute Kafka ${KAFKA_RECIPE.version}.`);
-  }
-  if (KAFKA_RECIPE.compressionJars.some((jar) => !compressionJarOutput.includes(
-    `${jar.sha256}  /opt/kafka/libs/${jar.name}-${jar.version}.jar`))
-    || KAFKA_RECIPE.compressionJars.some((jar) => compressionJarOutput.includes(jar.replaced))) {
-    throw new Error('The loaded Kafka image compression jars do not match their reviewed versions and SHA-256 values.');
-  }
   const missingRecipeInputs = EXPECTED_RECIPE_INPUTS.filter((input) => !dockerfileText.includes(input));
   if (missingRecipeInputs.length > 0) {
     throw new Error(`Kafka Dockerfile is missing reviewed build inputs: ${missingRecipeInputs.join(', ')}`);
@@ -90,6 +75,7 @@ export function validateKafkaTestImageEvidence({
     buildxConfigDigest: buildIdentity.configDigest,
     buildxMediaType: buildIdentity.mediaType,
     buildxOciArchiveSha256: buildIdentity.archiveSha256,
+    buildxOciIdentity: buildIdentity.ociIdentityEvidence,
     buildxMetadataSha256: createHash('sha256').update(buildMetadataJson).digest('hex'),
     dockerfileSha256: createHash('sha256').update(dockerfileText).digest('hex'),
     kafkaVersion: KAFKA_RECIPE.version,
@@ -103,24 +89,82 @@ export function validateKafkaTestImageEvidence({
   };
 }
 
+export function validateKafkaTestImageRuntime({ identity, javaVersionOutput, kafkaVersionOutput, compressionJarOutput }) {
+  if (!identity || !identity.imageIdDigest) throw new Error('Kafka runtime probes require a verified immutable image ID.');
+  if (!javaVersionOutput.includes(`java.version = ${KAFKA_JAVA_VERSION.split('+')[0]}`)
+    || !new RegExp(`^\\s*java\\.runtime\\.version = ${escapeRegExp(KAFKA_JAVA_VERSION)}(?:-LTS)?\\s*$`, 'm').test(javaVersionOutput)
+    || !javaVersionOutput.includes('java.vendor = Eclipse Adoptium')) {
+    throw new Error(`The loaded Kafka image does not run the pinned patched Temurin ${KAFKA_JAVA_VERSION} runtime.`);
+  }
+  if (!kafkaVersionOutput.includes(KAFKA_RECIPE.version)) {
+    throw new Error(`The loaded Kafka image does not execute Kafka ${KAFKA_RECIPE.version}.`);
+  }
+  if (KAFKA_RECIPE.compressionJars.some((jar) => !compressionJarOutput.includes(
+    `${jar.sha256}  /opt/kafka/libs/${jar.name}-${jar.version}.jar`))
+    || KAFKA_RECIPE.compressionJars.some((jar) => compressionJarOutput.includes(jar.replaced))) {
+    throw new Error('The loaded Kafka image compression jars do not match their reviewed versions and SHA-256 values.');
+  }
+  return identity;
+}
+
+export function validateKafkaTestImageEvidence(evidence) {
+  const identity = validateKafkaTestImageIdentity(evidence);
+  return validateKafkaTestImageRuntime({
+    identity,
+    javaVersionOutput: evidence.javaVersionOutput,
+    kafkaVersionOutput: evidence.kafkaVersionOutput,
+    compressionJarOutput: evidence.compressionJarOutput,
+  });
+}
+
+export function runKafkaImageVerification({
+  imageRef,
+  buildDigest,
+  buildMetadataJson,
+  ociArchivePath,
+  dockerfileText,
+  execute = capture,
+}) {
+  const inspected = JSON.parse(execute('docker', ['image', 'inspect', imageRef]));
+  if (!Array.isArray(inspected) || inspected.length !== 1) {
+    throw new Error('Docker inspect did not return exactly one Kafka image.');
+  }
+  const identity = validateKafkaTestImageIdentity({
+    imageRef,
+    buildDigest,
+    buildMetadataJson,
+    ociArchivePath,
+    image: inspected[0],
+    dockerfileText,
+  });
+  const immutableImage = identity.imageIdDigest;
+  const javaVersionOutput = execute('docker', [
+    'run', '--rm', '--pull=never', '--platform', IMAGE_PLATFORM, '--entrypoint', 'java', immutableImage,
+    '-XshowSettings:properties', '-version',
+  ]);
+  const kafkaVersionOutput = execute('docker', [
+    'run', '--rm', '--pull=never', '--platform', IMAGE_PLATFORM, '--entrypoint', '/opt/kafka/bin/kafka-topics.sh', immutableImage,
+    '--version',
+  ]);
+  const compressionJarOutput = execute('docker', [
+    'run', '--rm', '--pull=never', '--platform', IMAGE_PLATFORM, '--entrypoint', 'sh', immutableImage,
+    '-ec',
+    'set -- /opt/kafka/libs/lz4-java-*.jar; test "$#" -eq 1; sha256sum "$1"; set -- /opt/kafka/libs/snappy-java-*.jar; test "$#" -eq 1; sha256sum "$1"',
+  ]);
+  return validateKafkaTestImageRuntime({ identity, javaVersionOutput, kafkaVersionOutput, compressionJarOutput });
+}
+
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function verifyLoadedImageIdentity(metadataJson, actionDigest, image, ociArchivePath, expectedRef) {
   if (!ociArchivePath) throw new Error('Kafka image verification requires the preserved OCI archive.');
-  const identityInspect = {
-    Id: image?.Id,
-    Os: image?.Os,
-    Architecture: image?.Architecture,
-    RepoTags: image?.RepoTags,
-    RepoDigests: image?.RepoDigests,
-    ...(image?.Descriptor ? { Descriptor: image.Descriptor } : {}),
-  };
+  const identityInspect = sanitizeDockerImageInspect(JSON.stringify([image]), IMAGE_PLATFORM);
   const identity = verifyBuildxImageMetadata({
     metadataJson,
     actionDigest,
-    imageInspectJson: JSON.stringify([identityInspect]),
+    imageInspectJson: identityInspect,
     expectedPlatform: IMAGE_PLATFORM,
     expectedRef,
     ociArchivePath,
@@ -150,33 +194,11 @@ function main() {
   const ociArchivePath = process.env.KAFKA_OCI_ARCHIVE_PATH ?? '';
   const dockerfilePath = path.resolve('deployment/Dockerfile.kafka');
   const dockerfileText = readFileSync(dockerfilePath, 'utf8');
-  const imageInspectJson = capture('docker', ['image', 'inspect', imageRef]);
-  const inspected = JSON.parse(imageInspectJson);
-  if (!Array.isArray(inspected) || inspected.length !== 1) {
-    throw new Error('Docker inspect did not return exactly one Kafka image.');
-  }
-  const javaVersionOutput = capture('docker', [
-    'run', '--rm', '--platform', IMAGE_PLATFORM, '--entrypoint', 'java', imageRef,
-    '-XshowSettings:properties', '-version',
-  ]);
-  const kafkaVersionOutput = capture('docker', [
-    'run', '--rm', '--platform', IMAGE_PLATFORM, '--entrypoint', '/opt/kafka/bin/kafka-topics.sh', imageRef,
-    '--version',
-  ]);
-  const compressionJarOutput = capture('docker', [
-    'run', '--rm', '--platform', IMAGE_PLATFORM, '--entrypoint', 'sh', imageRef,
-    '-ec',
-    'set -- /opt/kafka/libs/lz4-java-*.jar; test "$#" -eq 1; sha256sum "$1"; set -- /opt/kafka/libs/snappy-java-*.jar; test "$#" -eq 1; sha256sum "$1"',
-  ]);
-  const verified = validateKafkaTestImageEvidence({
+  const verified = runKafkaImageVerification({
     imageRef,
     buildDigest,
     buildMetadataJson,
     ociArchivePath,
-    image: inspected[0],
-    javaVersionOutput,
-    kafkaVersionOutput,
-    compressionJarOutput,
     dockerfileText,
   });
   const repoPath = process.cwd().replaceAll('\\', '/');
@@ -198,17 +220,10 @@ function main() {
   const producerEvidencePath = process.env.KAFKA_PRODUCER_EVIDENCE_PATH;
   if (producerEvidencePath) {
     const producerEvidence = JSON.parse(readFileSync(producerEvidencePath, 'utf8'));
-    const preservedFields = [
-      'testedGitSha', 'runId', 'runAttempt', 'imageRef', 'imagePlatform', 'imageIdDigest',
-      'dockerImageIdKind', 'buildxActionDigest', 'buildxManifestDigest', 'buildxConfigDigest',
-      'buildxOciArchiveSha256', 'dockerfileSha256', 'kafkaVersion', 'javaVersion',
-      'kafkaArchiveSha512', 'compressionJars', 'dockerUser',
-    ];
-    for (const field of preservedFields) {
-      if (JSON.stringify(producerEvidence[field]) !== JSON.stringify(evidence[field])) {
-        throw new Error(`Downloaded Kafka image producer evidence does not match the loaded artifact field ${field}.`);
-      }
-    }
+    Object.assign(evidence, bindKafkaProducerEvidence(evidence, producerEvidence, {
+      artifactId: process.env.KAFKA_PRODUCER_ARTIFACT_ID,
+      producerAttempt: process.env.KAFKA_PRODUCER_ATTEMPT,
+    }));
   }
   const outputPath = path.resolve('target/kafka-test-image-evidence.json');
   mkdirSync(path.dirname(outputPath), { recursive: true });
@@ -222,6 +237,30 @@ function main() {
       `## Patched Kafka Test Image\n\n- tested SHA: \`${testedSha}\`\n- image: \`${verified.imageRef}\`\n- Buildx manifest digest: \`${verified.buildxManifestDigest}\`\n- loaded Docker image ID: \`${verified.imageIdDigest}\`\n- platform: \`${verified.imagePlatform}\`\n- OCI archive SHA-256: \`${verified.buildxOciArchiveSha256}\`\n- Dockerfile SHA-256: \`${verified.dockerfileSha256}\`\n- Kafka: ${verified.kafkaVersion}\n- Temurin: ${verified.javaVersion}\n- compression jar SHA-256: lz4 \`${verified.compressionJars['lz4-java'].sha256}\`, snappy \`${verified.compressionJars['snappy-java'].sha256}\`\n- runtime user: \`${verified.dockerUser}\`\n`);
   }
   process.stdout.write(`${JSON.stringify(evidence, null, 2)}\n`);
+}
+
+export function bindKafkaProducerEvidence(evidence, producerEvidence, { artifactId, producerAttempt }) {
+  const normalizedAttempt = String(producerAttempt ?? '');
+  const consumerAttempt = String(evidence.runAttempt ?? '');
+  if (!/^\d+$/.test(String(artifactId ?? '')) || !/^\d+$/.test(normalizedAttempt)
+    || !/^\d+$/.test(consumerAttempt) || Number(normalizedAttempt) > Number(consumerAttempt)
+    || producerEvidence?.runId !== evidence.runId
+    || producerEvidence?.testedGitSha !== evidence.testedGitSha
+    || String(producerEvidence?.runAttempt ?? '') !== normalizedAttempt) {
+    throw new Error('Selected Kafka producer artifact ID, revision, run, or attempt does not match the successful producer evidence.');
+  }
+  const preservedFields = [
+      'testedGitSha', 'runId', 'imageRef', 'imagePlatform', 'imageIdDigest',
+      'dockerImageIdKind', 'buildxActionDigest', 'buildxManifestDigest', 'buildxConfigDigest',
+      'buildxOciArchiveSha256', 'dockerfileSha256', 'kafkaVersion', 'javaVersion',
+      'kafkaArchiveSha512', 'compressionJars', 'dockerUser',
+    ];
+  for (const field of preservedFields) {
+    if (JSON.stringify(producerEvidence[field]) !== JSON.stringify(evidence[field])) {
+      throw new Error(`Downloaded Kafka image producer evidence does not match the loaded artifact field ${field}.`);
+    }
+  }
+  return { producerArtifactId: String(artifactId), producerRunAttempt: normalizedAttempt };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

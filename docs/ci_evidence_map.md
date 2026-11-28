@@ -28,6 +28,69 @@ Candidate for consolidation:
 - No
 - Rationale: This is the broad backend regression baseline and should stay diagnosable.
 
+## Build shared patched Kafka test image
+
+Job ID:
+- `kafka-test-image`
+
+Purpose:
+- Build one pinned Kafka test image and preserve the OCI bytes and producer metadata consumed by Testcontainers and Compose CI.
+
+Proves:
+- The producer action verifies the configured Kafka distribution and Java runtime inputs before building the image.
+- The image identity is derived from the exported OCI manifest and config and recorded with the workflow SHA, run ID, run attempt, platform and archive digest.
+- The archive and identity metadata are uploaded as `kafka-test-image-<GITHUB_SHA>-<RUN_ID>-<RUN_ATTEMPT>`; the producer exposes that upload's exact artifact ID and producer attempt to consumers.
+
+Does not prove:
+- Runtime behavior in Compose, compatibility with an existing Kafka data volume, or production broker availability.
+
+Dependencies:
+- Checkout of the workflow revision; no application test job is required to build the artifact.
+
+Failure meaning:
+- The source inputs, OCI identity proof, or producer artifact could not be verified or preserved. Kafka consumers and the final platform gate must fail closed if the producer is unavailable.
+
+Primary proof files:
+- `.github/actions/build-kafka-test-image/action.yml`
+- `.github/actions/load-kafka-test-image/action.yml`
+- `scripts/security/evidence/oci-image-archive.mjs`
+- `.github/workflows/ci.yml`
+
+Required for merge:
+- Yes, through `Platform Security Gate` and required Kafka consumers.
+
+## Aggregate shared Kafka artifact consumers
+
+Job ID:
+- `kafka-image-consumer-evidence`
+
+Purpose:
+- Independently compare the producer OCI artifact with every required consumer and the Kafka containers used by Compose runtime smoke jobs.
+
+Proves:
+- Producer evidence belongs to the tested SHA and run ID; each consumer records the exact producer artifact ID and producer attempt separately from its own current run attempt.
+- Every consumer records the same immutable Docker image ID, OCI manifest/config digests and archive digest as the producer.
+- Compose runtime evidence identifies the expected broker and initializer containers and records their inspected runtime states.
+- Missing, stale, failed, skipped, duplicated or mismatched evidence produces a failing aggregate.
+
+Does not prove:
+- Kafka application-level correctness beyond the separate functional and runtime jobs, or production durability and recovery.
+
+Dependencies:
+- `kafka-test-image`, all configured Kafka image consumers, and `compose-ci`; the job runs after their outcomes are known so it can report missing evidence.
+
+Primary proof files:
+- `scripts/security/evidence/validate-kafka-image-consumers.mjs`
+- `scripts/security/evidence/write-kafka-runtime-consumer-evidence.mjs`
+- `scripts/security/config/security-policy.json`
+- `.github/workflows/ci.yml`
+
+Failure meaning:
+- A required consumer or runtime proof did not succeed, or the supplied artifact does not match the selected producer artifact, producer attempt, image identity, or current consumer attempt.
+
+Required for merge:
+- Yes, through `Platform Security Gate`.
+
 ## Patched Kafka Runtime Image
 
 Job IDs:
@@ -251,6 +314,7 @@ Purpose:
 
 Proves:
 - Exactly one CycloneDX 1.6 artifact exists for each expected ecosystem, with populated components, valid package URLs, unique component references, and a SHA-256 recorded over the original file bytes.
+- Maven reactor install, dependency-tree and plugin-resolution inventory, aggregate CycloneDX generation, and the Trivy rootfs scan use the same isolated `target/security/home/.m2/repository` lifecycle; Trivy does not rely on a separate `go-offline` repository.
 - The manifest records the tested Git SHA and tracked Maven module POMs; the Python environment includes the hash-locked runtime requirements plus the pinned pip and setuptools installed in the service venv.
 - Maven, npm, and Python generators validate their CycloneDX output; the Python generator wheel is pinned and SHA-256 checked before installation.
 
@@ -281,6 +345,9 @@ Job ID:
 
 Purpose:
 - Run Compose configuration, runtime, repository security, and bounded image-scan producers inside the same CI workflow run as the final security decision.
+
+Dependencies:
+- The caller starts this reusable workflow after `kafka-test-image` has reported an outcome, even when that outcome failed. It passes the producer result, exact artifact ID and producer attempt; Kafka runtime and Kafka image proof fail with a clear diagnostic unless the producer succeeded, while configuration checks and unrelated image scans still run.
 
 Proves:
 - Compose overlays, runtime smoke paths, repository secrets/configuration/vulnerability controls, and all 26 inventory-driven image scans complete for the caller's tested revision.

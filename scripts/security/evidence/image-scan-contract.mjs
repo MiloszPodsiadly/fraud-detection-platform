@@ -15,14 +15,35 @@ const historicalApplicationImages = new Map([
   ['fdp39-fixture-image-security', 'alert-service'],
 ]);
 
-export function expectedScanCategories({ logicalName, source }) {
-  if (logicalName === 'dockerfile-syntax') return [];
+const languageEcosystems = new Map([
+  ...[...javaApplicationImages, 'apache-kafka-runtime'].map((name) => [name, ['maven']]),
+  ['ml-inference-service', ['pypi']],
+  ['node-builder', ['npm']],
+  ['buildkit-builder', ['golang']],
+  ['dockerfile-syntax', ['golang']],
+  ['mongodb', ['golang', 'npm']],
+  ['prometheus', ['golang']],
+  ['grafana', ['golang', 'npm']],
+  ['ollama-opt-in', ['golang']],
+  ['testcontainers-ryuk', ['golang']],
+  ['keycloak', ['maven']],
+  ['python-runtime', ['pypi']],
+  ['maven-builder', ['maven']],
+  ...[...historicalApplicationImages].map(([, currentImage]) => [currentImage, ['maven']]),
+]);
 
+export function expectedScanCategories({ logicalName, source }) {
   const imagePurpose = historicalApplicationImages.get(logicalName) ?? logicalName;
-  const categories = ['os-pkgs'];
-  if (source === 'buildx-loaded-image'
-    && (imagePurpose === 'ml-inference-service' || javaApplicationImages.has(imagePurpose))) {
-    categories.push('lang-pkgs');
-  }
+  const hasLanguageInventory = languageEcosystems.has(imagePurpose)
+    || (source === 'buildx-loaded-image' && languageEcosystems.has(logicalName));
+  // docker/dockerfile:1.29 is the static Go frontend copied into a scratch final stage;
+  // require its Go binary identity and do not invent an OS package database for it.
+  const categories = logicalName === 'dockerfile-syntax' ? [] : ['os-pkgs'];
+  if (hasLanguageInventory) categories.push('lang-pkgs');
   return categories;
+}
+
+export function expectedPackageEcosystems({ logicalName }) {
+  const imagePurpose = historicalApplicationImages.get(logicalName) ?? logicalName;
+  return [...(languageEcosystems.get(imagePurpose) ?? [])];
 }

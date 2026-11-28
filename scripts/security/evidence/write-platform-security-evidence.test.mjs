@@ -5,11 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { SECURITY_POLICY } from '../config/policy.mjs';
-import { IMAGE_SECURITY_INVENTORY } from '../config/image-inventory.mjs';
+import { IMAGE_SECURITY_INVENTORY, imageEntry } from '../config/image-inventory.mjs';
 import { mavenCoordinateKey } from '../sbom/maven-sbom-inventory.mjs';
+import { createOciImageArchive } from './oci-image-archive.test-support.mjs';
 import { buildPlatformSecurityEvidence } from './write-platform-security-evidence.mjs';
 
 const sha = 'a'.repeat(40);
+const artifactSuffix = `12345-2-${sha}`;
 
 test('writes a pass decision only with every required producer and same-run evidence artifact', () => {
   const fixture = createEvidenceFixture();
@@ -29,7 +31,7 @@ test('writes a pass decision only with every required producer and same-run evid
     });
     assert.ok(evidence.artifactReferences.every((artifact) => artifact.files.every((file) => /^[a-f0-9]{64}$/.test(file.sha256))));
   } finally {
-    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
@@ -52,7 +54,7 @@ test('rejects missing, failed, skipped, and cancelled producer outcomes', () => 
     assert.equal(missing.functionalProofStatus, 'PASS');
     assert.ok(missing.failures.some((failure) => failure.includes('Required producer result is missing: resolved-sbom')));
   } finally {
-    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
@@ -62,21 +64,21 @@ test('rejects evidence from a stale revision and incomplete artifact inventory',
     const stale = buildPlatformSecurityEvidence({ ...fixture.input, testedGitSha: 'b'.repeat(40) });
     assert.equal(stale.finalDecision, 'FAIL');
     assert.ok(stale.failures.some((failure) => failure.includes('PR merge revision')));
-    assert.ok(stale.failures.some((failure) => failure.includes('resolved-cyclonedx-sbom-b')));
+    assert.ok(stale.failures.some((failure) => failure.includes('resolved-cyclonedx-sbom-12345-2-b')));
 
-    const expectedImage = path.join(fixture.root, `${IMAGE_SECURITY_INVENTORY.groups.backend[0].artifactName}-${sha}`);
+    const expectedImage = path.join(fixture.root, `${IMAGE_SECURITY_INVENTORY.groups.backend[0].artifactName}-${artifactSuffix}`);
     fs.rmSync(expectedImage, { recursive: true, force: true });
     const incomplete = buildPlatformSecurityEvidence({ ...fixture.input, testedGitSha: sha });
     assert.ok(incomplete.failures.some((failure) => failure.includes(path.basename(expectedImage))));
   } finally {
-    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
 test('rejects an image validation summary that omits required scan jobs', () => {
   const fixture = createEvidenceFixture();
   try {
-    const summaryPath = path.join(fixture.root, `image-scan-validation-${sha}`, 'validated-image-scan-summary.json');
+    const summaryPath = path.join(fixture.root, `image-scan-validation-${artifactSuffix}`, 'validated-image-scan-summary.json');
     const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
     summary.requiredScanJobs = {};
     fs.writeFileSync(summaryPath, `${JSON.stringify(summary)}\n`);
@@ -85,14 +87,14 @@ test('rejects an image validation summary that omits required scan jobs', () => 
     assert.ok(evidence.failures.some((failure) => failure.includes('image-scan-validation-')
       && failure.includes('complete successful image evidence')));
   } finally {
-    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
 test('rejects ambiguous duplicate evidence files within an artifact', () => {
   const fixture = createEvidenceFixture();
   try {
-    const artifact = path.join(fixture.root, `pip-audit-${sha}`);
+    const artifact = path.join(fixture.root, `pip-audit-${artifactSuffix}`);
     const duplicate = path.join(artifact, 'nested', 'pip-audit.json');
     fs.mkdirSync(path.dirname(duplicate), { recursive: true });
     fs.copyFileSync(path.join(artifact, 'pip-audit.json'), duplicate);
@@ -100,27 +102,27 @@ test('rejects ambiguous duplicate evidence files within an artifact', () => {
     assert.equal(evidence.finalDecision, 'FAIL');
     assert.ok(evidence.failures.some((failure) => failure.includes('pip-audit.json appears more than once')));
   } finally {
-    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
 test('keeps a readable failure contract when a Trivy source report is malformed', () => {
   const fixture = createEvidenceFixture();
   try {
-    const reportPath = path.join(fixture.root, `repository-vulnerability-evidence-${sha}`, 'repository.json');
+    const reportPath = path.join(fixture.root, `repository-vulnerability-evidence-${artifactSuffix}`, 'repository.json');
     fs.writeFileSync(reportPath, JSON.stringify({ SchemaVersion: 2, Results: [] }));
     const evidence = buildPlatformSecurityEvidence({ ...fixture.input, testedGitSha: sha });
     assert.equal(evidence.finalDecision, 'FAIL');
     assert.ok(evidence.failures.some((failure) => failure.includes('Trivy vulnerability source report failed validation')));
   } finally {
-    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
 test('recomputes dependency vulnerability decisions from the downloaded reports', () => {
   const fixture = createEvidenceFixture();
   try {
-    const npmPath = path.join(fixture.root, `npm-audit-${sha}`, 'npm-audit.json');
+    const npmPath = path.join(fixture.root, `npm-audit-${artifactSuffix}`, 'npm-audit.json');
     const npm = JSON.parse(fs.readFileSync(npmPath, 'utf8'));
     npm.metadata.vulnerabilities.high = 1;
     npm.metadata.vulnerabilities.total = 1;
@@ -129,27 +131,35 @@ test('recomputes dependency vulnerability decisions from the downloaded reports'
     assert.equal(evidence.finalDecision, 'FAIL');
     assert.ok(evidence.failures.some((failure) => failure.includes('npm audit report contains blocking vulnerabilities')));
   } finally {
-    fs.rmSync(fixture.root, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
 function createEvidenceFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fdp157-platform-security-evidence-'));
-  const requiredArtifactNames = SECURITY_POLICY.platformGate.requiredArtifactBases.map((base) => `${base}-${sha}`);
+  const kafkaImageEntry = imageEntry('infrastructure', 'apache-kafka-runtime');
+  const kafkaArtifactName = `${kafkaImageEntry.artifactName}-${artifactSuffix}`;
+  fs.mkdirSync(path.join(root, kafkaArtifactName), { recursive: true });
+  const kafkaArchiveFixture = createOciImageArchive({
+    imageRef: kafkaImageEntry.imageRef,
+    platform: SECURITY_POLICY.platforms.image,
+    parentDirectory: path.join(root, kafkaArtifactName),
+  });
+  const requiredArtifactNames = SECURITY_POLICY.platformGate.requiredArtifactBases.map((base) => `${base}-${artifactSuffix}`);
   const imageArtifactNames = [
-    ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => `${entry.artifactName}-${sha}`),
-    ...SECURITY_POLICY.platformGate.historicalImageArtifacts.map((name) => `${name}-${sha}`),
+    ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => `${entry.artifactName}-${artifactSuffix}`),
+    ...SECURITY_POLICY.platformGate.historicalImageArtifacts.map((name) => `${name}-${artifactSuffix}`),
   ];
   for (const name of [...requiredArtifactNames, ...imageArtifactNames]) fs.mkdirSync(path.join(root, name), { recursive: true });
 
-  writeArtifactJson(root, `npm-audit-${sha}`, 'npm-audit.json', {
+  writeArtifactJson(root, `npm-audit-${artifactSuffix}`, 'npm-audit.json', {
     metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } },
   });
-  writeArtifactJson(root, `pip-audit-${sha}`, 'pip-audit.json', {
+  writeArtifactJson(root, `pip-audit-${artifactSuffix}`, 'pip-audit.json', {
     dependencies: [{ name: 'locked-package', version: '1.0.0', vulns: [] }], fixes: [],
   });
-  writeArtifactJson(root, `repository-config-scan-${sha}`, 'trivy-config.json', { SchemaVersion: 2, Results: [] });
-  writeArtifactJson(root, `repository-secret-proof-${sha}`, 'secret-proof-summary.json', {
+  writeArtifactJson(root, `repository-config-scan-${artifactSuffix}`, 'trivy-config.json', { SchemaVersion: 2, Results: [] });
+  writeArtifactJson(root, `repository-secret-proof-${artifactSuffix}`, 'secret-proof-summary.json', {
     testedGitSha: sha,
     trivyVersion: SECURITY_POLICY.tools.trivy,
     offlineSecretOnlyScan: 'success',
@@ -160,30 +170,50 @@ function createEvidenceFixture() {
     cleanControl: 'passed',
     independentOfflineMavenFailure: 'passed',
   });
-  const kafkaImageIdDigest = `sha256:${'1'.repeat(64)}`;
-  const kafkaManifestDigest = `sha256:${'2'.repeat(64)}`;
-  const kafkaConfigDigest = `sha256:${'3'.repeat(64)}`;
-  const kafkaArchiveSha256 = '4'.repeat(64);
+  const kafkaImageIdDigest = kafkaArchiveFixture.configDigest;
+  const kafkaManifestDigest = kafkaArchiveFixture.manifestDigest;
+  const kafkaConfigDigest = kafkaArchiveFixture.configDigest;
+  const kafkaArchiveSha256 = kafkaArchiveFixture.archiveSha256;
   const kafkaConsumers = SECURITY_POLICY.platformGate.kafkaImageConsumers.map((job) => ({
     job,
+    consumerRunAttempt: '2',
+    producerArtifactId: '987654',
+    producerRunAttempt: '1',
     imageIdDigest: kafkaImageIdDigest,
     manifestDigest: kafkaManifestDigest,
     configDigest: kafkaConfigDigest,
     ociArchiveSha256: kafkaArchiveSha256,
   }));
-  writeArtifactJson(root, `kafka-image-consumers-${sha}`, 'kafka-image-consumers.json', {
-    schemaVersion: 1,
+  writeArtifactJson(root, `kafka-image-consumers-${artifactSuffix}`, 'kafka-image-consumers.json', {
+    schemaVersion: 2,
     outcome: 'success',
     testedGitSha: sha,
     runId: '12345',
     runAttempt: '2',
+    producerArtifactId: '987654',
+    producerRunAttempt: '1',
     imagePlatform: SECURITY_POLICY.platforms.image,
+    imageRef: kafkaImageEntry.imageRef,
     imageIdDigest: kafkaImageIdDigest,
+    dockerImageIdKind: 'config-digest',
     buildxManifestDigest: kafkaManifestDigest,
     buildxConfigDigest: kafkaConfigDigest,
     ociArchiveSha256: kafkaArchiveSha256,
     consumerCount: kafkaConsumers.length,
     consumers: kafkaConsumers,
+    runtimeEvidenceJobs: SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs,
+    runtimeConsumerCount: SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs.length,
+    runtimeConsumers: SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs.map((job) => ({
+      job,
+      producerArtifactId: '987654',
+      producerRunAttempt: '1',
+      imageIdDigest: kafkaImageIdDigest,
+      manifestDigest: kafkaManifestDigest,
+      configDigest: kafkaConfigDigest,
+      ociArchiveSha256: kafkaArchiveSha256,
+      brokerImageId: kafkaImageIdDigest,
+      initializerImageId: kafkaImageIdDigest,
+    })),
   });
   const repositoryReport = trivyReport('repository source');
   const mavenReport = trivyReport('resolved Maven source');
@@ -211,12 +241,12 @@ function createEvidenceFixture() {
     ],
     combinedReportSha256: createHash('sha256').update(combinedBytes).digest('hex'),
   };
-  writeArtifactJson(root, `repository-vulnerability-evidence-${sha}`, 'repository.json', repositoryReport);
-  writeArtifactJson(root, `repository-vulnerability-evidence-${sha}`, 'resolved-maven.json', mavenReport);
-  writeArtifactJson(root, `repository-vulnerability-evidence-${sha}`, 'summary.json', reportSummary);
-  writeArtifactText(root, `repository-vulnerability-evidence-${sha}`, 'combined.json', combinedBytes);
+  writeArtifactJson(root, `repository-vulnerability-evidence-${artifactSuffix}`, 'repository.json', repositoryReport);
+  writeArtifactJson(root, `repository-vulnerability-evidence-${artifactSuffix}`, 'resolved-maven.json', mavenReport);
+  writeArtifactJson(root, `repository-vulnerability-evidence-${artifactSuffix}`, 'summary.json', reportSummary);
+  writeArtifactText(root, `repository-vulnerability-evidence-${artifactSuffix}`, 'combined.json', combinedBytes);
   for (const file of SECURITY_POLICY.platformGate.requiredFiles.sbomDocuments) {
-    writeArtifactJson(root, `resolved-cyclonedx-sbom-${sha}`, file, { bomFormat: 'CycloneDX' });
+    writeArtifactJson(root, `resolved-cyclonedx-sbom-${artifactSuffix}`, file, { bomFormat: 'CycloneDX' });
   }
   const mavenPurl = 'pkg:maven/example/locked-package@1.0.0';
   const pluginPurl = 'pkg:maven/example/build-plugin@2.0.0';
@@ -230,8 +260,8 @@ function createEvidenceFixture() {
     }],
   };
   const mavenSbomContents = `${JSON.stringify(mavenSbom)}\n`;
-  writeArtifactText(root, `resolved-cyclonedx-sbom-${sha}`, 'maven-resolved.cdx.json', mavenSbomContents);
-  writeArtifactJson(root, `resolved-cyclonedx-sbom-${sha}`, 'sbom-manifest.json', {
+  writeArtifactText(root, `resolved-cyclonedx-sbom-${artifactSuffix}`, 'maven-resolved.cdx.json', mavenSbomContents);
+  writeArtifactJson(root, `resolved-cyclonedx-sbom-${artifactSuffix}`, 'sbom-manifest.json', {
     testedGitSha: sha,
     files: [{
       path: 'target/sbom/maven-resolved.cdx.json',
@@ -254,10 +284,10 @@ function createEvidenceFixture() {
     }],
   });
   const inventoryCount = Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().length;
-  writeImageSummary(root, `image-scan-validation-${sha}`, inventoryCount, {
+  writeImageSummary(root, `image-scan-validation-${artifactSuffix}`, inventoryCount, {
     'backend-images': 'success', 'service-images': 'success', 'infrastructure-images': 'success',
   });
-  writeImageSummary(root, `fdp-image-scan-validation-${sha}`, 4, {
+  writeImageSummary(root, `fdp-image-scan-validation-${artifactSuffix}`, 4, {
     fdp37: 'success', fdp38: 'success', fdp39: 'success',
   });
   for (const artifactName of imageArtifactNames) {
@@ -274,9 +304,37 @@ function createEvidenceFixture() {
     }
   }
 
+  const imageEvidenceFiles = SECURITY_POLICY.artifacts.imageEvidenceFiles;
+  writeArtifactJson(root, kafkaArtifactName, imageEvidenceFiles.evidence, {
+    schemaVersion: SECURITY_POLICY.imageIdentity.evidenceSchemaVersion,
+    testedGitSha: sha,
+    workflowRunId: '12345',
+    workflowRunAttempt: '2',
+    imageRef: kafkaImageEntry.imageRef,
+    imagePlatform: SECURITY_POLICY.platforms.image,
+    imageIdDigest: kafkaImageIdDigest,
+    dockerImageIdKind: 'config-digest',
+    buildxDigest: kafkaManifestDigest,
+    buildxConfigDigest: kafkaConfigDigest,
+    buildxOciArchiveSha256: kafkaArchiveSha256,
+    buildxActionDigest: kafkaManifestDigest,
+    buildxOciIdentity: kafkaArchiveFixture.rawIdentityEvidence,
+  });
+  writeArtifactJson(root, kafkaArtifactName, imageEvidenceFiles.buildxMetadata, kafkaArchiveFixture.metadata);
+  writeArtifactJson(root, kafkaArtifactName, imageEvidenceFiles.scanResult, {
+    scannerInputImageId: kafkaImageIdDigest,
+    testedGitSha: sha,
+    workflowRunId: '12345',
+    workflowRunAttempt: '2',
+  });
+  kafkaArchiveFixture.cleanup();
+
   const needs = Object.fromEntries(SECURITY_POLICY.platformGate.requiredProducerJobs.map((job) => [job, { result: 'success' }]));
   return {
     root,
+    cleanup() {
+      fs.rmSync(root, { recursive: true, force: true });
+    },
     input: {
       artifactDirectory: root,
       needs,
@@ -285,6 +343,8 @@ function createEvidenceFixture() {
       prMergeSha: sha,
       runId: '12345',
       runAttempt: '2',
+      kafkaProducerArtifactId: '987654',
+      kafkaProducerAttempt: '1',
       repository: 'example/fraud-detection-platform',
       ref: 'refs/pull/157/merge',
       workflow: 'CI',
@@ -292,6 +352,21 @@ function createEvidenceFixture() {
     },
   };
 }
+
+test('rejects a Kafka summary that does not bind the exact producer artifact and attempt', () => {
+  const fixture = createEvidenceFixture();
+  try {
+    const summaryPath = path.join(fixture.root, `kafka-image-consumers-${artifactSuffix}`, 'kafka-image-consumers.json');
+    const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
+    summary.producerRunAttempt = '2';
+    fs.writeFileSync(summaryPath, `${JSON.stringify(summary)}\n`);
+    const evidence = buildPlatformSecurityEvidence({ ...fixture.input, testedGitSha: sha });
+    assert.equal(evidence.finalDecision, 'FAIL');
+    assert.ok(evidence.failures.some((failure) => failure.includes('Shared Kafka consumer summary is incomplete')));
+  } finally {
+    fixture.cleanup();
+  }
+});
 
 function writeImageSummary(root, artifactName, count, requiredScanJobs) {
   writeArtifactJson(root, artifactName, 'validated-image-scan-summary.json', {

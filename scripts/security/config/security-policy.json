@@ -53,6 +53,12 @@
       "full-security-runtime-smoke"
     ],
     "kafkaImageConsumerArtifactPrefix": "kafka-test-image-consumer",
+    "kafkaRuntimeEvidenceJobs": [
+      "runtime-smoke",
+      "app-hardening-runtime-smoke",
+      "full-security-runtime-smoke"
+    ],
+    "kafkaRuntimeEvidenceArtifactPrefix": "kafka-test-image-runtime",
     "kafkaImageRequiredStatusJobs": [
       "kafka-test-image",
       "backend",
@@ -164,6 +170,7 @@
       "vulnerabilityMavenReport": "resolved-maven.json",
       "imageValidationSummary": "validated-image-scan-summary.json",
       "kafkaImageConsumers": "kafka-image-consumers.json",
+      "kafkaRuntimeConsumerEvidence": "kafka-runtime-consumption-evidence.json",
       "sbomDocuments": [
         "maven-resolved.cdx.json",
       "sbom-manifest.json",
@@ -183,8 +190,8 @@
   },
   "processLimits": {
     "mavenResolutionAttempts": 3,
-    "mavenResolutionTotalMs": 900000,
-    "mavenProcessMs": 300000,
+    "mavenResolutionTotalMs": 1200000,
+    "mavenProcessMs": 1200000,
     "mavenRetryWaitMs": 300000,
     "mavenBackoffMaxMs": 15000,
     "secretProofTotalMs": 300000,

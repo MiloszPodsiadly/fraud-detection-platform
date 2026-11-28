@@ -117,7 +117,7 @@ async function runProof() {
 </project>
 `, "utf8");
     fs.writeFileSync(path.join(scanRoot, "SyntheticCredentialFixture.java"),
-      `final class SyntheticCredentialFixture {\n  static final String NONFUNCTIONAL_TEST_MARKER = "${SYNTHETIC_AWS_ACCESS_KEY_ID}";\n}\n`, "utf8");
+      `final class SyntheticCredentialFixture {\n  static final String NONFUNCTIONAL_TEST_MARKER = "${SYNTHETIC_AWS_ACCESS_KEY_ID}" ;\n}\n`, "utf8");
     fs.writeFileSync(path.join(scanRoot, "CleanControl.java"),
       "final class CleanControl {\n  static final String VALUE = \"ordinary-placeholder\";\n}\n", "utf8");
     fs.writeFileSync(trivyConfigPath, [

@@ -25,6 +25,8 @@ function main() {
   const evidence = readEvidence(files.evidence);
   const result = {
     testedGitSha: evidence.testedGitSha,
+    workflowRunId: evidence.workflowRunId,
+    workflowRunAttempt: evidence.workflowRunAttempt,
     imageRef: evidence.imageRef,
     imagePlatform: evidence.imagePlatform,
     imageIdDigest: evidence.imageIdDigest,

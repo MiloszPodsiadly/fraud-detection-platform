@@ -45,6 +45,7 @@ test('verifies Buildx metadata against a classic Engine config ID and exact loca
     archiveSha256: fixture.archiveSha256,
     manifestContentDigest: manifestDigest,
     configContentDigest: configDigest,
+    ociIdentityEvidence: fixture.rawIdentityEvidence,
     dockerEngineId: configDigest,
     dockerEngineIdKind: 'config-digest',
     dockerEngineConfigDigest: configDigest,

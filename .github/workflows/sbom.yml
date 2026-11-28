@@ -96,7 +96,7 @@ jobs:
       - name: Upload resolved SBOM artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: resolved-cyclonedx-sbom-${{ github.sha }}
+          name: resolved-cyclonedx-sbom-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
           path: |
             target/sbom/*.json
             **/target/maven-dependency-tree.json

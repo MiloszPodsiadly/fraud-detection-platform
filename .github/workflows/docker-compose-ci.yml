@@ -2,6 +2,19 @@ name: Docker Compose CI
 
 on:
   workflow_call:
+    inputs:
+      kafka-producer-result:
+        description: Outcome of the shared Kafka image producer job in the caller workflow.
+        required: true
+        type: string
+      kafka-producer-artifact-id:
+        description: Exact artifact ID emitted by the successful Kafka producer job.
+        required: true
+        type: string
+      kafka-producer-attempt:
+        description: Run attempt that produced the selected Kafka artifact.
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -139,8 +152,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Require the shared Kafka producer to succeed
+        if: inputs.kafka-producer-result != 'success'
+        run: |
+          echo "Shared Kafka producer completed with '${{ inputs.kafka-producer-result }}'; runtime proof cannot be skipped." >&2
+          exit 1
+
       - name: Load the shared Kafka image before Compose runtime smoke
         uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ inputs.kafka-producer-artifact-id }}
+          producer-attempt: ${{ inputs.kafka-producer-attempt }}
 
       - name: Generate local runtime fixture from example
         run: |
@@ -158,7 +180,17 @@ jobs:
           fi
 
       - name: Start services and verify health endpoints
+        id: runtime-smoke
         run: bash scripts/ci/compose-runtime-smoke.sh dev
+
+      - name: Upload verified Kafka runtime consumption evidence
+        if: always() && steps.runtime-smoke.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kafka-test-image-runtime-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: target/kafka-runtime-consumption-evidence.json
+          if-no-files-found: error
+          retention-days: 30
 
   app-hardening-runtime-smoke:
     name: Runtime Smoke / app hardening
@@ -168,8 +200,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Require the shared Kafka producer to succeed
+        if: inputs.kafka-producer-result != 'success'
+        run: |
+          echo "Shared Kafka producer completed with '${{ inputs.kafka-producer-result }}'; runtime proof cannot be skipped." >&2
+          exit 1
+
       - name: Load the shared Kafka image before Compose runtime smoke
         uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ inputs.kafka-producer-artifact-id }}
+          producer-attempt: ${{ inputs.kafka-producer-attempt }}
 
       - name: Generate local runtime fixture from example
         run: |
@@ -178,7 +219,17 @@ jobs:
           test -f deployment/.env
 
       - name: Start services and verify read-only application runtime
+        id: runtime-smoke
         run: bash scripts/ci/compose-runtime-smoke.sh app-hardening
+
+      - name: Upload verified Kafka runtime consumption evidence
+        if: always() && steps.runtime-smoke.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kafka-test-image-runtime-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: target/kafka-runtime-consumption-evidence.json
+          if-no-files-found: error
+          retention-days: 30
 
   full-security-runtime-smoke:
     name: Runtime Smoke / full security hardened
@@ -188,8 +239,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Require the shared Kafka producer to succeed
+        if: inputs.kafka-producer-result != 'success'
+        run: |
+          echo "Shared Kafka producer completed with '${{ inputs.kafka-producer-result }}'; runtime proof cannot be skipped." >&2
+          exit 1
+
       - name: Load the shared Kafka image before Compose runtime smoke
         uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ inputs.kafka-producer-artifact-id }}
+          producer-attempt: ${{ inputs.kafka-producer-attempt }}
 
       - name: Generate local runtime fixture from example
         run: |
@@ -204,7 +264,17 @@ jobs:
           node scripts/bootstrap-local-audit-trust-key.mjs --ensure
 
       - name: Start official complete local security demonstration stack
+        id: runtime-smoke
         run: bash scripts/ci/compose-runtime-smoke.sh full-security-hardened
+
+      - name: Upload verified Kafka runtime consumption evidence
+        if: always() && steps.runtime-smoke.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kafka-test-image-runtime-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: target/kafka-runtime-consumption-evidence.json
+          if-no-files-found: error
+          retention-days: 30
 
   demo-fixture-guard-tests:
     name: Demo Fixture Guard Tests
@@ -286,7 +356,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: repository-secret-proof-${{ github.sha }}
+          name: repository-secret-proof-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
           path: target/security/secret-proof-summary.json
           if-no-files-found: ignore
           retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}
@@ -322,7 +392,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: repository-config-scan-${{ github.sha }}
+          name: repository-config-scan-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
           path: trivy-config.json
           if-no-files-found: error
           retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}
@@ -390,7 +460,6 @@ jobs:
           format: json
           output: target/security/trivy/resolved-maven.json
           severity: ${{ steps.security-policy.outputs.all_vulnerability_severities }}
-          list-all-pkgs: 'true'
           timeout: ${{ steps.security-policy.outputs.repository_scan_timeout }}
           exit-code: '0'
 
@@ -417,7 +486,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: repository-vulnerability-evidence-${{ github.sha }}
+          name: repository-vulnerability-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
           path: |
             target/security/trivy/combined.json
             target/security/trivy/summary.json
@@ -542,6 +611,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require the shared Kafka producer to succeed for its scan
+        if: matrix.image.logicalName == 'apache-kafka-runtime' && inputs.kafka-producer-result != 'success'
+        run: |
+          echo "Shared Kafka producer completed with '${{ inputs.kafka-producer-result }}'; Kafka image scan cannot be skipped." >&2
+          exit 1
       - name: Set up Buildx
         if: matrix.image.logicalName != 'apache-kafka-runtime'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -564,6 +638,9 @@ jobs:
       - name: Load the shared Kafka OCI artifact
         if: matrix.image.logicalName == 'apache-kafka-runtime'
         uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ inputs.kafka-producer-artifact-id }}
+          producer-attempt: ${{ inputs.kafka-producer-attempt }}
 
       - name: Scan the shared Kafka OCI artifact
         if: matrix.image.logicalName == 'apache-kafka-runtime'
@@ -589,6 +666,10 @@ jobs:
       - name: Checkout
         if: ${{ always() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Load central security policy
+        id: security-policy
+        if: ${{ always() }}
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
       - name: Recreate expected image inventory
         if: ${{ always() }}
         run: node scripts/security/run-security-gate.mjs image-inventory --write-inventory target/image-security/expected-inventory.json
@@ -596,21 +677,21 @@ jobs:
         if: ${{ always() }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: 'backend-image-*-security-${{ github.sha }}'
+          pattern: 'backend-image-*-security-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}'
           path: target/image-security/downloads
           merge-multiple: false
       - name: Download service image evidence
         if: ${{ always() }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: 'service-image-*-security-${{ github.sha }}'
+          pattern: 'service-image-*-security-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}'
           path: target/image-security/downloads
           merge-multiple: false
       - name: Download infrastructure image evidence
         if: ${{ always() }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: 'external-image-*-security-${{ github.sha }}'
+          pattern: 'external-image-*-security-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}'
           path: target/image-security/downloads
           merge-multiple: false
       - name: Exercise image inventory and evidence rejection cases
@@ -620,10 +701,10 @@ jobs:
         if: ${{ always() }}
         run: node scripts/security/run-security-gate.mjs image-evidence target/image-security/expected-inventory.json target/image-security/downloads
       - name: Upload image scan evidence validation summary
-        if: ${{ always() }}
+        if: ${{ always() && steps.security-policy.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: image-scan-validation-${{ github.sha }}
+          name: image-scan-validation-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
           path: target/image-security/validated-image-scan-summary.json
           if-no-files-found: ignore
           retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}

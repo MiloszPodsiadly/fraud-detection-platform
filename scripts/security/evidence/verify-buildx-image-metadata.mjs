@@ -64,6 +64,7 @@ export function verifyBuildxImageMetadata({ metadataJson, actionDigest, imageIns
     archiveSha256: archiveIdentity.archiveSha256,
     manifestContentDigest: archiveIdentity.manifestContentDigest,
     configContentDigest: archiveIdentity.configContentDigest,
+    ociIdentityEvidence: archiveIdentity.rawIdentityEvidence,
     ...engineBinding,
   };
 }

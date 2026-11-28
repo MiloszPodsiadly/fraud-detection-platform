@@ -13,6 +13,13 @@ outputs:
   oci-archive-sha256:
     description: SHA-256 of the exact downloaded Kafka OCI archive.
     value: ${{ steps.verify.outputs.oci-archive-sha256 }}
+inputs:
+  artifact-id:
+    description: Exact artifact ID from the successful Kafka producer job.
+    required: true
+  producer-attempt:
+    description: Run attempt that produced the selected Kafka OCI artifact.
+    required: true
 runs:
   using: composite
   steps:
@@ -27,11 +34,22 @@ runs:
         EXPECTED_GIT_SHA: ${{ github.sha }}
       run: test "$(git rev-parse HEAD)" = "$EXPECTED_GIT_SHA"
 
-    - name: Download this run-attempt Kafka image artifact
+    - name: Validate the selected Kafka producer artifact identity
+      shell: bash
+      env:
+        KAFKA_PRODUCER_ARTIFACT_ID: ${{ inputs.artifact-id }}
+        KAFKA_PRODUCER_ATTEMPT: ${{ inputs.producer-attempt }}
+      run: |
+        set -euo pipefail
+        [[ "$KAFKA_PRODUCER_ARTIFACT_ID" =~ ^[0-9]+$ ]]
+        [[ "$KAFKA_PRODUCER_ATTEMPT" =~ ^[0-9]+$ ]]
+
+    - name: Download the exact successful Kafka producer artifact
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
-        name: kafka-test-image-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        artifact-ids: ${{ inputs.artifact-id }}
         path: target/kafka-shared-image
+        merge-multiple: true
 
     - name: Validate and load the preserved OCI image without registry fallback
       shell: bash
@@ -55,6 +73,8 @@ runs:
         KAFKA_BUILD_METADATA_JSON: ''
         KAFKA_OCI_ARCHIVE_PATH: target/kafka-shared-image/image.oci.tar
         KAFKA_PRODUCER_EVIDENCE_PATH: target/kafka-shared-image/producer-evidence.json
+        KAFKA_PRODUCER_ARTIFACT_ID: ${{ inputs.artifact-id }}
+        KAFKA_PRODUCER_ATTEMPT: ${{ inputs.producer-attempt }}
         KAFKA_IMAGE_REF: fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3
         METADATA_PATH: target/kafka-shared-image/buildx-metadata.json
         DIGEST_PATH: target/kafka-shared-image/buildx-digest.txt
@@ -64,6 +84,15 @@ runs:
         export KAFKA_BUILD_DIGEST="$(cat "$DIGEST_PATH")"
         node scripts/security/run-security-gate.mjs kafka-image-proof
         printf 'KAFKA_PRELOADED_IMAGE=true\n' >> "$GITHUB_ENV"
+        printf 'KAFKA_VERIFIED_IMAGE_ID=%s\n' "$(grep '^image-id-digest=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2-)" >> "$GITHUB_ENV"
+        printf 'KAFKA_VERIFIED_MANIFEST_DIGEST=%s\n' "$(grep '^buildx-manifest-digest=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2-)" >> "$GITHUB_ENV"
+        printf 'KAFKA_VERIFIED_CONFIG_DIGEST=%s\n' "$(grep '^buildx-config-digest=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2-)" >> "$GITHUB_ENV"
+        printf 'KAFKA_VERIFIED_ARCHIVE_SHA256=%s\n' "$(grep '^oci-archive-sha256=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2-)" >> "$GITHUB_ENV"
+        printf 'KAFKA_VERIFIED_IMAGE_REF=%s\n' "$KAFKA_IMAGE_REF" >> "$GITHUB_ENV"
+        printf 'KAFKA_VERIFIED_IMAGE_PLATFORM=%s\n' "$(node scripts/security/run-security-gate.mjs policy --get platforms.image)" >> "$GITHUB_ENV"
+        printf 'KAFKA_VERIFIED_IMAGE_ID_KIND=%s\n' "$(node -e 'const e=require("node:fs").readFileSync("target/kafka-test-image-evidence.json","utf8");process.stdout.write(JSON.parse(e).dockerImageIdKind)')" >> "$GITHUB_ENV"
+        printf 'KAFKA_VERIFIED_PRODUCER_ARTIFACT_ID=%s\n' "$KAFKA_PRODUCER_ARTIFACT_ID" >> "$GITHUB_ENV"
+        printf 'KAFKA_VERIFIED_PRODUCER_ATTEMPT=%s\n' "$KAFKA_PRODUCER_ATTEMPT" >> "$GITHUB_ENV"
 
     - name: Upload this consumer's verified Kafka identity
       if: always() && steps.verify.outcome == 'success'

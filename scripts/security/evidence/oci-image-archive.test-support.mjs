@@ -7,8 +7,16 @@ import path from 'node:path';
 const OCI_CONFIG_MEDIA_TYPE = 'application/vnd.oci.image.config.v1+json';
 const OCI_MANIFEST_MEDIA_TYPE = 'application/vnd.oci.image.manifest.v1+json';
 
-export function createOciImageArchive({ imageRef, platform = 'linux/amd64', includeConfigDigestMetadata = true }) {
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'fdp oci archive fixture '));
+export function createOciImageArchive({
+  imageRef,
+  parentDirectory = os.tmpdir(),
+  platform = 'linux/amd64',
+  includeConfigDigestMetadata = true,
+  fullReferenceAnnotation = imageRef,
+  referenceNameAnnotation = imageRef.slice(imageRef.lastIndexOf(':') + 1),
+  duplicateIndexEntry = false,
+}) {
+  const directory = mkdtempSync(path.join(parentDirectory, 'fdp oci archive fixture '));
   const archivePath = path.join(directory, 'image.oci.tar');
   const [osName, architecture] = platform.split('/');
   const configBytes = Buffer.from(JSON.stringify({ os: osName, architecture, config: {} }));
@@ -33,7 +41,10 @@ export function createOciImageArchive({ imageRef, platform = 'linux/amd64', incl
       digest: manifestDigest,
       size: manifestBytes.length,
       platform: { os: osName, architecture },
-      annotations: { 'org.opencontainers.image.ref.name': imageRef },
+      annotations: {
+        ...(referenceNameAnnotation !== null ? { 'org.opencontainers.image.ref.name': referenceNameAnnotation } : {}),
+        ...(fullReferenceAnnotation !== null ? { 'io.containerd.image.name': fullReferenceAnnotation } : {}),
+      },
     }],
   };
   writeFileSync(path.join(directory, 'oci-layout'), '{"imageLayoutVersion":"1.0.0"}\n');
@@ -41,6 +52,7 @@ export function createOciImageArchive({ imageRef, platform = 'linux/amd64', incl
   writeBlob(directory, configDigest, configBytes);
   writeBlob(directory, manifestDigest, manifestBytes);
   execFileSync('tar', ['-cf', archivePath, 'oci-layout', 'index.json', 'blobs/sha256'], { cwd: directory });
+  if (duplicateIndexEntry) execFileSync('tar', ['-rf', archivePath, 'index.json'], { cwd: directory });
 
   const metadata = {
     'containerimage.digest': manifestDigest,
@@ -57,7 +69,18 @@ export function createOciImageArchive({ imageRef, platform = 'linux/amd64', incl
     archivePath,
     manifestDigest,
     configDigest,
+    indexContentDigest: digest(Buffer.from(`${JSON.stringify(index)}\n`)),
     mediaType: OCI_MANIFEST_MEDIA_TYPE,
+    rawIdentityEvidence: {
+      schemaVersion: 1,
+      expectedRef: imageRef,
+      expectedPlatform: platform,
+      indexContentDigest: digest(Buffer.from(`${JSON.stringify(index)}\n`)),
+      indexRawBase64: Buffer.from(`${JSON.stringify(index)}\n`).toString('base64'),
+      selectedDescriptor: index.manifests[0],
+      platformManifestRawBase64: manifestBytes.toString('base64'),
+      configRawBase64: configBytes.toString('base64'),
+    },
     metadata,
     archiveSha256: createHash('sha256').update(readFileSync(archivePath)).digest('hex'),
     cleanup: () => rmSync(directory, { recursive: true, force: true }),
