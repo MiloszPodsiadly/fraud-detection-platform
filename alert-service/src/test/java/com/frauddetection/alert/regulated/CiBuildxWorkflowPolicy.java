@@ -5,10 +5,20 @@ import org.springframework.core.io.ByteArrayResource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 final class CiBuildxWorkflowPolicy {
+    private static final String APPROVED_BUILDX_ACTION =
+            "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc";
+    private static final String POLICY_PLATFORM = "${{ steps.security-policy.outputs.image_platform }}";
+    private static final Pattern OCI_OUTPUT = Pattern.compile("^type=oci,dest=([A-Za-z0-9._/:-]+)$");
+    private static final Pattern DOCKER_PULL = Pattern.compile("\\bdocker\\s+pull\\b");
 
     private CiBuildxWorkflowPolicy() {
     }
@@ -46,6 +56,39 @@ final class CiBuildxWorkflowPolicy {
                 .toList();
     }
 
+    static Map<String, Integer> actionUseCounts(Map<String, Object> workflow, String action) {
+        Map<String, Integer> counts = new HashMap<>();
+        Map<String, Object> workflowJobs = map(workflow.get("jobs"));
+        for (Map.Entry<String, Object> entry : workflowJobs.entrySet()) {
+            int count = (int) steps(map(entry.getValue())).stream()
+                    .filter(step -> action.equals(string(step.get("uses"))))
+                    .count();
+            if (count > 0) counts.put(entry.getKey(), count);
+        }
+        return Map.copyOf(counts);
+    }
+
+    static List<String> actionUseViolations(Map<String, Integer> counts, List<String> expectedJobs, String action) {
+        List<String> violations = new ArrayList<>();
+        Set<String> expected = new HashSet<>(expectedJobs);
+        if (expected.size() != expectedJobs.size()) {
+            violations.add(action + ": expected consumer list contains duplicate jobs");
+        }
+        for (String job : expected) {
+            int count = counts.getOrDefault(job, 0);
+            if (count != 1) violations.add(action + ": expected exactly one use in " + job + ", found " + count);
+        }
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            if (!expected.contains(entry.getKey())) {
+                violations.add(action + ": unexpected consumer job " + entry.getKey());
+            }
+            if (entry.getValue() != 1) {
+                violations.add(action + ": duplicate use in consumer job " + entry.getKey());
+            }
+        }
+        return List.copyOf(violations);
+    }
+
     static List<Map<String, Object>> steps(Map<String, Object> job) {
         Object value = job.get("steps");
         if (!(value instanceof List<?> values)) {
@@ -61,7 +104,11 @@ final class CiBuildxWorkflowPolicy {
         if (job.isEmpty()) {
             return List.of(expectation.jobId() + ": required CI job is missing");
         }
-        List<Map<String, Object>> matching = steps(job).stream()
+        List<Map<String, Object>> jobSteps = steps(job);
+        if (jobSteps.stream().anyMatch(step -> DOCKER_PULL.matcher(string(step.get("run"))).find())) {
+            violations.add(expectation.jobId() + ": the Buildx verification job must not fall back to a registry image pull");
+        }
+        List<Map<String, Object>> matching = jobSteps.stream()
                 .filter(step -> expectation.buildId().equals(string(step.get("id"))))
                 .toList();
         if (matching.size() != 1) {
@@ -70,18 +117,16 @@ final class CiBuildxWorkflowPolicy {
         }
         Map<String, Object> build = matching.getFirst();
         String uses = string(build.get("uses"));
-        if (!uses.matches("docker/build-push-action@[0-9a-f]{40}")) {
-            violations.add(expectation.jobId() + ": image must be built by a commit-pinned docker/build-push-action");
+        if (!APPROVED_BUILDX_ACTION.equals(uses)) {
+            violations.add(expectation.jobId() + ": image must use the approved commit-pinned docker/build-push-action");
         }
         Map<String, Object> with = map(build.get("with"));
         requireEqual(violations, expectation, with, "context", ".");
         requireEqual(violations, expectation, with, "file", expectation.dockerfile());
         requireEqual(violations, expectation, with, "tags", expectation.imageTag());
+        requireEqual(violations, expectation, with, "platforms", expectation.platform());
         if (!Boolean.FALSE.equals(with.get("push"))) {
             violations.add(expectation.jobId() + ": test image must not be pushed to a registry");
-        }
-        if (!Boolean.TRUE.equals(with.get("load"))) {
-            violations.add(expectation.jobId() + ": Buildx must load the tested image into the local Docker Engine");
         }
         if (!Boolean.FALSE.equals(with.get("provenance"))) {
             violations.add(expectation.jobId() + ": local scanned image builds must disable attached provenance indexes so the loaded platform manifest identity remains verifiable");
@@ -92,20 +137,60 @@ final class CiBuildxWorkflowPolicy {
         if (expectation.buildArg() != null && !expectation.buildArg().equals(string(with.get("build-args")))) {
             violations.add(expectation.jobId() + ": image build argument does not identify the expected application module");
         }
+        int buildIndex = indexOfStep(jobSteps, expectation.buildId());
+        String archivePath = null;
+        String outputs = string(with.get("outputs"));
+        if (!outputs.isEmpty()) {
+            Matcher output = OCI_OUTPUT.matcher(outputs);
+            if (!output.matches()) {
+                violations.add(expectation.jobId() + ": Buildx must export exactly one named OCI archive");
+            } else {
+                archivePath = output.group(1);
+                List<Integer> loadIndexes = new ArrayList<>();
+                for (int index = buildIndex + 1; index < jobSteps.size(); index++) {
+                    if (loadsArchive(jobSteps.get(index), archivePath)) loadIndexes.add(index);
+                }
+                if (loadIndexes.size() != 1) {
+                    violations.add(expectation.jobId() + ": the same Buildx OCI archive must be loaded exactly once before use");
+                }
+            }
+        } else if (!Boolean.TRUE.equals(with.get("load"))) {
+            violations.add(expectation.jobId() + ": Buildx must load the tested image or export a verified OCI archive");
+        }
         if (expectation.requireScanOutput()) {
             String imageId = string(with.get("tags"));
-            List<Map<String, Object>> scannerSteps = steps(job).stream()
+            List<Map<String, Object>> scannerSteps = jobSteps.stream()
                     .filter(step -> "./.github/actions/scan-built-image".equals(string(step.get("uses"))))
                     .filter(step -> imageId.equals(string(map(step.get("with")).get("image-ref"))))
                     .toList();
             if (scannerSteps.size() != 1) {
                 violations.add(expectation.jobId() + ": built image must have exactly one identity-bound image scan");
             } else {
-                Map<String, Object> scanWith = map(scannerSteps.getFirst().get("with"));
+                Map<String, Object> scanner = scannerSteps.getFirst();
+                int scanIndex = jobSteps.indexOf(scanner);
+                Map<String, Object> scanWith = map(scanner.get("with"));
                 requireEqual(violations, expectation, scanWith, "build-digest",
                         "${{ steps." + expectation.buildId() + ".outputs.digest }}");
                 requireEqual(violations, expectation, scanWith, "build-metadata",
                         "${{ steps." + expectation.buildId() + ".outputs.metadata }}");
+                if (archivePath == null) {
+                    violations.add(expectation.jobId() + ": scanned image must use the verified Buildx OCI archive");
+                } else {
+                    requireEqual(violations, expectation, scanWith, "oci-archive-path", archivePath);
+                    int loadIndex = -1;
+                    for (int index = buildIndex + 1; index < scanIndex; index++) {
+                        if (loadsArchive(jobSteps.get(index), archivePath)) {
+                            if (loadIndex >= 0) {
+                                violations.add(expectation.jobId() + ": Buildx OCI archive is loaded more than once before scanning");
+                                break;
+                            }
+                            loadIndex = index;
+                        }
+                    }
+                    if (loadIndex < 0 || scanIndex <= loadIndex) {
+                        violations.add(expectation.jobId() + ": scanner must consume the same loaded OCI archive after Buildx export");
+                    }
+                }
             }
         }
         return List.copyOf(violations);
@@ -142,7 +227,7 @@ final class CiBuildxWorkflowPolicy {
         for (BuildExpectation expected : List.of(
                 new BuildExpectation("fdp38-live-runtime-checkpoint-chaos", "build-fdp38-fixture",
                         "deployment/Dockerfile.alert-service-fdp38-fixture",
-                        "fdp38-alert-service-test-fixture:${{ github.sha }}", null, false),
+                        "fdp38-alert-service-test-fixture:${{ github.sha }}", null, true),
                 new BuildExpectation("fdp39-release-governance", "build-fdp39-fixture-image",
                         "deployment/Dockerfile.alert-service-fdp38-fixture",
                         "fdp38-alert-service-test-fixture:${{ github.sha }}", null, true))) {
@@ -169,6 +254,21 @@ final class CiBuildxWorkflowPolicy {
         }
     }
 
+    private static int indexOfStep(List<Map<String, Object>> steps, String id) {
+        for (int index = 0; index < steps.size(); index++) {
+            if (id.equals(string(steps.get(index).get("id")))) return index;
+        }
+        return -1;
+    }
+
+    private static boolean loadsArchive(Map<String, Object> step, String archivePath) {
+        String run = string(step.get("run")).replaceAll("[\\\"']", "").replaceAll("\\s+", " ").trim();
+        Map<String, Object> environment = map(step.get("env"));
+        if (run.contains("docker load --input " + archivePath)) return true;
+        return run.contains("docker load --input $OCI_ARCHIVE_PATH")
+                && archivePath.equals(string(environment.get("OCI_ARCHIVE_PATH")));
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> map(Object value) {
         if (!(value instanceof Map<?, ?>)) {
@@ -186,7 +286,16 @@ final class CiBuildxWorkflowPolicy {
                             String dockerfile,
                             String imageTag,
                             String buildArg,
-                            boolean requireScanOutput) {
+                            boolean requireScanOutput,
+                            String platform) {
+        BuildExpectation(String jobId,
+                         String buildId,
+                         String dockerfile,
+                         String imageTag,
+                         String buildArg,
+                         boolean requireScanOutput) {
+            this(jobId, buildId, dockerfile, imageTag, buildArg, requireScanOutput, POLICY_PLATFORM);
+        }
     }
 
     record BuildUse(String jobId, String buildId, String imageTag) {

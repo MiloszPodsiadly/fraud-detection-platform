@@ -26,6 +26,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Load central security policy for workflow preflight
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up pinned Node for workflow preflight
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.security-policy.outputs.node_version }}
+
+      - name: Set up pinned Python for workflow preflight
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.security-policy.outputs.python_version }}
+          pip-version: ${{ steps.security-policy.outputs.pip_version }}
+
+      - name: Validate workflow YAML, actions, and CI contracts before image build
+        run: bash scripts/ci/workflow-preflight.sh
+
       - name: Build and preserve the verified Kafka OCI artifact
         id: kafka-image
         uses: ./.github/actions/build-kafka-test-image
@@ -900,6 +918,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
       - name: Set up patched Java
         uses: ./.github/actions/setup-patched-java
         with:
@@ -908,7 +930,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26.13.1"
+          node-version: ${{ steps.security-policy.outputs.node_version }}
 
       - name: Verify Docker is available for production-image chaos
         run: docker version
@@ -926,6 +948,7 @@ jobs:
         with:
           context: .
           file: deployment/Dockerfile.backend
+          platforms: ${{ steps.security-policy.outputs.image_platform }}
           push: false
           outputs: type=oci,dest=fdp37-image.oci.tar
           provenance: false
@@ -1056,6 +1079,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
       - name: Set up patched Java
         uses: ./.github/actions/setup-patched-java
         with:
@@ -1064,7 +1091,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26.13.1"
+          node-version: ${{ steps.security-policy.outputs.node_version }}
 
       - name: Verify Docker is available for FDP-38 fixture chaos
         run: docker version
@@ -1082,6 +1109,7 @@ jobs:
         with:
           context: .
           file: deployment/Dockerfile.alert-service-fdp38-fixture
+          platforms: ${{ steps.security-policy.outputs.image_platform }}
           push: false
           outputs: type=oci,dest=fdp38-fixture-image.oci.tar
           provenance: false
@@ -1162,6 +1190,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
       - name: Set up patched Java
         uses: ./.github/actions/setup-patched-java
         with:
@@ -1170,7 +1202,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26.13.1"
+          node-version: ${{ steps.security-policy.outputs.node_version }}
 
       - name: Verify Docker is available for FDP-39 release governance
         run: docker version
@@ -1188,6 +1220,7 @@ jobs:
         with:
           context: .
           file: deployment/Dockerfile.backend
+          platforms: ${{ steps.security-policy.outputs.image_platform }}
           push: false
           outputs: type=oci,dest=fdp39-release-image.oci.tar
           provenance: false
@@ -1240,6 +1273,7 @@ jobs:
         with:
           context: .
           file: deployment/Dockerfile.alert-service-fdp38-fixture
+          platforms: ${{ steps.security-policy.outputs.image_platform }}
           push: false
           outputs: type=oci,dest=fdp39-fixture-image.oci.tar
           provenance: false
@@ -1329,26 +1363,14 @@ jobs:
         with:
           node-version: ${{ steps.security-policy.outputs.node_version }}
 
-      - name: Set up pinned Python for strict workflow validation
+      - name: Set up pinned Python for security inventory tests
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ steps.security-policy.outputs.python_version }}
           pip-version: ${{ steps.security-policy.outputs.pip_version }}
 
-      - name: Run strict workflow and evidence preflight
-        run: bash scripts/ci/workflow-preflight.sh
-
-      - name: Exercise image inventory and evidence rejection cases
-        run: node --test scripts/security/evidence/check-image-scan-coverage.test.mjs scripts/security/evidence/validate-image-scan-evidence.test.mjs scripts/security/evidence/verify-buildx-image-metadata.test.mjs scripts/security/evidence/verify-kafka-test-image.test.mjs scripts/security/evidence/write-docker-image-identity.test.mjs
-
-      - name: Exercise resolved SBOM inventory rejection cases
-        run: node --test scripts/security/sbom/maven-reactor.test.mjs scripts/security/sbom/maven-sbom-inventory.test.mjs scripts/security/sbom/sbom-component-inventory.test.mjs scripts/security/sbom/verify-npm-sbom-toolchain.test.mjs
-
-      - name: Exercise bounded scanner and secret proof rejection cases
-        run: node --test scripts/security/config/policy-validation.test.mjs scripts/security/run-security-gate.test.mjs scripts/security/lib/run-bounded-process.test.mjs scripts/security/toolchain/verify-java-runtime.test.mjs scripts/security/scanners/resolve-maven-for-trivy.test.mjs scripts/security/scanners/trivy-vulnerability-report.test.mjs scripts/security/scanners/verify-trivy-secret-only.test.mjs scripts/security/sbom/run-pip-audit.test.mjs scripts/security/evidence/write-platform-security-evidence.test.mjs
-
-      - name: Exercise Python hash-lock and marker rejection cases
-        run: python scripts/security/sbom/verify-python-sbom-inventory.test.py
+      - name: Discover and run every security regression test
+        run: node scripts/security/run-security-regression-tests.mjs
 
       - name: Derive expected FDP image scan inventory
         run: node scripts/security/run-security-gate.mjs image-inventory --write-ci-inventory target/image-security/expected-inventory.json

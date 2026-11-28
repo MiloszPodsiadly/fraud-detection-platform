@@ -68,8 +68,8 @@ if (!/^\d+$/.test(producerArtifactId) || !/^\d+$/.test(producerAttempt)) {
   failures.push('Exact Kafka producer artifact ID or producer attempt is missing or malformed.');
 }
 if (/^\d+$/.test(runAttempt) && /^\d+$/.test(producerAttempt)
-  && Number(producerAttempt) > Number(runAttempt)) {
-  failures.push('Kafka producer attempt cannot be newer than the current consumer attempt.');
+  && producerAttempt !== runAttempt) {
+  failures.push('Kafka producer artifact must belong to the current run attempt; re-run all jobs so producer and every consumer emit complete same-attempt evidence.');
 }
 if (producerEvidence && (producerEvidence.testedGitSha !== testedGitSha
   || String(producerEvidence.runId) !== runId
@@ -190,8 +190,14 @@ for (const job of runtimeJobs) {
       failures.push(`${job} Kafka runtime ${name} evidence does not prove the verified image identity.`);
     }
   }
-  if (evidence.broker?.status !== 'running' || evidence.broker?.health !== 'healthy'
-    || evidence.initializer?.status !== 'exited' || evidence.initializer?.exitCode !== 0) {
+  if (evidence.broker?.service !== 'kafka' || evidence.initializer?.service !== 'kafka-topics-init'
+    || typeof evidence.broker?.project !== 'string' || evidence.broker.project.length === 0
+    || evidence.initializer?.project !== evidence.broker.project
+    || evidence.broker?.containerIdSha256 === evidence.initializer?.containerIdSha256
+    || evidence.broker?.status !== 'running' || evidence.broker?.running !== true
+    || evidence.broker?.health !== 'healthy'
+    || evidence.initializer?.status !== 'exited' || evidence.initializer?.running !== false
+    || evidence.initializer?.exitCode !== 0) {
     failures.push(`${job} Kafka broker or topic initializer runtime state is not successful.`);
   }
   runtimeConsumers.push({

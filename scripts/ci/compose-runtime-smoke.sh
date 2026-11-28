@@ -14,6 +14,7 @@ case "$variant" in
 esac
 
 project="fdp86-${variant}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-${COMPOSE_SMOKE_ID:-$$}"
+runtime_evidence_tmp=""
 compose=(docker compose -p "$project" --env-file deployment/.env -f deployment/docker-compose.yml -f deployment/docker-compose.dev.yml)
 if [[ "$variant" == "app-hardening" ]]; then
   compose+=(-f deployment/docker-compose.hardened.yml)
@@ -71,12 +72,16 @@ cleanup() {
     if [[ -n "$failed_service" ]]; then
       container_id="$("${compose[@]}" ps -q "$failed_service" 2>/dev/null || true)"
       if [[ -n "$container_id" ]]; then
-        echo "Container inspect for failed service $failed_service:" >&2
-        docker inspect "$container_id" || true
+        echo "Sanitized container state for failed service $failed_service:" >&2
+        docker inspect "$container_id" \
+          | node scripts/security/evidence/project-docker-runtime-inspect.mjs "$failed_service" "$project" >&2 || true
       fi
     fi
   else
     "${compose[@]}" ps || true
+  fi
+  if [[ -n "$runtime_evidence_tmp" ]]; then
+    rm -rf "$runtime_evidence_tmp" || true
   fi
   "${compose[@]}" down --remove-orphans || true
   exit "$status"
@@ -161,7 +166,10 @@ for service in "${health_services[@]}"; do
   for attempt in {1..60}; do
     container_id="$("${compose[@]}" ps -q "$service")"
     if [[ -n "$container_id" ]]; then
-      state="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container_id")"
+      runtime_projection="$(docker inspect "$container_id" \
+        | node scripts/security/evidence/project-docker-runtime-inspect.mjs "$service" "$project")"
+      state="$(printf '%s' "$runtime_projection" \
+        | node -e 'const projection=JSON.parse(require("node:fs").readFileSync(0,"utf8"));process.stdout.write(projection.state.health??projection.state.status)')"
       echo "Waiting for $service health: state=$state attempt=$attempt/60"
       if [[ "$state" == "healthy" ]]; then
         healthy=true
@@ -328,15 +336,20 @@ else
 fi
 
 if [[ "${KAFKA_PRELOADED_IMAGE:-false}" == "true" ]]; then
-  broker_id="$("${compose[@]}" ps -q kafka)"
-  initializer_id="$("${compose[@]}" ps -a -q kafka-topics-init)"
-  if [[ -z "$broker_id" || -z "$initializer_id" ]]; then
-    echo "Compose did not retain both the Kafka broker and topic initializer containers." >&2
+  mapfile -t broker_ids <<< "$("${compose[@]}" ps -q kafka)"
+  mapfile -t initializer_ids <<< "$("${compose[@]}" ps -a -q kafka-topics-init)"
+  if [[ ${#broker_ids[@]} -ne 1 || -z "${broker_ids[0]}" \
+    || ${#initializer_ids[@]} -ne 1 || -z "${initializer_ids[0]}" ]]; then
+    echo "Compose must retain exactly one Kafka broker and one topic initializer container." >&2
     exit 1
   fi
-  inspect_format='{{.Id}}|{{.Image}}|{{.Config.Image}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}<no value>{{end}}'
-  broker_inspect="$(docker inspect --format "$inspect_format" "$broker_id")"
-  initializer_inspect="$(docker inspect --format "$inspect_format" "$initializer_id")"
+  runtime_evidence_tmp="$(mktemp -d)"
+  broker_projection="$runtime_evidence_tmp/broker.json"
+  initializer_projection="$runtime_evidence_tmp/initializer.json"
+  docker inspect "${broker_ids[0]}" \
+    | node scripts/security/evidence/project-docker-runtime-inspect.mjs kafka "$project" > "$broker_projection"
+  docker inspect "${initializer_ids[0]}" \
+    | node scripts/security/evidence/project-docker-runtime-inspect.mjs kafka-topics-init "$project" > "$initializer_projection"
   node scripts/security/run-security-gate.mjs kafka-runtime-evidence \
-    "$variant" "$broker_inspect" "$initializer_inspect"
+    "$variant" "$broker_projection" "$initializer_projection"
 fi

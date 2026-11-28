@@ -6,11 +6,9 @@ set -Eeuo pipefail
 # this entrypoint for a multi-member or production replica set.
 keyfile=/tmp/mongodb-replica-set-key
 umask 077
-openssl rand -base64 756 > "$keyfile"
-chown mongodb:mongodb "$keyfile"
+head -c 756 /dev/urandom | base64 > "$keyfile"
 chmod 0400 "$keyfile"
 
-exec /usr/local/bin/docker-entrypoint.sh mongod \
+exec /usr/local/bin/docker-entrypoint mongod \
   --replSet rs0 \
-  --bind_ip_all \
   --keyFile "$keyfile"

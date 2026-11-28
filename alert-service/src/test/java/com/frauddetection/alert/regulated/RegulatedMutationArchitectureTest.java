@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -2088,20 +2089,22 @@ class RegulatedMutationArchitectureTest {
     void everyKafkaDependentCiJobUsesTheVerifiedBuildxProvisioningContract() throws Exception {
         Map<String, Object> ci = CiBuildxWorkflowPolicy.parse(
                 Files.readString(Path.of("../.github/workflows/ci.yml")));
-        assertThat(CiBuildxWorkflowPolicy.jobsUsingAction(ci, "./.github/actions/build-kafka-test-image"))
-                .containsExactly("kafka-test-image");
-        assertThat(CiBuildxWorkflowPolicy.jobsUsingAction(ci, "./.github/actions/load-kafka-test-image"))
-                .containsExactly(
-                        "backend",
-                        "graph-signed-e2e",
-                        "institutional-reliability",
-                        "fdp28-proof",
-                        "fdp35-production-readiness",
-                        "fdp36-real-chaos",
-                        "fdp37-production-image-chaos",
-                        "regulated-mutation-regression",
-                        "fdp38-live-runtime-checkpoint-chaos"
-                );
+        Map<String, Object> composeCi = CiBuildxWorkflowPolicy.parse(
+                Files.readString(Path.of("../.github/workflows/docker-compose-ci.yml")));
+        Map<String, Object> securityPolicy = CiBuildxWorkflowPolicy.parse(
+                Files.readString(Path.of("../scripts/security/config/security-policy.json")));
+        List<String> expectedConsumers = (List<String>) CiBuildxWorkflowPolicy
+                .nestedMap(securityPolicy, "platformGate").get("kafkaImageConsumers");
+        Map<String, Integer> consumerActionCounts = new HashMap<>(CiBuildxWorkflowPolicy.actionUseCounts(
+                ci, "./.github/actions/load-kafka-test-image"));
+        CiBuildxWorkflowPolicy.actionUseCounts(composeCi, "./.github/actions/load-kafka-test-image")
+                .forEach((job, count) -> consumerActionCounts.merge(job, count, Integer::sum));
+        assertThat(CiBuildxWorkflowPolicy.actionUseViolations(
+                consumerActionCounts, expectedConsumers, "Kafka consumer action")).isEmpty();
+
+        assertThat(CiBuildxWorkflowPolicy.actionUseViolations(
+                CiBuildxWorkflowPolicy.actionUseCounts(ci, "./.github/actions/build-kafka-test-image"),
+                List.of("kafka-test-image"), "Kafka producer action")).isEmpty();
 
         Map<String, Object> action = CiBuildxWorkflowPolicy.parse(
                 Files.readString(Path.of("../.github/actions/build-kafka-test-image/action.yml")));

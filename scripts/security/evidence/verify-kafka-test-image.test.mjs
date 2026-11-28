@@ -173,17 +173,21 @@ test('rejects an unreviewed Dockerfile input even when the labels still claim th
   })), /Dockerfile is missing reviewed build inputs/);
 });
 
-test('binds a consumer attempt 2 to the exact producer artifact from attempt 1', () => {
+test('requires the producer artifact and consumer to belong to the same workflow attempt', () => {
   const identity = validateKafkaTestImageEvidence(validEvidence());
   const shared = {
     testedGitSha: 'a'.repeat(40),
     runId: '12345',
     ...identity,
   };
-  const producer = { ...shared, runAttempt: '1' };
   const consumer = { ...shared, runAttempt: '2' };
-  const bound = bindKafkaProducerEvidence(consumer, producer, { artifactId: '987654', producerAttempt: '1' });
-  assert.deepEqual(bound, { producerArtifactId: '987654', producerRunAttempt: '1' });
-  assert.throws(() => bindKafkaProducerEvidence(consumer, producer, { artifactId: '987654', producerAttempt: '2' }), /producer artifact ID, revision, run, or attempt/);
-  assert.throws(() => bindKafkaProducerEvidence(consumer, producer, { artifactId: 'not-an-id', producerAttempt: '1' }), /producer artifact ID, revision, run, or attempt/);
+  const producer = { ...shared, runAttempt: '2' };
+  const bound = bindKafkaProducerEvidence(consumer, producer, { artifactId: '987654', producerAttempt: '2' });
+  assert.deepEqual(bound, { producerArtifactId: '987654', producerRunAttempt: '2' });
+  assert.throws(() => bindKafkaProducerEvidence(consumer, { ...producer, runAttempt: '1' }, {
+    artifactId: '987654', producerAttempt: '1',
+  }), /this consumer attempt; re-run all jobs/);
+  assert.throws(() => bindKafkaProducerEvidence(consumer, producer, {
+    artifactId: 'not-an-id', producerAttempt: '2',
+  }), /this consumer attempt; re-run all jobs/);
 });

@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
 public final class MongoTestSupport {
 
     public static final String MONGODB_IMAGE_REFERENCE =
-            "mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1";
+            "mongodb/mongodb-community-server:7.0.48-ubi9-slim@sha256:acce56e98bccad59c2a01570a6736965b7f8a5e2cb8531bc18246c005ea74417";
 
     private static final DockerImageName MONGODB_IMAGE = DockerImageName.parse(MONGODB_IMAGE_REFERENCE)
             .asCompatibleSubstituteFor("mongo");
@@ -42,10 +42,10 @@ public final class MongoTestSupport {
         requireMatch(SAFE_PASSWORD, rootPassword, "bootstrap password");
 
         String keyFile = "/tmp/mongodb-test-key";
-        String command = "umask 077; openssl rand -base64 756 > " + keyFile
-                + "; chown mongodb:mongodb " + keyFile + "; chmod 0400 " + keyFile
-                + "; exec /usr/local/bin/docker-entrypoint.sh mongod --replSet " + replicaSetName
-                + " --bind_ip_all --keyFile " + keyFile
+        String command = "set -euo pipefail; umask 077; head -c 756 /dev/urandom | base64 > " + keyFile
+                + "; chmod 0400 " + keyFile
+                + "; exec /usr/local/bin/docker-entrypoint mongod --replSet " + replicaSetName
+                + " --keyFile " + keyFile
                 + (enableTestCommands ? " --setParameter enableTestCommands=1" : "");
 
         return new GenericContainer<>(MONGODB_IMAGE)

@@ -68,9 +68,10 @@ export function buildPlatformSecurityEvidence({
   if (!/^\d+$/.test(String(runId ?? ''))) failures.push('Workflow run ID is missing or malformed.');
   if (!/^\d+$/.test(String(runAttempt ?? ''))) failures.push('Workflow run attempt is missing or malformed.');
   if (!/^\d+$/.test(String(kafkaProducerArtifactId ?? ''))
-    || !/^\d+$/.test(String(kafkaProducerAttempt ?? ''))
-    || Number(kafkaProducerAttempt) > Number(runAttempt)) {
+    || !/^\d+$/.test(String(kafkaProducerAttempt ?? ''))) {
     failures.push('Exact Kafka producer artifact ID or producer attempt is missing or malformed.');
+  } else if (String(kafkaProducerAttempt) !== String(runAttempt)) {
+    failures.push('Kafka producer artifact belongs to a different workflow run attempt; re-run all jobs so the platform gate receives complete same-attempt evidence.');
   }
   if (typeof repository !== 'string' || !repository.includes('/')) failures.push('Repository identity is missing or malformed.');
 

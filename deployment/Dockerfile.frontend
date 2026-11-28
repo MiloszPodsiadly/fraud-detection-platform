@@ -51,13 +51,15 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY analyst-console-ui/ ./
 RUN npm run build
 
-FROM nginx:1.30.8-alpine3.24@sha256:6437a63b5c529f0e06162b3f593c0154cff6fa2ea0f94fd7c27928cb399e022d
+FROM nginx:1.30.8-alpine3.24-slim@sha256:e9eaa7298465eab06d618c51556fdcf3fb5061f9ff40bd28ee898fbd7ee7f900
 
 RUN rm -f /etc/nginx/conf.d/default.conf \
     && chown -R nginx:nginx /var/cache/nginx /run /usr/share/nginx/html /etc/nginx/conf.d
 
 COPY --chown=nginx:nginx analyst-console-ui/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --chown=nginx:nginx --from=build /workspace/analyst-console-ui/dist /usr/share/nginx/html
+
+RUN command -v wget >/dev/null && test -x /bin/sh
 
 USER nginx
 

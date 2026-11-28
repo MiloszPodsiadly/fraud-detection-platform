@@ -178,7 +178,7 @@ function createEvidenceFixture() {
     job,
     consumerRunAttempt: '2',
     producerArtifactId: '987654',
-    producerRunAttempt: '1',
+    producerRunAttempt: '2',
     imageIdDigest: kafkaImageIdDigest,
     manifestDigest: kafkaManifestDigest,
     configDigest: kafkaConfigDigest,
@@ -191,7 +191,7 @@ function createEvidenceFixture() {
     runId: '12345',
     runAttempt: '2',
     producerArtifactId: '987654',
-    producerRunAttempt: '1',
+    producerRunAttempt: '2',
     imagePlatform: SECURITY_POLICY.platforms.image,
     imageRef: kafkaImageEntry.imageRef,
     imageIdDigest: kafkaImageIdDigest,
@@ -206,7 +206,7 @@ function createEvidenceFixture() {
     runtimeConsumers: SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs.map((job) => ({
       job,
       producerArtifactId: '987654',
-      producerRunAttempt: '1',
+      producerRunAttempt: '2',
       imageIdDigest: kafkaImageIdDigest,
       manifestDigest: kafkaManifestDigest,
       configDigest: kafkaConfigDigest,
@@ -344,7 +344,7 @@ function createEvidenceFixture() {
       runId: '12345',
       runAttempt: '2',
       kafkaProducerArtifactId: '987654',
-      kafkaProducerAttempt: '1',
+      kafkaProducerAttempt: '2',
       repository: 'example/fraud-detection-platform',
       ref: 'refs/pull/157/merge',
       workflow: 'CI',
@@ -358,11 +358,26 @@ test('rejects a Kafka summary that does not bind the exact producer artifact and
   try {
     const summaryPath = path.join(fixture.root, `kafka-image-consumers-${artifactSuffix}`, 'kafka-image-consumers.json');
     const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
-    summary.producerRunAttempt = '2';
+    summary.producerRunAttempt = '1';
     fs.writeFileSync(summaryPath, `${JSON.stringify(summary)}\n`);
     const evidence = buildPlatformSecurityEvidence({ ...fixture.input, testedGitSha: sha });
     assert.equal(evidence.finalDecision, 'FAIL');
     assert.ok(evidence.failures.some((failure) => failure.includes('Shared Kafka consumer summary is incomplete')));
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('rejects a producer artifact from a previous workflow attempt and instructs a full rerun', () => {
+  const fixture = createEvidenceFixture();
+  try {
+    const evidence = buildPlatformSecurityEvidence({
+      ...fixture.input,
+      testedGitSha: sha,
+      kafkaProducerAttempt: '1',
+    });
+    assert.equal(evidence.finalDecision, 'FAIL');
+    assert.ok(evidence.failures.some((failure) => failure.includes('re-run all jobs')));
   } finally {
     fixture.cleanup();
   }

@@ -81,7 +81,7 @@ services:
   # This topology is not a production availability or recovery design.
   mongodb:
     <<: *service-defaults
-    image: mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
+    image: mongodb/mongodb-community-server:7.0.48-ubi9-slim@sha256:acce56e98bccad59c2a01570a6736965b7f8a5e2cb8531bc18246c005ea74417
     entrypoint: ["/bin/bash", "/opt/mongodb-entrypoint.sh"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGODB_ROOT_USERNAME:?Set MONGODB_ROOT_USERNAME in deployment/.env}
@@ -105,7 +105,7 @@ services:
   # Run once against a currently-running pre-auth local Mongo volume before recreating mongodb with auth enabled.
   mongodb-auth-migrate:
     profiles: [mongodb-auth-migrate]
-    image: mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
+    image: mongodb/mongodb-community-server:7.0.48-ubi9-slim@sha256:acce56e98bccad59c2a01570a6736965b7f8a5e2cb8531bc18246c005ea74417
     restart: "no"
     command: ["mongosh", "--host", "mongodb", "--quiet", "--file", "/docker-entrypoint-initdb.d/10-create-app-users.js"]
     environment:

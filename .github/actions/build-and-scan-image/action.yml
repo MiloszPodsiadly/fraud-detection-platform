@@ -57,6 +57,7 @@ runs:
         context: .
         file: ${{ inputs.dockerfile }}
         target: ${{ inputs.target }}
+        platforms: ${{ steps.security-policy.outputs.image_platform }}
         push: false
         outputs: type=oci,dest=target/image-security/downloads/${{ inputs.artifact-name }}-${{ github.sha }}/image.oci.tar
         provenance: false
