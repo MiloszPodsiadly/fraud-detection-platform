@@ -137,7 +137,7 @@ def build_inventory(application_lock, build_tools_lock):
         'installedPackages': installed_packages,
         'buildToolScope': {
             'includedPackages': sorted(build_tools),
-            'sbomGenerator': 'cyclonedx-bom==9.0.0 installed in runner Python outside the target venv',
+            'sbomGenerator': 'cyclonedx-bom==9.0.0 installed from a hash lock in separate .venv-sbom-tools; excluded from the ML target venv',
         },
     }
 

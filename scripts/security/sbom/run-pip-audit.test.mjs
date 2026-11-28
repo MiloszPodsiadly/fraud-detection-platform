@@ -25,6 +25,17 @@ test("the application requirements file is an explicit exact-pin graph", () => {
   assert.ok(packages.every(({ name, version }) => name.length > 0 && version.length > 0));
 });
 
+test("normalizes extras to their locked distribution names for toolchain audits", () => {
+  const packages = parseLockedPackages([
+    "cyclonedx-python-lib[validation]==11.13.0 \\",
+    "    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "jsonschema[format-nongpl]==4.26.0 \\",
+    "    --hash=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ""
+  ].join("\n"));
+  assert.deepEqual(packages.map(({ name }) => name), ["cyclonedx-python-lib", "jsonschema"]);
+});
+
 test("accepts clean JSON only when every locked package was audited", () => {
   withAuditFiles(({ requirementsPath, reportPath, diagnosticPath }) => {
     const result = runAudit({

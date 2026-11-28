@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { discoverMavenReactorPoms } from './maven-reactor.mjs';
+import { SECURITY_POLICY } from '../config/policy.mjs';
 import {
   mavenCoordinateKey,
   parseMavenPluginResolutionReport,
@@ -11,6 +12,7 @@ import {
   verifyMavenSbomCoverage,
 } from './maven-sbom-inventory.mjs';
 import { verifyNpmSbomToolchainEvidence } from './verify-npm-sbom-toolchain.mjs';
+import { parseLockedPackages, validateAuditReport } from './run-pip-audit.mjs';
 import {
   verifyNpmInstalledGraph,
   verifyNpmSbomAgainstLockfile,
@@ -226,6 +228,60 @@ manifest.pythonInventory = {
     path, sha256, lockedPackageCount: lockedPackages.length,
   })),
   buildToolScope: pythonInventory.buildToolScope,
+};
+
+const pythonToolchainLockPath = resolve('scripts/security/config/cyclonedx-bom-requirements.txt');
+const pythonToolchainLockRaw = readFileSync(pythonToolchainLockPath);
+const pythonToolchainPackages = parseLockedPackages(pythonToolchainLockRaw.toString('utf8'));
+const pythonToolchainAuditPath = resolve('target/sbom/cyclonedx-python-toolchain-audit.json');
+if (!existsSync(pythonToolchainAuditPath)) {
+  throw new Error('The independent CycloneDX Python toolchain audit report is missing.');
+}
+const pythonToolchainAuditRaw = readFileSync(pythonToolchainAuditPath);
+const pythonToolchainAudit = validateAuditReport(
+  pythonToolchainAuditRaw.toString('utf8').replace(/^\uFEFF/, ''),
+  pythonToolchainPackages,
+);
+if (pythonToolchainAudit.vulnerabilityCount !== 0) {
+  throw new Error('The CycloneDX Python toolchain audit report contains known vulnerabilities.');
+}
+manifest.pythonSbomToolchain = {
+  requirementsPath: 'scripts/security/config/cyclonedx-bom-requirements.txt',
+  requirementsSha256: createHash('sha256').update(pythonToolchainLockRaw).digest('hex'),
+  lockedPackageCount: pythonToolchainAudit.packageCount,
+  cyclonedxBomVersion: SECURITY_POLICY.tools.cyclonedxBom,
+  auditReport: {
+    path: relative(workspace, pythonToolchainAuditPath).replaceAll('\\', '/'),
+    sha256: createHash('sha256').update(pythonToolchainAuditRaw).digest('hex'),
+    vulnerabilities: pythonToolchainAudit.vulnerabilityCount,
+  },
+};
+
+const pipAuditToolchainLockPath = resolve('scripts/security/config/pip-audit-requirements.txt');
+const pipAuditToolchainLockRaw = readFileSync(pipAuditToolchainLockPath);
+const pipAuditToolchainPackages = parseLockedPackages(pipAuditToolchainLockRaw.toString('utf8'));
+const pipAuditToolchainAuditPath = resolve('target/sbom/pip-audit-toolchain-audit.json');
+if (!existsSync(pipAuditToolchainAuditPath)) {
+  throw new Error('The independent pip-audit toolchain audit report is missing.');
+}
+const pipAuditToolchainAuditRaw = readFileSync(pipAuditToolchainAuditPath);
+const pipAuditToolchainAudit = validateAuditReport(
+  pipAuditToolchainAuditRaw.toString('utf8').replace(/^\uFEFF/, ''),
+  pipAuditToolchainPackages,
+);
+if (pipAuditToolchainAudit.vulnerabilityCount !== 0) {
+  throw new Error('The pip-audit toolchain audit report contains known vulnerabilities.');
+}
+manifest.pipAuditToolchain = {
+  requirementsPath: 'scripts/security/config/pip-audit-requirements.txt',
+  requirementsSha256: createHash('sha256').update(pipAuditToolchainLockRaw).digest('hex'),
+  lockedPackageCount: pipAuditToolchainAudit.packageCount,
+  pipAuditVersion: SECURITY_POLICY.tools.pipAudit,
+  auditReport: {
+    path: relative(workspace, pipAuditToolchainAuditPath).replaceAll('\\', '/'),
+    sha256: createHash('sha256').update(pipAuditToolchainAuditRaw).digest('hex'),
+    vulnerabilities: pipAuditToolchainAudit.vulnerabilityCount,
+  },
 };
 
 const mavenModulePoms = discoverMavenReactorPoms(workspace)

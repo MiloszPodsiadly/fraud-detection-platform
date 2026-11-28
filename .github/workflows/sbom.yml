@@ -51,7 +51,41 @@ jobs:
           python-version: ${{ steps.security-policy.outputs.python_version }}
           pip-version: ${{ steps.security-policy.outputs.pip_version }}
           cache: pip
-          cache-dependency-path: ml-inference-service/requirements.txt
+          cache-dependency-path: |
+            ml-inference-service/requirements.txt
+            deployment/python-build-tools-requirements.txt
+            scripts/security/config/cyclonedx-bom-requirements.txt
+            scripts/security/config/pip-audit-requirements.txt
+
+      - name: Create isolated Python SBOM generator environment
+        run: python -m venv .venv-sbom-tools
+
+      - name: Install pinned pip-audit CLI with its complete hash lock
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: node scripts/security/run-security-gate.mjs pip-audit-install
+
+      - name: Add isolated pip-audit CLI to PATH
+        run: printf '%s\n' "$RUNNER_TEMP/pip-audit-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Audit the complete CycloneDX Python toolchain
+        run: >-
+          node scripts/security/run-security-gate.mjs pip-dependency-audit
+          scripts/security/config/cyclonedx-bom-requirements.txt
+          target/sbom/cyclonedx-python-toolchain-audit.json
+          target/sbom/cyclonedx-python-toolchain-audit-runner.txt
+
+      - name: Audit the complete pip-audit toolchain
+        run: >-
+          node scripts/security/run-security-gate.mjs pip-dependency-audit
+          scripts/security/config/pip-audit-requirements.txt
+          target/sbom/pip-audit-toolchain-audit.json
+          target/sbom/pip-audit-toolchain-audit-runner.txt
+
+      - name: Install hash-locked CycloneDX generator in its isolated environment
+        env:
+          PYTHON: ${{ github.workspace }}/.venv-sbom-tools/bin/python
+        run: node scripts/security/run-security-gate.mjs pinned-cyclonedx-install
 
       - name: Generate Maven resolved SBOM
         run: node scripts/security/run-security-gate.mjs maven-sbom-generation
@@ -70,14 +104,11 @@ jobs:
             package.json
 
       - name: Generate Python resolved SBOM
-        env:
-          PYTHON: ${{ github.workspace }}/.venv-sbom-ml/bin/python
         run: |
           python -m venv .venv-sbom-ml
           .venv-sbom-ml/bin/python -m pip install --upgrade --require-hashes --no-deps -r deployment/python-build-tools-requirements.txt
           .venv-sbom-ml/bin/python -m pip install --require-hashes --only-binary=:all: -r ml-inference-service/requirements.txt
-          node scripts/security/run-security-gate.mjs pinned-cyclonedx-install
-          cyclonedx-py environment \
+          "$GITHUB_WORKSPACE/.venv-sbom-tools/bin/cyclonedx-py" environment \
             --output-reproducible \
             --validate \
             --sv 1.6 \

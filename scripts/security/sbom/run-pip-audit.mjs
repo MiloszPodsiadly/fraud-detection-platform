@@ -19,9 +19,9 @@ export function parseLockedPackages(contents) {
   for (const [index, line] of contents.split(/\r?\n/).entries()) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("--")) continue;
-    const match = trimmed.match(/^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*==\s*([^\s;\\]+)(?:\s*;.*)?(?:\s*\\)?$/);
+    const match = trimmed.match(/^([A-Za-z0-9][A-Za-z0-9_.-]*(?:\[[A-Za-z0-9_,.-]+\])?)\s*==\s*([^\s;\\]+)(?:\s*;.*)?(?:\s*\\)?$/);
     if (match) {
-      packages.push({ name: match[1], version: match[2], line: index + 1 });
+      packages.push({ name: match[1].split("[", 1)[0], version: match[2], line: index + 1 });
     }
   }
   if (packages.length === 0) {
@@ -190,14 +190,20 @@ function fail(diagnosticPath, message, status, summary = {}) {
   return { status, ...summary, message };
 }
 
-function main() {
-  const result = runAudit();
+function main(args = process.argv.slice(2)) {
+  if (args.length > 3) {
+    throw new Error("Usage: pip-dependency-audit [requirements-file [report-file [diagnostic-file]]]");
+  }
+  const requirementsPath = args[0] ? path.resolve(repositoryRoot, args[0]) : defaultRequirementsPath;
+  const reportPath = args[1] ? path.resolve(repositoryRoot, args[1]) : defaultReportPath;
+  const diagnosticPath = args[2] ? path.resolve(repositoryRoot, args[2]) : defaultDiagnosticPath;
+  const result = runAudit({ requirementsPath, reportPath, diagnosticPath });
   if (result.status === 0) {
-    console.log(`pip-audit ${pinnedVersion}: ${result.packageCount} pinned packages audited; no known vulnerabilities.`);
+    console.log(`pip-audit ${pinnedVersion}: ${result.packageCount} pinned packages audited in ${path.relative(repositoryRoot, requirementsPath)}; no known vulnerabilities.`);
     return;
   }
   console.error(result.message);
-  console.error(`Available evidence is under ${path.relative(repositoryRoot, defaultReportPath)}.`);
+  console.error(`Available evidence is under ${path.relative(repositoryRoot, reportPath)}.`);
   process.exitCode = result.status;
 }
 

@@ -3,6 +3,7 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name('verify-python-sbom-inventory.py')
@@ -45,6 +46,36 @@ class PythonSbomInventoryTest(unittest.TestCase):
         unpinned = '\n'.join(['alpha>=1.2.3', f'--hash=sha256:{digest}'])
         with self.assertRaisesRegex(ValueError, 'not an exact version pin'):
             self.parse(unpinned, marker_environment)
+
+    def test_accepts_exact_application_and_build_inventory_without_generator(self):
+        digest = 'a' * 64
+        with tempfile.TemporaryDirectory(prefix='fdp157-python-target-') as directory:
+            application = Path(directory) / 'application.txt'
+            build_tools = Path(directory) / 'build-tools.txt'
+            application.write_text(f'alpha==1.2.3 \\\n    --hash=sha256:{digest}\n', encoding='utf-8')
+            build_tools.write_text(f'beta==2.0.0 \\\n    --hash=sha256:{digest}\n', encoding='utf-8')
+            with patch.object(INVENTORY, 'collect_installed_packages', return_value=[
+                {'name': 'alpha', 'version': '1.2.3'},
+                {'name': 'beta', 'version': '2.0.0'},
+            ]):
+                inventory = INVENTORY.build_inventory(application, build_tools)
+        self.assertEqual([package['name'] for package in inventory['installedPackages']], ['alpha', 'beta'])
+        self.assertIn('separate .venv-sbom-tools', inventory['buildToolScope']['sbomGenerator'])
+
+    def test_rejects_generator_pollution_in_the_ml_target_inventory(self):
+        digest = 'a' * 64
+        with tempfile.TemporaryDirectory(prefix='fdp157-python-target-') as directory:
+            application = Path(directory) / 'application.txt'
+            build_tools = Path(directory) / 'build-tools.txt'
+            application.write_text(f'alpha==1.2.3 \\\n    --hash=sha256:{digest}\n', encoding='utf-8')
+            build_tools.write_text(f'beta==2.0.0 \\\n    --hash=sha256:{digest}\n', encoding='utf-8')
+            with patch.object(INVENTORY, 'collect_installed_packages', return_value=[
+                {'name': 'alpha', 'version': '1.2.3'},
+                {'name': 'beta', 'version': '2.0.0'},
+                {'name': 'cyclonedx-bom', 'version': '9.0.0'},
+            ]):
+                with self.assertRaisesRegex(ValueError, '1 unexpected'):
+                    INVENTORY.build_inventory(application, build_tools)
 
 
 if __name__ == '__main__':
