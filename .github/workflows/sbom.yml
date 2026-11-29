@@ -50,19 +50,11 @@ jobs:
         with:
           python-version: ${{ steps.security-policy.outputs.python_version }}
           pip-version: ${{ steps.security-policy.outputs.pip_version }}
-          cache: pip
-          cache-dependency-path: |
-            ml-inference-service/requirements.txt
-            deployment/python-build-tools-requirements.txt
-            scripts/security/config/cyclonedx-bom-requirements.txt
-            scripts/security/config/pip-audit-requirements.txt
-
-      - name: Create isolated Python SBOM generator environment
-        run: python -m venv .venv-sbom-tools
 
       - name: Install pinned pip-audit CLI with its complete hash lock
         env:
           RUNNER_TEMP: ${{ runner.temp }}
+          PYTHON_TOOLCHAIN_KIND: pip-audit
         run: node scripts/security/run-security-gate.mjs pip-audit-install
 
       - name: Add isolated pip-audit CLI to PATH
@@ -84,7 +76,9 @@ jobs:
 
       - name: Install hash-locked CycloneDX generator in its isolated environment
         env:
-          PYTHON: ${{ github.workspace }}/.venv-sbom-tools/bin/python
+          RUNNER_TEMP: ${{ runner.temp }}
+          PYTHON_TOOLCHAIN_KIND: cyclonedx-bom
+          TOOLCHAIN_TARGET_VENV: ${{ github.workspace }}/.venv-sbom-tools
         run: node scripts/security/run-security-gate.mjs pinned-cyclonedx-install
 
       - name: Generate Maven resolved SBOM
@@ -124,13 +118,22 @@ jobs:
           test "$(git rev-parse HEAD)" = "$TESTED_GIT_SHA"
           node scripts/security/run-security-gate.mjs sbom-validation target/sbom/*.cdx.json
 
+      - name: Resolve resolved SBOM artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: resolved-cyclonedx-sbom
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload resolved SBOM artifacts
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: resolved-cyclonedx-sbom-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           path: |
             target/sbom/*.json
             **/target/maven-dependency-tree.json
             **/target/maven-plugin-dependencies.txt
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}

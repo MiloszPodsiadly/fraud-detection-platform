@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'n
 import { dirname, join, resolve } from 'node:path';
 import { SECURITY_POLICY } from '../config/policy.mjs';
 import { verifyOciImageArchive } from './oci-image-archive.mjs';
+import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 
 const [producerDirectoryArgument, consumersDirectoryArgument, runtimeDirectoryArgument, outputPathArgument] = process.argv.slice(2);
 if (!producerDirectoryArgument || !consumersDirectoryArgument || !runtimeDirectoryArgument || !outputPathArgument || process.argv.length !== 6) {
@@ -63,11 +64,11 @@ if (producerEvidence && metadata) {
 }
 
 if (!/^[a-f0-9]{40}$/.test(testedGitSha)) failures.push('Tested Git SHA is missing or malformed.');
-if (!/^\d+$/.test(runId) || !/^\d+$/.test(runAttempt)) failures.push('Workflow run ID or attempt is missing or malformed.');
-if (!/^\d+$/.test(producerArtifactId) || !/^\d+$/.test(producerAttempt)) {
+if (!/^[1-9][0-9]*$/.test(runId) || !/^[1-9][0-9]*$/.test(runAttempt)) failures.push('Workflow run ID or attempt is missing or malformed.');
+if (!/^[1-9][0-9]*$/.test(producerArtifactId) || !/^[1-9][0-9]*$/.test(producerAttempt)) {
   failures.push('Exact Kafka producer artifact ID or producer attempt is missing or malformed.');
 }
-if (/^\d+$/.test(runAttempt) && /^\d+$/.test(producerAttempt)
+if (/^[1-9][0-9]*$/.test(runAttempt) && /^[1-9][0-9]*$/.test(producerAttempt)
   && producerAttempt !== runAttempt) {
   failures.push('Kafka producer artifact must belong to the current run attempt; re-run all jobs so producer and every consumer emit complete same-attempt evidence.');
 }
@@ -79,6 +80,9 @@ if (producerEvidence && (producerEvidence.testedGitSha !== testedGitSha
 }
 
 const expectedConsumers = SECURITY_POLICY.platformGate.kafkaImageConsumers;
+const workflowArtifactIdentityValid = /^[a-f0-9]{40}$/.test(testedGitSha)
+  && /^[1-9][0-9]*$/.test(runId)
+  && /^[1-9][0-9]*$/.test(runAttempt);
 let actualArtifactDirectories = [];
 try {
   actualArtifactDirectories = readdirSync(consumersDirectory, { withFileTypes: true })
@@ -89,14 +93,18 @@ try {
   failures.push(`Kafka consumer evidence directory is unavailable: ${error.message}`);
 }
 const consumerPrefix = SECURITY_POLICY.platformGate.kafkaImageConsumerArtifactPrefix;
-const expectedArtifactDirectories = expectedConsumers
-  .map((job) => `${consumerPrefix}-${job}-${runId}-${runAttempt}-${testedGitSha}`)
-  .sort();
-for (const artifactName of expectedArtifactDirectories) {
-  if (!actualArtifactDirectories.includes(artifactName)) failures.push(`Required Kafka consumer artifact is missing: ${artifactName}.`);
-}
-for (const artifactName of actualArtifactDirectories) {
-  if (!expectedArtifactDirectories.includes(artifactName)) failures.push(`Unexpected Kafka consumer artifact was downloaded: ${artifactName}.`);
+const expectedArtifactDirectories = workflowArtifactIdentityValid
+  ? expectedConsumers
+    .map((job) => buildWorkflowArtifactName(consumerPrefix + '-' + job, { runId, runAttempt, testedGitSha }))
+    .sort()
+  : [];
+if (workflowArtifactIdentityValid) {
+  for (const artifactName of expectedArtifactDirectories) {
+    if (!actualArtifactDirectories.includes(artifactName)) failures.push(`Required Kafka consumer artifact is missing: ${artifactName}.`);
+  }
+  for (const artifactName of actualArtifactDirectories) {
+    if (!expectedArtifactDirectories.includes(artifactName)) failures.push(`Unexpected Kafka consumer artifact was downloaded: ${artifactName}.`);
+  }
 }
 
 const fieldsToMatch = [
@@ -107,7 +115,8 @@ const fieldsToMatch = [
 ];
 const consumers = [];
 for (const job of expectedConsumers) {
-  const artifactName = `${consumerPrefix}-${job}-${runId}-${runAttempt}-${testedGitSha}`;
+  if (!workflowArtifactIdentityValid) break;
+  const artifactName = buildWorkflowArtifactName(consumerPrefix + '-' + job, { runId, runAttempt, testedGitSha });
   if (!actualArtifactDirectories.includes(artifactName)) continue;
   const evidencePath = join(consumersDirectory, artifactName, 'kafka-test-image-evidence.json');
   const evidence = readJson(evidencePath, `${job} Kafka consumer evidence`);
@@ -147,14 +156,18 @@ try {
 } catch (error) {
   failures.push(`Kafka runtime evidence directory is unavailable: ${error.message}`);
 }
-const expectedRuntimeArtifactDirectories = runtimeJobs
-  .map((job) => `${runtimePrefix}-${job}-${runId}-${runAttempt}-${testedGitSha}`)
-  .sort();
-for (const artifactName of expectedRuntimeArtifactDirectories) {
-  if (!actualRuntimeArtifactDirectories.includes(artifactName)) failures.push(`Required Kafka runtime evidence artifact is missing: ${artifactName}.`);
-}
-for (const artifactName of actualRuntimeArtifactDirectories) {
-  if (!expectedRuntimeArtifactDirectories.includes(artifactName)) failures.push(`Unexpected Kafka runtime evidence artifact was downloaded: ${artifactName}.`);
+const expectedRuntimeArtifactDirectories = workflowArtifactIdentityValid
+  ? runtimeJobs
+    .map((job) => buildWorkflowArtifactName(runtimePrefix + '-' + job, { runId, runAttempt, testedGitSha }))
+    .sort()
+  : [];
+if (workflowArtifactIdentityValid) {
+  for (const artifactName of expectedRuntimeArtifactDirectories) {
+    if (!actualRuntimeArtifactDirectories.includes(artifactName)) failures.push(`Required Kafka runtime evidence artifact is missing: ${artifactName}.`);
+  }
+  for (const artifactName of actualRuntimeArtifactDirectories) {
+    if (!expectedRuntimeArtifactDirectories.includes(artifactName)) failures.push(`Unexpected Kafka runtime evidence artifact was downloaded: ${artifactName}.`);
+  }
 }
 const runtimeConsumers = [];
 const variantsByJob = {
@@ -163,7 +176,12 @@ const variantsByJob = {
   'full-security-runtime-smoke': 'full-security-hardened',
 };
 for (const job of runtimeJobs) {
-  const artifactName = `${runtimePrefix}-${job}-${runId}-${runAttempt}-${testedGitSha}`;
+  if (!workflowArtifactIdentityValid) break;
+  const artifactName = buildWorkflowArtifactName(runtimePrefix + '-' + job, {
+    runId,
+    runAttempt,
+    testedGitSha,
+  });
   if (!actualRuntimeArtifactDirectories.includes(artifactName)) continue;
   const evidencePath = join(runtimeDirectory, artifactName, SECURITY_POLICY.platformGate.requiredFiles.kafkaRuntimeConsumerEvidence);
   const evidence = readJson(evidencePath, `${job} Kafka runtime consumption evidence`);

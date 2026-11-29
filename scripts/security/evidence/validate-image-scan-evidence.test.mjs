@@ -9,17 +9,21 @@ import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 import { expectedPackageEcosystems, expectedScanCategories } from './image-scan-contract.mjs';
 import { createOciImageArchive } from './oci-image-archive.test-support.mjs';
+import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const validator = resolve(scriptDirectory, 'validate-image-scan-evidence.mjs');
 const testedGitSha = 'a'.repeat(40);
+const runId = '46193392028';
+const runAttempt = '1';
 const imageRef = `fdp-local/alert-service:${testedGitSha}`;
 const ociFixture = createOciImageArchive({ imageRef });
 after(() => ociFixture.cleanup());
 const imageIdDigest = ociFixture.configDigest;
 const buildxManifestDigest = ociFixture.manifestDigest;
 const platformManifestDigest = `sha256:${'3'.repeat(64)}`;
-const artifactName = `backend-image-alert-service-security-${testedGitSha}`;
+const artifactBase = 'backend-image-alert-service-security';
+const artifactName = buildWorkflowArtifactName(artifactBase, { runId, runAttempt, testedGitSha });
 const buildxMediaType = 'application/vnd.oci.image.manifest.v1+json';
 const registryManifestMediaType = 'application/vnd.oci.image.manifest.v1+json';
 const registryIndexMediaType = 'application/vnd.oci.image.index.v1+json';
@@ -82,6 +86,8 @@ function baselineFixture() {
   const evidence = {
     schemaVersion: 3,
     testedGitSha,
+    workflowRunId: runId,
+    workflowRunAttempt: runAttempt,
     imageRef,
     imagePlatform: 'linux/amd64',
     scannedImageDigest: imageIdDigest,
@@ -112,10 +118,13 @@ function baselineFixture() {
   bound.metadata.properties.push(...derivedIdentityProperties(evidence));
   return {
     inventory: {
-      schemaVersion: 1,
+      schemaVersion: 2,
       testedGitSha,
+      runId,
+      runAttempt,
       requiredScanJobs: ['backend'],
       expectedArtifacts: [{
+        artifactBase,
         artifactName,
         logicalName: 'alert-service',
         imageRef,
@@ -351,6 +360,8 @@ function runValidator(mutate = () => {}) {
       env: {
         ...process.env,
         TESTED_GIT_SHA: testedGitSha,
+        GITHUB_RUN_ID: runId,
+        GITHUB_RUN_ATTEMPT: runAttempt,
         IMAGE_SCAN_JOB_RESULTS: JSON.stringify(fixture.jobResults ?? { backend: 'success' }),
       },
     });
@@ -382,6 +393,18 @@ function requireFile(file) {
 test('accepts complete Buildx metadata, immutable scanner input, and raw/bound SBOM evidence', () => {
   const result = runValidator();
   assert.equal(result.status, 0, result.stderr || result.stdout);
+});
+
+test('rejects image evidence from another workflow run', () => {
+  const result = runValidator((fixture) => { fixture.evidence.workflowRunId = '46193392029'; });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /different workflow run or attempt/i);
+});
+
+test('rejects image evidence from another workflow attempt', () => {
+  const result = runValidator((fixture) => { fixture.evidence.workflowRunAttempt = '2'; });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /different workflow run or attempt/i);
 });
 
 test('accepts an omitted optional Buildx config digest only when independently derived image evidence remains present', () => {

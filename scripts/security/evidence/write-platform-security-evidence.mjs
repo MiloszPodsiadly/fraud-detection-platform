@@ -8,6 +8,7 @@ import { IMAGE_SECURITY_INVENTORY } from '../config/image-inventory.mjs';
 import { validateTrivyVulnerabilityReport } from '../scanners/trivy-vulnerability-report.mjs';
 import { mavenCoordinateFromPurl, verifyMavenTrivyPackageCoverage } from '../sbom/maven-sbom-inventory.mjs';
 import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
+import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 
 const POLICY_PATH = fileURLToPath(new URL('../config/security-policy.json', import.meta.url));
 const INVENTORY_PATH = fileURLToPath(new URL('../config/image-security-inventory.json', import.meta.url));
@@ -65,8 +66,8 @@ export function buildPlatformSecurityEvidence({
   if (!SHA_PATTERN.test(prHeadSha ?? '')) failures.push('PR head revision is not a full Git SHA.');
   if (prMergeSha && !SHA_PATTERN.test(prMergeSha)) failures.push('PR merge revision is malformed.');
   if (prMergeSha && prMergeSha !== testedGitSha) failures.push('Tested revision does not match the recorded PR merge revision.');
-  if (!/^\d+$/.test(String(runId ?? ''))) failures.push('Workflow run ID is missing or malformed.');
-  if (!/^\d+$/.test(String(runAttempt ?? ''))) failures.push('Workflow run attempt is missing or malformed.');
+  if (!/^[1-9][0-9]*$/.test(String(runId ?? ''))) failures.push('Workflow run ID is missing or malformed.');
+  if (!/^[1-9][0-9]*$/.test(String(runAttempt ?? ''))) failures.push('Workflow run attempt is missing or malformed.');
   if (!/^\d+$/.test(String(kafkaProducerArtifactId ?? ''))
     || !/^\d+$/.test(String(kafkaProducerAttempt ?? ''))) {
     failures.push('Exact Kafka producer artifact ID or producer attempt is missing or malformed.');
@@ -76,7 +77,13 @@ export function buildPlatformSecurityEvidence({
   if (typeof repository !== 'string' || !repository.includes('/')) failures.push('Repository identity is missing or malformed.');
 
   const root = path.resolve(artifactDirectory);
-  const artifactSuffix = `${String(runId)}-${String(runAttempt)}-${testedGitSha}`;
+  const artifactNameForCurrentRun = (base) => {
+    try {
+      return buildWorkflowArtifactName(base, { runId, runAttempt, testedGitSha });
+    } catch {
+      return base;
+    }
+  };
   const artifactDirectories = new Map();
   try {
     for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -94,10 +101,10 @@ export function buildPlatformSecurityEvidence({
   }
 
   const requiredArtifactNames = SECURITY_POLICY.platformGate.requiredArtifactBases
-    .map((base) => `${base}-${artifactSuffix}`);
+    .map(artifactNameForCurrentRun);
   const imageArtifactNames = [
-    ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => `${entry.artifactName}-${artifactSuffix}`),
-    ...SECURITY_POLICY.platformGate.historicalImageArtifacts.map((name) => `${name}-${artifactSuffix}`),
+    ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => artifactNameForCurrentRun(entry.artifactName)),
+    ...SECURITY_POLICY.platformGate.historicalImageArtifacts.map(artifactNameForCurrentRun),
   ];
   for (const artifactName of [...requiredArtifactNames, ...imageArtifactNames]) {
     if (!artifactDirectories.has(artifactName)) failures.push(`Required same-run evidence artifact is missing: ${artifactName}.`);
@@ -122,7 +129,7 @@ export function buildPlatformSecurityEvidence({
     }
   };
 
-  const npmAudit = readArtifactJson(`npm-audit-${artifactSuffix}`, contractFiles.npmAudit, 'npm audit report');
+  const npmAudit = readArtifactJson(artifactNameForCurrentRun('npm-audit'), contractFiles.npmAudit, 'npm audit report');
   if (npmAudit) {
     const counts = npmAudit.metadata?.vulnerabilities;
     const levels = ['info', 'low', 'moderate', 'high', 'critical'];
@@ -136,7 +143,7 @@ export function buildPlatformSecurityEvidence({
       failures.push(`npm audit report contains blocking vulnerabilities (${blockingFindings}).`);
     }
   }
-  const pythonAudit = readArtifactJson(`pip-audit-${artifactSuffix}`, contractFiles.pythonAudit, 'pip-audit report');
+  const pythonAudit = readArtifactJson(artifactNameForCurrentRun('pip-audit'), contractFiles.pythonAudit, 'pip-audit report');
   if (pythonAudit) {
     if (!Array.isArray(pythonAudit.dependencies) || pythonAudit.dependencies.length === 0 || !Array.isArray(pythonAudit.fixes)
       || pythonAudit.dependencies.some((dependency) => !dependency || typeof dependency.name !== 'string'
@@ -149,12 +156,12 @@ export function buildPlatformSecurityEvidence({
     }
   }
   const repositoryConfig = readArtifactJson(
-    `repository-config-scan-${artifactSuffix}`, contractFiles.repositoryConfig, 'repository configuration report',
+    artifactNameForCurrentRun('repository-config-scan'), contractFiles.repositoryConfig, 'repository configuration report',
   );
   if (repositoryConfig && (!Array.isArray(repositoryConfig.Results) || !Number.isInteger(repositoryConfig.SchemaVersion))) {
     failures.push('Repository configuration report has an unsupported Trivy JSON schema.');
   }
-  const secretProof = readArtifactJson(`repository-secret-proof-${artifactSuffix}`, contractFiles.secretProof, 'safe secret proof summary');
+  const secretProof = readArtifactJson(artifactNameForCurrentRun('repository-secret-proof'), contractFiles.secretProof, 'safe secret proof summary');
   if (secretProof && (secretProof.testedGitSha !== testedGitSha
     || secretProof.trivyVersion !== SECURITY_POLICY.tools.trivy
     || secretProof.offlineSecretOnlyScan !== 'success'
@@ -167,12 +174,12 @@ export function buildPlatformSecurityEvidence({
     failures.push('Safe secret proof summary does not match the required revision and controls.');
   }
 
-  const vulnerabilityArtifact = `repository-vulnerability-evidence-${artifactSuffix}`;
+  const vulnerabilityArtifact = artifactNameForCurrentRun('repository-vulnerability-evidence');
   const vulnerabilityCombined = readArtifactJson(vulnerabilityArtifact, contractFiles.vulnerabilityCombined, 'combined Trivy vulnerability report');
   const vulnerabilitySummary = readArtifactJson(vulnerabilityArtifact, contractFiles.vulnerabilitySummary, 'Trivy vulnerability decision summary');
   const repositoryReport = readArtifactJson(vulnerabilityArtifact, contractFiles.vulnerabilityRepositoryReport, 'repository Trivy source report');
   const mavenReport = readArtifactJson(vulnerabilityArtifact, contractFiles.vulnerabilityMavenReport, 'resolved Maven Trivy source report');
-  const sbomArtifact = `resolved-cyclonedx-sbom-${artifactSuffix}`;
+  const sbomArtifact = artifactNameForCurrentRun('resolved-cyclonedx-sbom');
   let mavenPackageCoverage = null;
   let trivySourcesValid = false;
   if (repositoryReport && mavenReport && vulnerabilityCombined) {
@@ -294,7 +301,7 @@ export function buildPlatformSecurityEvidence({
     }
   }
 
-  const kafkaConsumersArtifact = `kafka-image-consumers-${artifactSuffix}`;
+  const kafkaConsumersArtifact = artifactNameForCurrentRun('kafka-image-consumers');
   const kafkaConsumersSummary = readArtifactJson(
     kafkaConsumersArtifact, contractFiles.kafkaImageConsumers, 'shared Kafka image consumer summary',
   );
@@ -355,7 +362,7 @@ export function buildPlatformSecurityEvidence({
   if (!kafkaScanEntry) {
     failures.push('Central image inventory has no apache-kafka-runtime scan entry.');
   } else {
-    const kafkaScanArtifact = `${kafkaScanEntry.artifactName}-${artifactSuffix}`;
+    const kafkaScanArtifact = artifactNameForCurrentRun(kafkaScanEntry.artifactName);
     const kafkaScanEvidence = readArtifactJson(kafkaScanArtifact, EVIDENCE_FILES.evidence, 'Kafka image scan identity evidence');
     const kafkaScanResult = readArtifactJson(kafkaScanArtifact, EVIDENCE_FILES.scanResult, 'Kafka image scan result');
     const kafkaBuildMetadata = readArtifactJson(kafkaScanArtifact, EVIDENCE_FILES.buildxMetadata, 'Kafka Buildx metadata');
@@ -401,11 +408,11 @@ export function buildPlatformSecurityEvidence({
   }
 
   const expectedImageCounts = {
-    [`image-scan-validation-${artifactSuffix}`]: {
+    [artifactNameForCurrentRun('image-scan-validation')]: {
       count: Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().length,
       requiredJobs: SECURITY_POLICY.platformGate.imageValidationJobs.inventory,
     },
-    [`fdp-image-scan-validation-${artifactSuffix}`]: {
+    [artifactNameForCurrentRun('fdp-image-scan-validation')]: {
       count: SECURITY_POLICY.platformGate.historicalImageArtifacts.length,
       requiredJobs: SECURITY_POLICY.platformGate.imageValidationJobs.historical,
     },
@@ -418,6 +425,8 @@ export function buildPlatformSecurityEvidence({
       && !Array.isArray(summary.requiredScanJobs) ? Object.keys(summary.requiredScanJobs).sort() : [];
     const expectedJobs = [...expected.requiredJobs].sort();
     if (summary.schemaVersion !== 2 || summary.outcome !== 'success' || summary.testedGitSha !== testedGitSha
+      || String(summary.runId ?? '') !== String(runId)
+      || String(summary.runAttempt ?? '') !== String(runAttempt)
       || summary.expectedArtifactCount !== expected.count || summary.artifactCount !== expected.count
       || JSON.stringify(actualJobs) !== JSON.stringify(expectedJobs)
       || expectedJobs.some((job) => summary.requiredScanJobs?.[job] !== 'success')) {

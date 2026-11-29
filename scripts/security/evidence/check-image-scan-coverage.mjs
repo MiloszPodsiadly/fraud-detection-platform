@@ -10,6 +10,7 @@ import {
   IMAGE_SECURITY_INVENTORY_RELATIVE_PATH,
   imageEntry,
 } from "../config/image-inventory.mjs";
+import { buildWorkflowArtifactName, resolveTestedGitShaExpression } from "./workflow-artifact-name.mjs";
 
 const digestPattern = /^[^\s@]+(?:\/[^\s@]+)*@sha256:[a-f0-9]{64}$/;
 const scanInventory = IMAGE_SECURITY_INVENTORY;
@@ -284,11 +285,16 @@ const serviceDockerfiles = new Map([
 const scannedImages = new Set();
 const expectedArtifacts = [];
 const sha = process.env.TESTED_GIT_SHA ?? process.env.GITHUB_SHA ?? "";
+const runId = String(process.env.GITHUB_RUN_ID ?? "");
+const runAttempt = String(process.env.GITHUB_RUN_ATTEMPT ?? "");
 if ((process.argv.includes("--write-inventory") || process.argv.includes("--write-ci-inventory"))
   && !/^[a-f0-9]{40}$/.test(sha)) {
   throw new Error("TESTED_GIT_SHA or GITHUB_SHA must contain the 40-character revision for an inventory artifact.");
 }
 if (process.argv.includes("--write-inventory") || process.argv.includes("--write-ci-inventory")) {
+  if (!/^[1-9][0-9]*$/.test(runId) || !/^[1-9][0-9]*$/.test(runAttempt)) {
+    throw new Error("GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT must identify the current workflow attempt.");
+  }
   const checkoutSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   if (checkoutSha !== sha) throw new Error("Checked out revision " + checkoutSha + " does not match inventory SHA " + sha + ".");
 }
@@ -372,9 +378,16 @@ for (const entry of imageEntries) {
   }
 
   expectedArtifacts.push({
-    artifactName: artifactName + "-" + sha,
+    artifactBase: artifactName,
+    artifactName: process.argv.includes("--write-inventory")
+      || process.argv.includes("--write-ci-inventory")
+      ? buildWorkflowArtifactName(artifactName, { runId, runAttempt, testedGitSha: sha })
+      : artifactName,
     logicalName,
-    imageRef,
+    imageRef: process.argv.includes("--write-inventory")
+      || process.argv.includes("--write-ci-inventory")
+      ? resolveTestedGitShaExpression(imageRef, sha)
+      : imageRef,
     expectedPlatform: SECURITY_POLICY.platforms.image,
     source: expectedSource,
     expectedScanCategories: expectedScanCategories({ logicalName, source: expectedSource }),
@@ -589,9 +602,16 @@ for (const invocation of ciImageScanInvocations) {
     failures.push(`ci.yml scan artifact ${artifactName} must receive both digest and metadata outputs from its image build`);
   }
   ciImageArtifacts.push({
-    artifactName: `${artifactName}-${sha}`,
+    artifactBase: artifactName,
+    artifactName: process.argv.includes("--write-inventory")
+      || process.argv.includes("--write-ci-inventory")
+      ? buildWorkflowArtifactName(artifactName, { runId, runAttempt, testedGitSha: sha })
+      : artifactName,
     logicalName: artifactName,
-    imageRef: expectedImageRef,
+    imageRef: process.argv.includes("--write-inventory")
+      || process.argv.includes("--write-ci-inventory")
+      ? resolveTestedGitShaExpression(expectedImageRef, sha)
+      : expectedImageRef,
     expectedPlatform: SECURITY_POLICY.platforms.image,
     source: 'buildx-loaded-image',
     jobName: invocation.jobName,
@@ -635,8 +655,10 @@ for (const [argument, mode] of [[inventoryArgument, "compose"], [ciInventoryArgu
   }
   mkdirSync(path.dirname(inventoryPath), { recursive: true });
   writeFileSync(inventoryPath, `${JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 2,
     testedGitSha: sha,
+    runId,
+    runAttempt,
     requiredScanJobs: mode === "ci" ? ["fdp37", "fdp38", "fdp39"] : scanInventory.requiredScanJobs,
     expectedArtifacts: mode === "ci" ? ciImageArtifacts : expectedArtifacts,
     dynamicImageUses: resolvedDynamicImages,

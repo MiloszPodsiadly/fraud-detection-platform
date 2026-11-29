@@ -3,8 +3,9 @@ set -euo pipefail
 
 workspace="$(git rev-parse --show-toplevel)"
 cd "$workspace"
-mkdir -p target/sbom target/security/home/.m2
-maven_repository="$workspace/target/security/home/.m2/repository"
+mkdir -p target/sbom
+maven_repository="${MAVEN_LOCAL_REPOSITORY:-$workspace/target/security/home/.m2/repository}"
+mkdir -p "$(dirname "$maven_repository")"
 maven_dependency_plugin="$(node scripts/security/run-security-gate.mjs policy --get tools.mavenDependencyPlugin)"
 cyclonedx_maven_plugin="$(node scripts/security/run-security-gate.mjs policy --get tools.cyclonedxMavenPlugin)"
 

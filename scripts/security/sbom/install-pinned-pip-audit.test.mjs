@@ -5,6 +5,8 @@ import {
   PIP_AUDIT_REQUIREMENTS,
   PIP_AUDIT_VERSION,
   PIP_AUDIT_WHEEL_SHA256,
+  formatPipProcessFailure,
+  redactPipDiagnostics,
   verifyPipAuditToolchainLock,
 } from "./install-pinned-pip-audit.mjs";
 
@@ -26,4 +28,26 @@ test("rejects a wrong official pip-audit wheel hash", () => {
 test("rejects a package whose wheel hash was removed", () => {
   const tampered = lock.replace(/(pip-audit==[^\n]+\\\r?\n)(?:\s+--hash=sha256:[a-f0-9]{64}\r?\n)+/, "$1");
   assert.throws(() => verifyPipAuditToolchainLock(tampered), /must have one or more pinned artifact hashes/);
+});
+
+test("bounded installation diagnostics retain both streams and redact credentials", () => {
+  const failure = formatPipProcessFailure("Downloading pip-audit toolchain", {
+    status: 1,
+    stdout: "Looking in indexes: https://reader:secret@packages.example/simple\nstdout-marker",
+    stderr: "Authorization: Bearer abc123 token=xyz789\nstderr-marker",
+    outputTruncated: true,
+  });
+
+  assert.match(failure, /exit code 1; status 1/);
+  assert.match(failure, /stdout-marker/);
+  assert.match(failure, /stderr-marker/);
+  assert.match(failure, /bounded capture/);
+  assert.doesNotMatch(failure, /reader|secret|abc123|xyz789/);
+});
+
+test("redacts sensitive URL query parameters in pip diagnostics", () => {
+  const safe = redactPipDiagnostics("https://pypi.example/simple?token=abc123&project=pip");
+  assert.match(safe, /token=\[REDACTED\]/);
+  assert.match(safe, /project=pip/);
+  assert.doesNotMatch(safe, /abc123/);
 });

@@ -77,11 +77,18 @@ runs:
       shell: bash
       run: cp target/kafka-test-image-evidence.json target/kafka-test-image/producer-evidence.json
 
+    - name: Resolve shared Kafka producer artifact name
+      id: artifact_identity
+      uses: ./.github/actions/workflow-artifact-identity
+      with:
+        artifact-base: kafka-test-image
+        tested-git-sha: ${{ github.sha }}
+
     - name: Upload the shared Kafka image artifact once per workflow run
       id: upload-kafka-artifact
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: kafka-test-image-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        name: ${{ steps.artifact_identity.outputs.artifact_name }}
         path: target/kafka-test-image
         compression-level: 0
         if-no-files-found: error

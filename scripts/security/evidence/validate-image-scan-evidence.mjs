@@ -8,6 +8,7 @@ import { parseDockerImageInspect, verifyImageEngineBinding } from './image-ident
 import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
 import { expectedPackageEcosystems, expectedScanCategories } from './image-scan-contract.mjs';
 import { validateTrivyVulnerabilityRecord } from '../scanners/trivy-vulnerability-report.mjs';
+import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 
 const [inventoryPathArgument, artifactsPathArgument] = process.argv.slice(2);
 if (!inventoryPathArgument || !artifactsPathArgument || process.argv.length !== 4) {
@@ -41,7 +42,14 @@ function isDigest(value) {
   return typeof value === 'string' && digestPattern.test(value);
 }
 
-function writeDiagnosticSummary({ testedGitSha, requiredScanJobs, expectedArtifactCount, summaries }) {
+function writeDiagnosticSummary({
+  testedGitSha,
+  requiredScanJobs,
+  expectedArtifactCount,
+  summaries,
+  runId = process.env.GITHUB_RUN_ID ?? null,
+  runAttempt = process.env.GITHUB_RUN_ATTEMPT ?? null,
+}) {
   const summaryPath = join(dirname(inventoryPath), 'validated-image-scan-summary.json');
   mkdirSync(dirname(inventoryPath), { recursive: true });
   const artifactDiagnostics = (Array.isArray(inventory?.expectedArtifacts) ? inventory.expectedArtifacts : [])
@@ -64,6 +72,8 @@ function writeDiagnosticSummary({ testedGitSha, requiredScanJobs, expectedArtifa
     errorCategory: failures.length === 0 ? null
       : missingEvidence.length > 0 ? 'missing-or-invalid-evidence' : 'evidence-validation-failure',
     testedGitSha,
+    runId: String(runId ?? ''),
+    runAttempt: String(runAttempt ?? ''),
     requiredScanJobs,
     expectedArtifactCount,
     artifactCount: summaries.length,
@@ -81,10 +91,16 @@ if (!inventory || typeof inventory !== 'object' || Array.isArray(inventory)) {
   process.exit(1);
 }
 const expectedSha = inventory.testedGitSha;
-failUnless(inventory.schemaVersion === 1, 'Expected image inventory has an unsupported schemaVersion.');
+const expectedRunId = String(process.env.GITHUB_RUN_ID ?? '');
+const expectedRunAttempt = String(process.env.GITHUB_RUN_ATTEMPT ?? '');
+failUnless(inventory.schemaVersion === 2, 'Expected image inventory has an unsupported schemaVersion.');
 failUnless(shaPattern.test(expectedSha ?? ''), 'Expected image inventory does not contain a 40-character tested Git SHA.');
 failUnless(process.env.TESTED_GIT_SHA === expectedSha,
   'Expected image inventory SHA does not match the revision selected by the workflow.');
+failUnless(/^[1-9][0-9]*$/.test(expectedRunId) && /^[1-9][0-9]*$/.test(expectedRunAttempt),
+  'Workflow run ID or attempt is missing or malformed.');
+failUnless(String(inventory.runId ?? '') === expectedRunId && String(inventory.runAttempt ?? '') === expectedRunAttempt,
+  'Expected image inventory does not match the current workflow run and attempt.');
 failUnless(Array.isArray(inventory.expectedArtifacts) && inventory.expectedArtifacts.length > 0,
   'Expected image inventory must contain at least one required artifact.');
 
@@ -131,6 +147,17 @@ for (const expected of inventory.expectedArtifacts) {
   if (typeof expected.artifactName !== 'string' || !expected.artifactName) {
     failures.push('Expected image inventory contains an artifact without a name.');
     continue;
+  }
+  try {
+    const physicalName = buildWorkflowArtifactName(expected.artifactBase, {
+      runId: expectedRunId,
+      runAttempt: expectedRunAttempt,
+      testedGitSha: expectedSha,
+    });
+    failUnless(expected.artifactName === physicalName,
+      expected.artifactName + ': artifact name does not match its run, attempt, base, and tested SHA.');
+  } catch (error) {
+    failures.push('Expected image inventory contains an invalid artifact identity: ' + error.message);
   }
   if (expectedNames.has(expected.artifactName)) failures.push(`Expected image artifact is listed more than once: ${expected.artifactName}`);
   expectedNames.add(expected.artifactName);
@@ -195,7 +222,7 @@ for (const expected of inventory.expectedArtifacts) {
     || (expected.source === 'buildx-loaded-image' && !buildxMetadata)
     || (expected.source === 'registry-pinned' && !registryIdentity)) continue;
 
-  const expectedRef = expected.imageRef.replaceAll('${{ github.sha }}', expectedSha);
+  const expectedRef = expected.imageRef;
   const imageId = evidence.imageIdDigest;
   const dockerInspectRecord = Array.isArray(dockerInspect) ? dockerInspect[0] : dockerInspect;
   const dockerInspectAfterRecord = Array.isArray(dockerInspectAfter) ? dockerInspectAfter[0] : dockerInspectAfter;
@@ -210,6 +237,9 @@ for (const expected of inventory.expectedArtifacts) {
   `${expected.artifactName}: Docker Engine image reference changed after scan execution.`);
   failUnless(evidence.schemaVersion === 3, `${expected.artifactName}: unsupported image evidence schema.`);
   failUnless(evidence.testedGitSha === expectedSha, `${expected.artifactName}: scanned evidence belongs to a different Git SHA.`);
+  failUnless(String(evidence.workflowRunId ?? '') === expectedRunId
+    && String(evidence.workflowRunAttempt ?? '') === expectedRunAttempt,
+  `${expected.artifactName}: scanned evidence belongs to a different workflow run or attempt.`);
   failUnless(evidence.imageRef === expectedRef, `${expected.artifactName}: scanned image reference does not match the derived inventory.`);
   failUnless(evidence.imagePlatform === expected.expectedPlatform, `${expected.artifactName}: scanned platform does not match the required platform.`);
   failUnless(isDigest(imageId), `${expected.artifactName}: Docker Engine image ID is invalid.`);
@@ -377,7 +407,7 @@ for (const expected of inventory.expectedArtifacts) {
   }
 
   const identityFields = [
-    'testedGitSha', 'imageRef', 'imagePlatform', 'imageIdDigest', 'dockerImageIdKind',
+    'testedGitSha', 'workflowRunId', 'workflowRunAttempt', 'imageRef', 'imagePlatform', 'imageIdDigest', 'dockerImageIdKind',
     'dockerEngineId', 'dockerEngineConfigDigest', 'dockerEngineDescriptorDigest',
     'dockerEngineDescriptorMediaType', 'dockerEngineDescriptorConfigDigest',
     'scannedImageDigest', 'scannedImageIdentitySource', 'repoDigests', 'sourceImageDigest',

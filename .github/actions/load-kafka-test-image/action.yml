@@ -94,11 +94,19 @@ runs:
         printf 'KAFKA_VERIFIED_PRODUCER_ARTIFACT_ID=%s\n' "$KAFKA_PRODUCER_ARTIFACT_ID" >> "$GITHUB_ENV"
         printf 'KAFKA_VERIFIED_PRODUCER_ATTEMPT=%s\n' "$KAFKA_PRODUCER_ATTEMPT" >> "$GITHUB_ENV"
 
+    - name: Resolve this Kafka consumer's artifact name
+      id: consumer_artifact_identity
+      if: always() && steps.verify.outcome == 'success'
+      uses: ./.github/actions/workflow-artifact-identity
+      with:
+        artifact-base: kafka-test-image-consumer-${{ github.job }}
+        tested-git-sha: ${{ github.sha }}
+
     - name: Upload this consumer's verified Kafka identity
       if: always() && steps.verify.outcome == 'success'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: kafka-test-image-consumer-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+        name: ${{ steps.consumer_artifact_identity.outputs.artifact_name }}
         path: target/kafka-test-image-evidence.json
         if-no-files-found: error
         retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}

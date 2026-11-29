@@ -25,7 +25,7 @@ const PHASES = Object.freeze({
   "secret-proof": { file: "scripts/security/scanners/verify-trivy-secret-only.mjs", timeoutMs: 6 * 60 * 1000 },
   "vulnerability-evidence": { file: "scripts/security/scanners/trivy-vulnerability-report.mjs", timeoutMs: 60 * 1000 },
   "sbom-validation": { file: "scripts/security/sbom/validate-sbom-artifacts.mjs", timeoutMs: 15 * 60 * 1000 },
-  "pip-audit-install": { file: "scripts/security/sbom/install-pinned-pip-audit.mjs", timeoutMs: 10 * 60 * 1000 },
+  "pip-audit-install": { file: "scripts/security/sbom/install-pinned-python-toolchain.mjs", timeoutMs: 10 * 60 * 1000 },
   "pip-dependency-audit": { file: "scripts/security/sbom/run-pip-audit.mjs", timeoutMs: 8 * 60 * 1000 },
   "npm-sbom-audit": { file: "scripts/security/sbom/run-npm-sbom-toolchain-audit.mjs", timeoutMs: 5 * 60 * 1000 },
   "python-sbom-inventory": { file: "scripts/security/sbom/verify-python-sbom-inventory.py", timeoutMs: 5 * 60 * 1000 },
@@ -33,7 +33,7 @@ const PHASES = Object.freeze({
   "maven-reactor-list": { file: "scripts/security/sbom/list-maven-reactor-poms.mjs", timeoutMs: 60 * 1000 },
   "maven-sbom-generation": { file: "scripts/security/sbom/generate-maven-sbom.sh", interpreter: "bash", timeoutMs: 20 * 60 * 1000 },
   "pinned-npm-install": { file: "scripts/security/toolchain/install-pinned-npm.sh", interpreter: "bash", timeoutMs: 8 * 60 * 1000 },
-  "pinned-cyclonedx-install": { file: "scripts/security/toolchain/install-pinned-cyclonedx-bom.sh", interpreter: "bash", timeoutMs: 5 * 60 * 1000 },
+  "pinned-cyclonedx-install": { file: "scripts/security/toolchain/install-pinned-cyclonedx-bom.sh", interpreter: "bash", timeoutMs: 10 * 60 * 1000 },
 });
 
 export { SECURITY_POLICY, validateSecurityPolicy, writeSecurityPolicyOutputs };

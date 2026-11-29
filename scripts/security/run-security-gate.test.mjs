@@ -16,6 +16,8 @@ test("exposes known bounded phases for independent CI producers", () => {
   assert.equal(securityGatePhase("not-a-phase"), null);
   assert.match(securityGatePhase("secret-proof").file, /scripts[\\/]security[\\/]scanners[\\/]verify-trivy-secret-only\.mjs$/);
   assert.match(securityGatePhase("npm-sbom-audit").file, /scripts[\\/]security[\\/]sbom[\\/]run-npm-sbom-toolchain-audit\.mjs$/);
+  assert.match(securityGatePhase("pinned-cyclonedx-install").file, /scripts[\\/]security[\\/]toolchain[\\/]install-pinned-cyclonedx-bom\.sh$/);
+  assert.equal(securityGatePhase("pinned-cyclonedx-install").interpreter, "bash");
 });
 
 test("central policy provides the pinned versions, severity policy, platforms, and artifact retention", () => {

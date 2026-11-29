@@ -1,1 +1,5 @@
+# Generate on Linux amd64 with python:3.12.16-slim-bookworm@sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d
+# and pip-tools 7.7.0:
+# pip-compile --generate-hashes --allow-unsafe --pip-args='--only-binary=:all:' --index-url=https://pypi.org/simple --output-file=scripts/security/config/cyclonedx-bom-requirements.txt scripts/security/config/cyclonedx-bom-requirements.in
 cyclonedx-bom==9.0.0
+pip==26.3

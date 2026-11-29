@@ -209,11 +209,19 @@ jobs:
         if: always()
         run: node scripts/ci/verify-junit-reports.mjs --suite institutionalReliability
 
+      - name: Resolve institutional reliability artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: institutional-reliability
+          tested-git-sha: ${{ env.TESTED_GIT_SHA }}
+
       - name: Upload institutional reliability reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: institutional-reliability-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.TESTED_GIT_SHA }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: alert-service/target/surefire-reports/
 
@@ -245,11 +253,19 @@ jobs:
       - name: Verify FDP-42 proof suite reports
         run: node scripts/ci/verify-junit-reports.mjs --suite fdp42
 
+      - name: Resolve FDP-42 test report artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp42-fraud-case-management-test-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-42 test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp42-fraud-case-management-test-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: |
             alert-service/target/surefire-reports/
@@ -290,11 +306,19 @@ jobs:
       - name: Verify FDP-45 proof suite reports
         run: node scripts/ci/verify-junit-reports.mjs --suite fdp45
 
+      - name: Resolve FDP-45 test report artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp45-fraud-case-work-queue-read-model-test-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-45 test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp45-fraud-case-work-queue-read-model-test-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: |
             alert-service/target/surefire-reports/
@@ -403,11 +427,19 @@ jobs:
           mkdir -p ../target/security
           npm audit --audit-level=high --json > ../target/security/npm-audit.json
 
+      - name: Resolve npm audit artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: npm-audit
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload npm audit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: npm-audit-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           path: target/security/npm-audit.json
           if-no-files-found: error
           retention-days: 30
@@ -439,6 +471,7 @@ jobs:
       - name: Install verified pip-audit CLI in an isolated environment
         env:
           RUNNER_TEMP: ${{ runner.temp }}
+          PYTHON_TOOLCHAIN_KIND: pip-audit
         run: node scripts/security/run-security-gate.mjs pip-audit-install
 
       - name: Add isolated pip-audit CLI to PATH
@@ -447,11 +480,19 @@ jobs:
       - name: Audit every hash-locked Python package and validate JSON evidence
         run: node scripts/security/run-security-gate.mjs pip-dependency-audit
 
+      - name: Resolve pip-audit artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: pip-audit
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload available pip-audit evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pip-audit-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           path: target/security/pip-audit*
           if-no-files-found: warn
           retention-days: 30
@@ -510,11 +551,19 @@ jobs:
       - name: Run FDP-35 proof suite
         run: mvn -B -pl alert-service -am -Dgroups=production-readiness,e2e,recovery-proof,integration test
 
+      - name: Resolve FDP-35 test report artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp35-production-readiness-test-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-35 test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp35-production-readiness-test-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: ignore
           path: |
             alert-service/target/surefire-reports/
@@ -711,11 +760,19 @@ jobs:
         working-directory: analyst-console-ui
         run: npm run build
 
+      - name: Resolve security route boundary artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: security-route-boundary-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload security route boundary reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: security-route-boundary-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: ignore
           path: |
             alert-service/target/surefire-reports/
@@ -842,11 +899,19 @@ jobs:
       - name: Verify frontend architecture reports
         run: node scripts/ci/verify-vitest-reports.mjs --suite frontend-architecture
 
+      - name: Resolve frontend architecture artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: analyst-console-frontend-architecture-gate-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload frontend architecture gate reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: analyst-console-frontend-architecture-gate-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: ignore
           path: |
             analyst-console-ui/test-results/api-client-boundary-vitest.xml
@@ -893,11 +958,19 @@ jobs:
           FDP36_JOB_STATUS: ${{ job.status }}
         run: node scripts/ci/verify-fdp36-artifacts.mjs
 
+      - name: Resolve FDP-36 real chaos artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp36-real-chaos-test-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-36 real chaos reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp36-real-chaos-test-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: ignore
           path: |
             alert-service/target/surefire-reports/
@@ -973,11 +1046,14 @@ jobs:
 
       - name: Record production-like image identity
         run: |
-          IMAGE_ID=$(docker image inspect fdp37-alert-service:${GITHUB_SHA} --format '{{.Id}}')
-          IMAGE_DIGEST_OR_ID=$(docker image inspect fdp37-alert-service:${GITHUB_SHA} --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')
-          echo "FDP37_ALERT_SERVICE_IMAGE=fdp37-alert-service:${GITHUB_SHA}" >> "$GITHUB_ENV"
-          echo "FDP37_ALERT_SERVICE_IMAGE_ID=${IMAGE_ID}" >> "$GITHUB_ENV"
-          echo "FDP37_ALERT_SERVICE_IMAGE_DIGEST=${IMAGE_DIGEST_OR_ID}" >> "$GITHUB_ENV"
+          IMAGE_REF="fdp37-alert-service:${GITHUB_SHA}"
+          IMAGE_ID="$(docker image inspect "$IMAGE_REF" --format '{{.Id}}')"
+          IMAGE_DIGEST_OR_ID="$(docker image inspect "$IMAGE_REF" --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')"
+          {
+            printf 'FDP37_ALERT_SERVICE_IMAGE=%s\n' "$IMAGE_REF"
+            printf 'FDP37_ALERT_SERVICE_IMAGE_ID=%s\n' "$IMAGE_ID"
+            printf 'FDP37_ALERT_SERVICE_IMAGE_DIGEST=%s\n' "$IMAGE_DIGEST_OR_ID"
+          } >> "$GITHUB_ENV"
           echo "Built FDP-37 image fdp37-alert-service:${GITHUB_SHA} with image id ${IMAGE_ID} and digest/id ${IMAGE_DIGEST_OR_ID}"
 
       - name: Build patched Kafka image for Testcontainers
@@ -1019,11 +1095,19 @@ jobs:
           test -s "$ARCHIVE"
           echo "Packaged FDP-37 artifacts into $ARCHIVE"
 
+      - name: Resolve FDP-37 image chaos artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp37-production-image-chaos-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-37 production image chaos artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp37-production-image-chaos-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: alert-service/target/fdp37-production-image-chaos-reports.tar.gz
 
@@ -1056,11 +1140,19 @@ jobs:
           TESTCONTAINERS_RYUK_DISABLED: "true"
         run: mvn -B -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dtest=EvidenceGatedFinalizeCoordinatorIntegrationTest,EvidenceGatedFinalizeCoordinatorTest,RegulatedMutationLeaseFencingIntegrationTest,RegulatedMutationFencedCommandWriterTest,RegulatedMutationLeaseRenewalIntegrationTest,RegulatedMutationLeaseRenewalServiceTest,RegulatedMutationSafeCheckpointPolicyTest,RegulatedMutationCheckpointRenewalExecutionTest,RegulatedMutationStaleWorkerExecutorIntegrationTest,RegulatedMutationRecoveryServiceTest,RegulatedMutationRecoveryControllerTest,RegulatedMutationRollbackReadinessTest,RegulatedMutationPostRestartApiBehaviorTest,AlertControllerTest,AlertServiceMetricsTest,RegulatedMutationArchitectureTest" test
 
+      - name: Resolve regulated mutation artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: regulated-mutation-regression-test-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload regulated mutation regression reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: regulated-mutation-regression-test-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: ignore
           path: |
             alert-service/target/surefire-reports/
@@ -1132,14 +1224,17 @@ jobs:
 
       - name: Record FDP-38 fixture image identity
         run: |
-          IMAGE_ID=$(docker image inspect fdp38-alert-service-test-fixture:${GITHUB_SHA} --format '{{.Id}}')
-          IMAGE_DIGEST_OR_ID=$(docker image inspect fdp38-alert-service-test-fixture:${GITHUB_SHA} --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')
-          echo "FDP38_ALERT_SERVICE_FIXTURE_IMAGE=fdp38-alert-service-test-fixture:${GITHUB_SHA}" >> "$GITHUB_ENV"
-          echo "FDP38_ALERT_SERVICE_FIXTURE_IMAGE_ID=${IMAGE_ID}" >> "$GITHUB_ENV"
-          echo "FDP38_ALERT_SERVICE_FIXTURE_IMAGE_DIGEST=${IMAGE_DIGEST_OR_ID}" >> "$GITHUB_ENV"
+          IMAGE_REF="fdp38-alert-service-test-fixture:${GITHUB_SHA}"
+          IMAGE_ID="$(docker image inspect "$IMAGE_REF" --format '{{.Id}}')"
+          IMAGE_DIGEST_OR_ID="$(docker image inspect "$IMAGE_REF" --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')"
+          {
+            printf 'FDP38_ALERT_SERVICE_FIXTURE_IMAGE=%s\n' "$IMAGE_REF"
+            printf 'FDP38_ALERT_SERVICE_FIXTURE_IMAGE_ID=%s\n' "$IMAGE_ID"
+            printf 'FDP38_ALERT_SERVICE_FIXTURE_IMAGE_DIGEST=%s\n' "$IMAGE_DIGEST_OR_ID"
+          } >> "$GITHUB_ENV"
           test -n "$IMAGE_ID"
           test -n "$IMAGE_DIGEST_OR_ID"
-          case "fdp38-alert-service-test-fixture:${GITHUB_SHA}" in
+          case "$IMAGE_REF" in
             *fdp38-alert-service-test-fixture*) ;;
             *) echo "FDP-38 fixture image name must contain fdp38-alert-service-test-fixture"; exit 1 ;;
           esac
@@ -1157,11 +1252,19 @@ jobs:
         if: always()
         run: node scripts/ci/verify-fdp38-artifacts.mjs
 
+      - name: Resolve FDP-38 live runtime artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp38-live-runtime-checkpoint-chaos-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-38 live runtime checkpoint artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp38-live-runtime-checkpoint-chaos-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: |
             alert-service/target/surefire-reports/
@@ -1246,12 +1349,13 @@ jobs:
       - name: Export release image filesystem
         run: |
           set -euo pipefail
-          IMAGE_ID=$(docker image inspect fdp39-alert-service:${GITHUB_SHA} --format '{{.Id}}')
-          IMAGE_DIGEST_OR_ID=$(docker image inspect fdp39-alert-service:${GITHUB_SHA} --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')
+          RELEASE_IMAGE_REF="fdp39-alert-service:${GITHUB_SHA}"
+          IMAGE_ID="$(docker image inspect "$RELEASE_IMAGE_REF" --format '{{.Id}}')"
+          IMAGE_DIGEST_OR_ID="$(docker image inspect "$RELEASE_IMAGE_REF" --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')"
           test -n "$IMAGE_ID"
           test -n "$IMAGE_DIGEST_OR_ID"
           mkdir -p alert-service/target/fdp39-governance/release-image-root
-          CONTAINER_ID=$(docker create fdp39-alert-service:${GITHUB_SHA})
+          CONTAINER_ID="$(docker create "$RELEASE_IMAGE_REF")"
           docker export "$CONTAINER_ID" -o alert-service/target/fdp39-governance/release-image.tar
           docker rm "$CONTAINER_ID"
           tar -xf alert-service/target/fdp39-governance/release-image.tar -C alert-service/target/fdp39-governance/release-image-root
@@ -1263,9 +1367,11 @@ jobs:
             echo "FDP-39 release image contains FDP-38 fixture/test code"
             exit 1
           fi
-          echo "FDP39_RELEASE_IMAGE=fdp39-alert-service:${GITHUB_SHA}" >> "$GITHUB_ENV"
-          echo "FDP39_RELEASE_IMAGE_ID=${IMAGE_ID}" >> "$GITHUB_ENV"
-          echo "FDP39_RELEASE_IMAGE_DIGEST=${IMAGE_DIGEST_OR_ID}" >> "$GITHUB_ENV"
+          {
+            printf 'FDP39_RELEASE_IMAGE=%s\n' "$RELEASE_IMAGE_REF"
+            printf 'FDP39_RELEASE_IMAGE_ID=%s\n' "$IMAGE_ID"
+            printf 'FDP39_RELEASE_IMAGE_DIGEST=%s\n' "$IMAGE_DIGEST_OR_ID"
+          } >> "$GITHUB_ENV"
 
       - name: Build fixture image only for non-release provenance
         id: build-fdp39-fixture-image
@@ -1297,13 +1403,16 @@ jobs:
       - name: Record FDP-39 fixture image identity
         run: |
           set -euo pipefail
-          IMAGE_ID=$(docker image inspect fdp38-alert-service-test-fixture:${GITHUB_SHA} --format '{{.Id}}')
-          IMAGE_DIGEST_OR_ID=$(docker image inspect fdp38-alert-service-test-fixture:${GITHUB_SHA} --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')
+          FIXTURE_IMAGE_REF="fdp38-alert-service-test-fixture:${GITHUB_SHA}"
+          IMAGE_ID="$(docker image inspect "$FIXTURE_IMAGE_REF" --format '{{.Id}}')"
+          IMAGE_DIGEST_OR_ID="$(docker image inspect "$FIXTURE_IMAGE_REF" --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')"
           test -n "$IMAGE_ID"
           test -n "$IMAGE_DIGEST_OR_ID"
-          echo "FDP39_FIXTURE_IMAGE=fdp38-alert-service-test-fixture:${GITHUB_SHA}" >> "$GITHUB_ENV"
-          echo "FDP39_FIXTURE_IMAGE_ID=${IMAGE_ID}" >> "$GITHUB_ENV"
-          echo "FDP39_FIXTURE_IMAGE_DIGEST=${IMAGE_DIGEST_OR_ID}" >> "$GITHUB_ENV"
+          {
+            printf 'FDP39_FIXTURE_IMAGE=%s\n' "$FIXTURE_IMAGE_REF"
+            printf 'FDP39_FIXTURE_IMAGE_ID=%s\n' "$IMAGE_ID"
+            printf 'FDP39_FIXTURE_IMAGE_DIGEST=%s\n' "$IMAGE_DIGEST_OR_ID"
+          } >> "$GITHUB_ENV"
 
       - name: Generate FDP-39 CI governance artifacts
         run: bash scripts/fdp39-generate-governance-artifacts.sh
@@ -1327,11 +1436,19 @@ jobs:
         if: always()
         run: node scripts/ci/verify-fdp39-artifacts.mjs
 
+      - name: Resolve FDP-39 release governance artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp39-release-governance-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-39 release governance artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp39-release-governance-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: |
             alert-service/target/surefire-reports/
@@ -1375,22 +1492,37 @@ jobs:
       - name: Derive expected FDP image scan inventory
         run: node scripts/security/run-security-gate.mjs image-inventory --write-ci-inventory target/image-security/expected-inventory.json
 
+      - name: Resolve current workflow artifact suffix
+        id: current_artifact_suffix
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          tested-git-sha: ${{ github.sha }}
+
       - name: Download FDP image scan artifacts for this revision
         if: always()
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: 'fdp*-security-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}'
+          pattern: 'fdp*-security-${{ steps.current_artifact_suffix.outputs.artifact_suffix }}'
           path: target/image-security/downloads
 
       - name: Validate complete FDP image scans and SBOMs
         if: always()
         run: node scripts/security/run-security-gate.mjs image-evidence target/image-security/expected-inventory.json target/image-security/downloads
 
+      - name: Resolve FDP image scan validation artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp-image-scan-validation
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP image scan evidence validation summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp-image-scan-validation-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           path: target/image-security/validated-image-scan-summary.json
           if-no-files-found: ignore
           retention-days: 30
@@ -1423,6 +1555,13 @@ jobs:
         if: always()
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Resolve current workflow artifact suffix
+        id: current_artifact_suffix
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          tested-git-sha: ${{ github.sha }}
+
       - name: Download the producer OCI archive and proof
         if: always()
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1435,7 +1574,7 @@ jobs:
         if: always()
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: kafka-test-image-consumer-*-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          pattern: kafka-test-image-consumer-*-${{ steps.current_artifact_suffix.outputs.artifact_suffix }}
           path: target/kafka-image-consumers/consumers
           merge-multiple: false
 
@@ -1443,7 +1582,7 @@ jobs:
         if: always()
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: kafka-test-image-runtime-*-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          pattern: kafka-test-image-runtime-*-${{ steps.current_artifact_suffix.outputs.artifact_suffix }}
           path: target/kafka-image-consumers/runtime
           merge-multiple: false
 
@@ -1456,11 +1595,19 @@ jobs:
           target/kafka-image-consumers/runtime
           target/kafka-image-consumers/kafka-image-consumers.json
 
+      - name: Resolve Kafka consumer summary artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: kafka-image-consumers
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload shared Kafka consumer validation summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kafka-image-consumers-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           path: target/kafka-image-consumers/kafka-image-consumers.json
           if-no-files-found: error
           retention-days: 30
@@ -1519,11 +1666,19 @@ jobs:
         if: always()
         run: node scripts/ci/verify-fdp40-artifacts.mjs
 
+      - name: Resolve FDP-40 release controls artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp40-release-controls-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-40 release controls artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp40-release-controls-reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: |
             alert-service/target/surefire-reports/
@@ -1588,7 +1743,7 @@ jobs:
             -f deployment/docker-compose.service-identity-mtls.yml \
             -f deployment/docker-compose.trust-authority-jwt.yml \
             -f deployment/docker-compose.hardened.yml)
-          buildable_services_text="$("${compose[@]}" config --format json | node -e 'const fs=require("node:fs");const services=JSON.parse(fs.readFileSync(0,"utf8")).services??{};for(const [name,service] of Object.entries(services)){if(name!=="kafka"&&service.build)process.stdout.write(`${name}\n`)}')"
+          buildable_services_text="$("${compose[@]}" config --format json | node -e 'const fs=require("node:fs");const services=JSON.parse(fs.readFileSync(0,"utf8")).services??{};for(const [name,service] of Object.entries(services)){if(name!=="kafka"&&service.build)process.stdout.write(name+"\n")}')"
           buildable_services=()
           if [[ -n "$buildable_services_text" ]]; then
             mapfile -t buildable_services <<< "$buildable_services_text"
@@ -1681,11 +1836,18 @@ jobs:
         with:
           node-version: ${{ steps.security-policy.outputs.node_version }}
 
+      - name: Resolve current workflow artifact suffix
+        id: current_artifact_suffix
+        if: ${{ always() }}
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          tested-git-sha: ${{ github.sha }}
+
       - name: Download this run's revision-bound security artifacts
         if: ${{ always() }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '*-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}'
+          pattern: '*-${{ steps.current_artifact_suffix.outputs.artifact_suffix }}'
           path: target/platform-security/artifacts
           merge-multiple: false
 
@@ -1697,11 +1859,19 @@ jobs:
             "$PLATFORM_SECURITY_ARTIFACT_DIRECTORY" \
             target/platform-security/platform-security-evidence.json
 
+      - name: Resolve platform security artifact name
+        id: artifact_identity
+        if: ${{ always() }}
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: ${{ steps.security-policy.outputs.platform_gate_artifact_name }}
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload the unified platform security evidence contract
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.security-policy.outputs.platform_gate_artifact_name }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           path: |
             target/platform-security/platform-security-evidence.json
             target/platform-security/platform-security-evidence.md
