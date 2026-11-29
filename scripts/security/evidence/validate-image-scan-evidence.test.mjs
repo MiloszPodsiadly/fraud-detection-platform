@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +36,16 @@ function jsonBytes(value) {
   return Buffer.from(JSON.stringify(value));
 }
 
+function databaseEvidence(metadata) {
+  return {
+    schemaVersion: metadata.Version,
+    updatedAt: metadata.UpdatedAt,
+    nextUpdate: metadata.NextUpdate,
+    downloadedAt: metadata.DownloadedAt,
+    databaseSha256: 'a'.repeat(64),
+  };
+}
+
 function rawSbom() {
   return {
     bomFormat: 'CycloneDX',
@@ -54,6 +64,10 @@ function rawSbom() {
     }, {
       name: 'alert-service-fixture', type: 'library', version: '1.0.0',
       purl: 'pkg:maven/example/alert-service-fixture@1.0.0', 'bom-ref': 'pkg:maven/example/alert-service-fixture@1.0.0',
+    }, {
+      name: 'alpine', type: 'operating-system', version: '3.24.4', 'bom-ref': 'os:alpine@3.24.4',
+    }, {
+      name: '/bin/service', type: 'file', 'bom-ref': 'file:/bin/service',
     }],
   };
 }
@@ -116,6 +130,18 @@ function baselineFixture() {
   const raw = rawSbom();
   const bound = structuredClone(raw);
   bound.metadata.properties.push(...derivedIdentityProperties(evidence));
+  const trivyDatabaseMetadata = {
+    Version: 2,
+    UpdatedAt: '2026-11-28T00:00:00Z',
+    NextUpdate: '2026-11-29T00:00:00Z',
+    DownloadedAt: '2026-11-28T00:01:00Z',
+  };
+  const trivyJavaDatabaseMetadata = {
+    Version: 1,
+    UpdatedAt: '2026-11-28T00:00:00Z',
+    NextUpdate: '2026-11-29T00:00:00Z',
+    DownloadedAt: '2026-11-28T00:01:00Z',
+  };
   return {
     inventory: {
       schemaVersion: 2,
@@ -145,12 +171,20 @@ function baselineFixture() {
       ...structuredClone(evidence),
       scannerInputImageId: imageIdDigest,
       artifactSha256: {},
-      scanner: { name: 'trivy', version: 'v0.76.2', outcome: 'success', policy: 'HIGH,CRITICAL' },
+      scanner: {
+        name: 'trivy', version: 'v0.76.2', outcome: 'success', policy: 'HIGH,CRITICAL',
+        reportedSeverities: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL',
+        vulnerabilityDatabase: databaseEvidence(trivyDatabaseMetadata),
+        javaDatabase: databaseEvidence(trivyJavaDatabaseMetadata),
+      },
       sbom: { format: 'CycloneDX JSON', generator: 'syft', version: 'v1.57.2', outcome: 'success', bindingOutcome: 'success' },
     },
+    trivyDatabaseMetadata,
+    trivyJavaDatabaseMetadata,
     buildxMetadata,
     registryIdentity: null,
     trivy: {
+      CreatedAt: '2026-11-28T00:02:00Z',
       SchemaVersion: 2,
       Trivy: { Version: '0.76.2' },
       ArtifactName: imageIdDigest,
@@ -281,7 +315,7 @@ function useContainerdEngineId(fixture) {
   }
   Object.assign(fixture.result, structuredClone(fixture.evidence), { scannerInputImageId: manifestDigest });
   fixture.trivy.ArtifactName = manifestDigest;
-  fixture.trivy.Metadata.ImageID = configDigest;
+  fixture.trivy.Metadata.ImageID = manifestDigest;
   fixture.boundSbom = structuredClone(fixture.rawSbom);
   fixture.boundSbom.metadata.properties.push(...derivedIdentityProperties(fixture.evidence));
 }
@@ -310,7 +344,7 @@ function useContainerdSourceIndexId(fixture) {
   }
   Object.assign(fixture.result, structuredClone(fixture.evidence), { scannerInputImageId: indexDigest });
   fixture.trivy.ArtifactName = indexDigest;
-  fixture.trivy.Metadata.ImageID = configDigest;
+  fixture.trivy.Metadata.ImageID = indexDigest;
   fixture.boundSbom = structuredClone(fixture.rawSbom);
   fixture.boundSbom.metadata.properties.push(...derivedIdentityProperties(fixture.evidence));
 }
@@ -328,6 +362,12 @@ function runValidator(mutate = () => {}) {
     writeFileSync(join(artifactDirectory, 'docker-image-inspect.json'), `${JSON.stringify([fixture.dockerImageInspect])}\n`);
     writeFileSync(join(artifactDirectory, 'docker-image-inspect-after-scan.json'), `${JSON.stringify([fixture.dockerImageInspectAfterScan ?? fixture.dockerImageInspect])}\n`);
     writeFileSync(join(artifactDirectory, 'image-scan-result.json'), `${JSON.stringify(fixture.result)}\n`);
+    if (!fixture.omitTrivyDatabaseMetadata) {
+      writeFileSync(join(artifactDirectory, 'trivy-db-metadata.json'), `${JSON.stringify(fixture.trivyDatabaseMetadata)}\n`);
+    }
+    if (!fixture.omitTrivyJavaDatabaseMetadata) {
+      writeFileSync(join(artifactDirectory, 'trivy-java-db-metadata.json'), `${JSON.stringify(fixture.trivyJavaDatabaseMetadata)}\n`);
+    }
     if (fixture.buildxMetadata !== null) {
       writeFileSync(join(artifactDirectory, 'buildx-metadata.json'), `${JSON.stringify(fixture.buildxMetadata)}\n`);
     }
@@ -346,6 +386,10 @@ function runValidator(mutate = () => {}) {
         dockerImageInspect: digestFile(join(artifactDirectory, 'docker-image-inspect.json')),
         dockerImageInspectAfterScan: digestFile(join(artifactDirectory, 'docker-image-inspect-after-scan.json')),
         trivy: digestFile(join(artifactDirectory, 'trivy-image.json')),
+        trivyDatabaseMetadata: existsSync(join(artifactDirectory, 'trivy-db-metadata.json'))
+          ? digestFile(join(artifactDirectory, 'trivy-db-metadata.json')) : null,
+        trivyJavaDatabaseMetadata: existsSync(join(artifactDirectory, 'trivy-java-db-metadata.json'))
+          ? digestFile(join(artifactDirectory, 'trivy-java-db-metadata.json')) : null,
         sbomRaw: digestFile(join(artifactDirectory, 'image.cdx.raw.json')),
         sbomBound: digestFile(join(artifactDirectory, 'image.cdx.json')),
         buildxMetadata: fixture.buildxMetadata === null ? null : digestFile(join(artifactDirectory, 'buildx-metadata.json')),
@@ -519,7 +563,7 @@ test('rejects malformed Trivy JSON', () => {
 test('rejects a Trivy report whose Docker image ID differs from the immutable scanner input', () => {
   const result = runValidator((fixture) => { fixture.trivy.Metadata.ImageID = platformManifestDigest; });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Docker Engine image config digest/i);
+  assert.match(result.stderr, /Docker Engine image ID used as scanner input/i);
 });
 
 test('rejects a Trivy report for a different immutable image reference', () => {
@@ -577,7 +621,8 @@ test('requires image-specific language ecosystems in both Trivy and independent 
   assert.match(missingTrivyPackage.stderr, /missing expected maven package identities/i);
 
   const missingSbomPackage = runValidator((fixture) => {
-    fixture.rawSbom.components = fixture.rawSbom.components.filter((component) => !component.purl.startsWith('pkg:maven/'));
+    fixture.rawSbom.components = fixture.rawSbom.components.filter((component) =>
+      typeof component.purl !== 'string' || !component.purl.startsWith('pkg:maven/'));
     fixture.boundSbom = structuredClone(fixture.rawSbom);
     fixture.boundSbom.metadata.properties.push(...derivedIdentityProperties(fixture.evidence));
   });
@@ -630,6 +675,15 @@ test('rejects a CRITICAL vulnerability finding', () => {
   });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /reports CRITICAL/i);
+});
+
+test('retains LOW findings without changing the HIGH/CRITICAL blocking threshold', () => {
+  const result = runValidator((fixture) => {
+    fixture.trivy.Results[1].Vulnerabilities = [{
+      Severity: 'LOW', VulnerabilityID: 'TEST-LOW', PkgName: 'alert-service-fixture', InstalledVersion: '1.0.0',
+    }];
+  });
+  assert.equal(result.status, 0);
 });
 
 test('rejects malformed image vulnerability records while retaining artifact diagnostics', () => {
@@ -727,6 +781,65 @@ test('rejects a missing Trivy scan report', () => {
   const result = runValidator((fixture) => { fixture.trivy = null; });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /trivy-image\.json is missing/i);
+});
+
+test('requires image scan evidence to declare every configured report severity', () => {
+  const result = runValidator((fixture) => { fixture.result.scanner.reportedSeverities = 'HIGH,CRITICAL'; });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /required version, report scope/i);
+});
+
+test('rejects missing vulnerability database metadata even when scan evidence exists', () => {
+  const result = runValidator((fixture) => {
+    fixture.omitTrivyDatabaseMetadata = true;
+    fixture.result.scanner.vulnerabilityDatabase = null;
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Trivy vulnerability database metadata is missing or invalid/i);
+});
+
+test('rejects vulnerability database metadata published after the scan', () => {
+  const result = runValidator((fixture) => {
+    fixture.trivyDatabaseMetadata = {
+      Version: 2,
+      UpdatedAt: '2026-11-29T00:00:00Z',
+      NextUpdate: '2026-11-30T00:00:00Z',
+      DownloadedAt: '2026-11-29T00:01:00Z',
+    };
+    fixture.result.scanner.vulnerabilityDatabase = databaseEvidence(fixture.trivyDatabaseMetadata);
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /vulnerability database was not current at scan time/i);
+});
+
+test('requires RFC 3339 timestamps for database and scan metadata', () => {
+  const invalidDatabaseTimestamp = runValidator((fixture) => {
+    fixture.trivyDatabaseMetadata.UpdatedAt = '1';
+    fixture.result.scanner.vulnerabilityDatabase = databaseEvidence(fixture.trivyDatabaseMetadata);
+  });
+  assert.notEqual(invalidDatabaseTimestamp.status, 0);
+  assert.match(invalidDatabaseTimestamp.stderr, /no valid updatedAt timestamp/i);
+
+  const invalidScanTimestamp = runValidator((fixture) => { fixture.trivy.CreatedAt = '1'; });
+  assert.notEqual(invalidScanTimestamp.status, 0);
+  assert.match(invalidScanTimestamp.stderr, /no valid CreatedAt timestamp/i);
+});
+
+test('requires a SHA-256 identity for each Trivy database used by the scan', () => {
+  const result = runValidator((fixture) => {
+    fixture.result.scanner.vulnerabilityDatabase.databaseSha256 = 'not-a-hash';
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /vulnerability database provenance does not match/i);
+});
+
+test('requires Java database metadata when Trivy reports Java packages', () => {
+  const result = runValidator((fixture) => {
+    fixture.omitTrivyJavaDatabaseMetadata = true;
+    fixture.result.scanner.javaDatabase = null;
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Java package scan has no valid Trivy Java database metadata/i);
 });
 
 test('rejects a cancelled source job even when evidence files exist', () => {

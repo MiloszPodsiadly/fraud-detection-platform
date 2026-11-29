@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { SECURITY_POLICY } from '../config/policy.mjs';
 import { decodeHashedManifest, sha256File, verifyCycloneDxDocument } from './image-evidence-integrity.mjs';
@@ -9,6 +9,7 @@ import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
 import { expectedPackageEcosystems, expectedScanCategories } from './image-scan-contract.mjs';
 import { validateTrivyVulnerabilityRecord } from '../scanners/trivy-vulnerability-report.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
+import { normalizeTrivyDatabaseMetadata, parseTrivyTimestamp } from './trivy-database-metadata.mjs';
 
 const [inventoryPathArgument, artifactsPathArgument] = process.argv.slice(2);
 if (!inventoryPathArgument || !artifactsPathArgument || process.argv.length !== 4) {
@@ -40,6 +41,14 @@ function failUnless(condition, message) {
 
 function isDigest(value) {
   return typeof value === 'string' && digestPattern.test(value);
+}
+
+function databaseEvidenceMatches(recorded, normalized) {
+  if (normalized === null) return recorded === null || recorded === undefined;
+  if (!recorded || typeof recorded !== 'object' || Array.isArray(recorded)) return false;
+  const { databaseSha256, ...metadata } = recorded;
+  return /^[a-f0-9]{64}$/.test(databaseSha256 ?? '')
+    && JSON.stringify(metadata) === JSON.stringify(normalized);
 }
 
 function writeDiagnosticSummary({
@@ -203,6 +212,8 @@ for (const expected of inventory.expectedArtifacts) {
   const dockerInspectAfterPath = join(artifactDirectory, evidenceFiles.dockerInspectAfterScan);
   const resultPath = join(artifactDirectory, evidenceFiles.scanResult);
   const trivyPath = join(artifactDirectory, evidenceFiles.trivy);
+  const trivyDatabaseMetadataPath = join(artifactDirectory, evidenceFiles.trivyDatabaseMetadata);
+  const trivyJavaDatabaseMetadataPath = join(artifactDirectory, evidenceFiles.trivyJavaDatabaseMetadata);
   const rawSbomPath = join(artifactDirectory, evidenceFiles.rawSbom);
   const boundSbomPath = join(artifactDirectory, evidenceFiles.boundSbom);
   const evidence = readJson(evidencePath, `${expected.artifactName}/${evidenceFiles.evidence}`);
@@ -210,6 +221,10 @@ for (const expected of inventory.expectedArtifacts) {
   const dockerInspectAfter = readJson(dockerInspectAfterPath, `${expected.artifactName}/${evidenceFiles.dockerInspectAfterScan}`);
   const result = readJson(resultPath, `${expected.artifactName}/${evidenceFiles.scanResult}`);
   const trivy = readJson(trivyPath, `${expected.artifactName}/${evidenceFiles.trivy}`);
+  const trivyDatabaseMetadata = existsSync(trivyDatabaseMetadataPath)
+    ? readJson(trivyDatabaseMetadataPath, `${expected.artifactName}/${evidenceFiles.trivyDatabaseMetadata}`) : null;
+  const trivyJavaDatabaseMetadata = existsSync(trivyJavaDatabaseMetadataPath)
+    ? readJson(trivyJavaDatabaseMetadataPath, `${expected.artifactName}/${evidenceFiles.trivyJavaDatabaseMetadata}`) : null;
   const rawSbom = readJson(rawSbomPath, `${expected.artifactName}/${evidenceFiles.rawSbom}`);
   const boundSbom = readJson(boundSbomPath, `${expected.artifactName}/${evidenceFiles.boundSbom}`);
   const buildxMetadata = expected.source === 'buildx-loaded-image'
@@ -427,6 +442,8 @@ for (const expected of inventory.expectedArtifacts) {
     dockerImageInspect: sha256File(dockerInspectPath),
     dockerImageInspectAfterScan: sha256File(dockerInspectAfterPath),
     trivy: sha256File(trivyPath),
+    trivyDatabaseMetadata: existsSync(trivyDatabaseMetadataPath) ? sha256File(trivyDatabaseMetadataPath) : null,
+    trivyJavaDatabaseMetadata: existsSync(trivyJavaDatabaseMetadataPath) ? sha256File(trivyJavaDatabaseMetadataPath) : null,
     sbomRaw: sha256File(rawSbomPath),
     sbomBound: sha256File(boundSbomPath),
     buildxMetadata: expected.source === 'buildx-loaded-image' ? sha256File(join(artifactDirectory, evidenceFiles.buildxMetadata)) : null,
@@ -444,8 +461,9 @@ for (const expected of inventory.expectedArtifacts) {
   failUnless(result.scanner?.name === 'trivy'
     && result.scanner.version === `v${SECURITY_POLICY.tools.trivy}`
     && result.scanner.outcome === 'success'
-    && result.scanner.policy === SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.join(','),
-  `${expected.artifactName}: Trivy did not complete with the required version and ${SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.join('/')} policy.`);
+    && result.scanner.policy === SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.join(',')
+    && result.scanner.reportedSeverities === SECURITY_POLICY.vulnerabilityPolicy.visibleSeverities.join(','),
+  `${expected.artifactName}: Trivy did not complete with the required version, report scope, and ${SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.join('/')} policy.`);
   failUnless(result.sbom?.format === SECURITY_POLICY.formats.imageSbom
     && result.sbom.generator === 'syft'
     && result.sbom.version === `v${SECURITY_POLICY.tools.syft}`
@@ -458,11 +476,51 @@ for (const expected of inventory.expectedArtifacts) {
     && typeof trivy.ArtifactName === 'string' && Array.isArray(trivy.Results),
   `${expected.artifactName}: Trivy JSON does not have the expected report structure.`);
   const trivyResults = Array.isArray(trivy.Results) ? trivy.Results : null;
+  let normalizedVulnerabilityDatabase = null;
+  let normalizedJavaDatabase = null;
+  try {
+    if (trivyDatabaseMetadata) {
+      normalizedVulnerabilityDatabase = normalizeTrivyDatabaseMetadata(trivyDatabaseMetadata,
+        `${expected.artifactName}: Trivy vulnerability database metadata`);
+    }
+  } catch (error) {
+    failures.push(error.message);
+  }
+  try {
+    if (trivyJavaDatabaseMetadata) {
+      normalizedJavaDatabase = normalizeTrivyDatabaseMetadata(trivyJavaDatabaseMetadata,
+        `${expected.artifactName}: Trivy Java database metadata`);
+    }
+  } catch (error) {
+    failures.push(error.message);
+  }
+  failUnless(normalizedVulnerabilityDatabase !== null,
+    `${expected.artifactName}: Trivy vulnerability database metadata is missing or invalid.`);
+  failUnless(databaseEvidenceMatches(result.scanner?.vulnerabilityDatabase, normalizedVulnerabilityDatabase),
+  `${expected.artifactName}: recorded Trivy vulnerability database provenance does not match its metadata file.`);
+  failUnless(databaseEvidenceMatches(result.scanner?.javaDatabase, normalizedJavaDatabase),
+    `${expected.artifactName}: recorded Trivy Java database provenance does not match its metadata file.`);
+  const hasJavaPackages = (trivyResults ?? []).some((entry) => entry?.Class === 'lang-pkgs'
+    && typeof entry.Type === 'string' && entry.Type.toLowerCase() === 'jar');
+  failUnless(!hasJavaPackages || normalizedJavaDatabase !== null,
+    `${expected.artifactName}: Java package scan has no valid Trivy Java database metadata.`);
+  const scanCreatedAt = parseTrivyTimestamp(trivy.CreatedAt);
+  failUnless(Number.isFinite(scanCreatedAt), `${expected.artifactName}: Trivy report has no valid CreatedAt timestamp.`);
+  for (const [description, metadata] of [
+    ['vulnerability', normalizedVulnerabilityDatabase],
+    ['Java', normalizedJavaDatabase],
+  ]) {
+    if (!metadata || !Number.isFinite(scanCreatedAt)) continue;
+    failUnless(parseTrivyTimestamp(metadata.updatedAt) <= scanCreatedAt
+      && parseTrivyTimestamp(metadata.downloadedAt) <= scanCreatedAt
+      && scanCreatedAt < parseTrivyTimestamp(metadata.nextUpdate),
+    `${expected.artifactName}: Trivy ${description} database was not current at scan time.`);
+  }
   failUnless(trivy.ArtifactName === imageId,
     `${expected.artifactName}: Trivy report target does not match its immutable scanner input.`);
   failUnless(trivy.Metadata && typeof trivy.Metadata === 'object'
-    && trivy.Metadata.ImageID === evidence.dockerEngineConfigDigest,
-  `${expected.artifactName}: Trivy report does not identify the Docker Engine image config digest.`);
+    && trivy.Metadata.ImageID === imageId,
+  `${expected.artifactName}: Trivy report does not identify the Docker Engine image ID used as scanner input.`);
   const expectedCategories = Array.isArray(expected.expectedScanCategories) ? expected.expectedScanCategories : [];
   const observedCategories = new Set((trivyResults ?? [])
     .filter((entry) => entry && typeof entry === 'object' && typeof entry.Class === 'string')

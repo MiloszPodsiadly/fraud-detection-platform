@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { repoRoot } from "./scope-guards/scopeGuardHelpers.mjs";
@@ -55,7 +56,6 @@ if (securityPolicy.platformGate) {
   const actionReference = "./.github/actions/load-kafka-test-image";
   const ciKafkaConsumers = parseWorkflowActionConsumers(workflow, actionReference);
   const composeWorkflow = workflowSources.get(`${workflowsDirectory}/docker-compose-ci.yml`) ?? "";
-  const kafkaLoadAction = readFileSync(join(repoRoot, ".github/actions/load-kafka-test-image/action.yml"), "utf8");
   const composeKafkaConsumers = parseWorkflowActionConsumers(composeWorkflow, actionReference);
   const actualKafkaConsumers = [...new Set([...ciKafkaConsumers, ...composeKafkaConsumers])].sort();
   comparePolicySet(
@@ -80,15 +80,16 @@ if (securityPolicy.platformGate) {
     runtimeEvidenceJobs,
     invalidCrossWorkflowReferences,
   );
-  const consumerArtifactName = `name: ${securityPolicy.platformGate.kafkaImageConsumerArtifactPrefix}-`
-    + "${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}";
-  if (!kafkaLoadAction.includes(consumerArtifactName)) {
-    invalidCrossWorkflowReferences.push("security policy kafkaImageConsumerArtifactPrefix: does not match the shared Kafka consumer action artifact name");
-  }
-  const runtimeArtifactName = `name: ${securityPolicy.platformGate.kafkaRuntimeEvidenceArtifactPrefix}-`
-    + "${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}";
-  if (!composeWorkflow.includes(runtimeArtifactName)) {
-    invalidCrossWorkflowReferences.push("security policy kafkaRuntimeEvidenceArtifactPrefix: does not match Compose runtime artifact names");
+  const artifactContract = spawnSync(process.env.PYTHON ?? "python", [
+    join(repoRoot, "scripts/ci/validate-github-workflows.py"),
+    "--kafka-artifact-contract",
+  ], { cwd: repoRoot, encoding: "utf8", maxBuffer: 1024 * 1024 });
+  if (artifactContract.error || artifactContract.status !== 0) {
+    const detail = [artifactContract.stderr, artifactContract.stdout]
+      .filter(Boolean).join(" ").replace(/\s+/g, " ").trim().slice(0, 500);
+    invalidCrossWorkflowReferences.push(
+      `Kafka artifact identity contract: ${detail || artifactContract.error?.message || "validation failed"}`,
+    );
   }
   const imageScanNeeds = parseWorkflowNeeds(composeWorkflow, "image-scan-evidence").filter((jobId) => jobId !== "image-inventory");
   comparePolicySet("imageValidationJobs.inventory", securityPolicy.platformGate.imageValidationJobs?.inventory,

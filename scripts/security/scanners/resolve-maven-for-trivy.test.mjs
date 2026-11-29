@@ -5,7 +5,9 @@ import {
   classifyMavenFailure,
   redactMavenDiagnostics,
   retryAfterMilliseconds,
-  runMavenResolution
+  runMavenResolution,
+  runMavenCommandWithRetries,
+  REPOSITORY_ROOT
 } from "./resolve-maven-for-trivy.mjs";
 
 test("parses numeric and HTTP-date Retry-After values", () => {
@@ -33,8 +35,56 @@ test("identifies only transient Maven transport and repository failures", () => 
   assert.equal(isRetryableMavenFailure("remote Maven repository returned 429 Too Many Requests"), true);
   assert.equal(isRetryableMavenFailure("HTTP/1.1 503 Service Unavailable"), true);
   assert.equal(isRetryableMavenFailure("HTTP/1.1 500 Internal Server Error"), true);
+  assert.equal(isRetryableMavenFailure("Could not transfer artifact example:dependency:1.0: status code: 500"), true);
   assert.equal(isRetryableMavenFailure("Connection reset by peer"), true);
+  assert.equal(isRetryableMavenFailure("Tests run: 500, Failures: 1, Errors: 0, Skipped: 0"), false);
+  assert.equal(isRetryableMavenFailure("AssertionError: expected HTTP 500 response"), false);
+  assert.equal(isRetryableMavenFailure("Tests run: 1, Failures: 1, Errors: 0\nAssertionError: expected HTTP 429 response"), false);
+  assert.equal(isRetryableMavenFailure("Could not find artifact example:missing:1.0 after HTTP 503"), false);
+  assert.equal(isRetryableMavenFailure("Security policy failure: HTTP 429 was expected"), false);
+  assert.equal(isRetryableMavenFailure("Checksum validation failed: expected SHA-256 does not match the downloaded artifact after HTTP 503"), false);
   assert.equal(isRetryableMavenFailure("Could not find artifact example:dependency:jar:1.0"), false);
+});
+
+test("retries a Maven command on a repository 429 without invoking a shell", async () => {
+  const calls = [];
+  const waits = [];
+  const result = await runMavenCommandWithRetries("mvn", ["-B", "verify"], {
+    processRunner: async (command, args, options) => {
+      calls.push({ command, args, options });
+      return calls.length === 1
+        ? { status: 1, stderr: "Could not transfer artifact from/to central: status code: 429, Too Many Requests" }
+        : { status: 0, stdout: "BUILD SUCCESS" };
+    },
+    sleep: async (milliseconds) => waits.push(milliseconds),
+    onOutput: () => {}
+  });
+
+  assert.deepEqual(calls.map(({ command, args }) => ({ command, args })), [
+    { command: "mvn", args: ["-B", "verify"] },
+    { command: "mvn", args: ["-B", "verify"] }
+  ]);
+  assert.equal(calls[0].options.cwd, REPOSITORY_ROOT);
+  assert.equal(calls[0].options.maxOutputBytes, 2 * 1024 * 1024);
+  assert.deepEqual(waits, [1000]);
+  assert.equal(result.status, 0);
+  assert.equal(result.attempts, 2);
+});
+
+test("does not retry deterministic failures for a generic Maven command", async () => {
+  let calls = 0;
+  const result = await runMavenCommandWithRetries("mvn", ["-B", "verify"], {
+    processRunner: async () => {
+      calls += 1;
+      return { status: 1, stderr: "Could not find artifact example:missing:jar:1.0" };
+    },
+    sleep: async () => assert.fail("deterministic Maven failures must not be retried"),
+    onOutput: () => {}
+  });
+
+  assert.equal(calls, 1);
+  assert.equal(result.failureKind, "resolution-or-policy");
+  assert.match(result.message, /^Maven command failed after 1 attempt/);
 });
 
 test("honors a bounded Retry-After delay before a successful retry", async () => {

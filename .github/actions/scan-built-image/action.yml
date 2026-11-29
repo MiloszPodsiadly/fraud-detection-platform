@@ -94,22 +94,23 @@ runs:
         OCI_ARCHIVE_PATH: ${{ inputs.oci-archive-path }}
       run: rm -f -- "$OCI_ARCHIVE_PATH"
 
-    - name: Scan image for high and critical vulnerabilities
+    - name: Scan image for vulnerabilities across all severities
       id: trivy-scan
       uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
       with:
         scan-type: image
         image-ref: ${{ steps.image-evidence.outputs.image-id-digest }}
         version: ${{ steps.security-policy.outputs.trivy_version }}
+        cache-dir: ${{ github.workspace }}/.cache/trivy
         cache: false
         scanners: vuln
         vuln-type: os,library
         list-all-pkgs: 'true'
         format: json
         output: ${{ inputs.output-directory }}/${{ steps.security-policy.outputs.trivy_image_file }}
-        severity: ${{ steps.security-policy.outputs.blocking_vulnerability_severities }}
+        severity: ${{ steps.security-policy.outputs.all_vulnerability_severities }}
         timeout: ${{ steps.security-policy.outputs.image_scan_timeout }}
-        exit-code: '1'
+        exit-code: '0'
 
     - name: Generate CycloneDX SBOM for the built image
       if: always() && steps.image-evidence.outcome == 'success'
@@ -151,6 +152,7 @@ runs:
       shell: bash
       env:
         OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+        TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
         EVIDENCE_OUTCOME: ${{ steps.image-evidence.outcome }}
         TRIVY_OUTCOME: ${{ steps.trivy-scan.outcome }}
         SBOM_OUTCOME: ${{ steps.image-sbom.outcome }}

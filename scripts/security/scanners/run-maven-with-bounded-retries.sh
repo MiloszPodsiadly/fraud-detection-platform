@@ -23,7 +23,11 @@ redact_and_print_log() {
 }
 
 is_retryable_failure() {
-  grep -Eiq '(^|[^0-9])(429|500|502|503|504)([^0-9]|$)|Connection reset|Connection refused|timed out|Temporary failure|Unknown host|Name or service not known|No route to host|Network is unreachable|remote host terminated handshake' "$temporary_log"
+  if grep -Eiq 'There are test failures|Tests run:[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*Failures:[[:space:]]*[1-9][0-9]*|Tests run:[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*Failures:[[:space:]]*[0-9]+[[:space:]]*,[[:space:]]*Errors:[[:space:]]*[1-9][0-9]*|AssertionError|AssertionFailedError|COMPILATION ERROR|Compilation failure|Could not find artifact|invalid checksum|checksum.*(failed|failure|mismatch)|hash.*(failed|failure|mismatch)|policy( check)? (violation|failure|failed)' "$temporary_log"; then
+    return 1
+  fi
+
+  grep -Eiq 'HTTP(/1\.[01])?[[:space:]]+(429|500|502|503|504)([^0-9]|$)|returned[[:space:]]+(429|500|502|503|504)([^0-9]|$)|status([[:space:]]+code)?[[:space:]]*[:=]?[[:space:]]*(429|500|502|503|504)([^0-9]|$)|Connection reset|Connection refused|timed out|Temporary failure|Unknown host|Name or service not known|No route to host|Network is unreachable|remote host terminated handshake' "$temporary_log"
 }
 
 retry_after_seconds() {

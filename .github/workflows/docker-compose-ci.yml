@@ -444,6 +444,9 @@ jobs:
     permissions:
       contents: read
       security-events: write
+    env:
+      TESTED_GIT_SHA: ${{ github.sha }}
+      EXPECTED_REPOSITORY: ${{ github.repository }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -505,12 +508,14 @@ jobs:
 
       - name: Evaluate one complete vulnerability report and blocking policy
         if: always()
-        run: >-
-          node scripts/security/run-security-gate.mjs vulnerability-evidence
-          --repository target/security/trivy/repository.json
-          --maven target/security/trivy/resolved-maven.json
-          --output target/security/trivy/combined.json
-          --summary target/security/trivy/summary.json
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TESTED_GIT_SHA"
+          node scripts/security/run-security-gate.mjs vulnerability-evidence \
+            --repository target/security/trivy/repository.json \
+            --maven target/security/trivy/resolved-maven.json \
+            --output target/security/trivy/combined.json \
+            --summary target/security/trivy/summary.json
 
       - name: Derive SARIF from the combined Trivy JSON report
         if: always() && hashFiles('target/security/trivy/combined.json') != ''

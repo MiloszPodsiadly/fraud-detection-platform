@@ -215,6 +215,8 @@
       "dockerInspectAfterScan": "docker-image-inspect-after-scan.json",
       "scanResult": "image-scan-result.json",
       "trivy": "trivy-image.json",
+      "trivyDatabaseMetadata": "trivy-db-metadata.json",
+      "trivyJavaDatabaseMetadata": "trivy-java-db-metadata.json",
       "rawSbom": "image.cdx.raw.json",
       "boundSbom": "image.cdx.json",
       "buildxMetadata": "buildx-metadata.json",

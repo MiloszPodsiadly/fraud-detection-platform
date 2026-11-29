@@ -31,7 +31,7 @@ const PHASES = Object.freeze({
   "python-sbom-inventory": { file: "scripts/security/sbom/verify-python-sbom-inventory.py", timeoutMs: 5 * 60 * 1000 },
   "java-runtime-policy": { file: "scripts/security/toolchain/verify-java-runtime.mjs", timeoutMs: 60 * 1000 },
   "maven-reactor-list": { file: "scripts/security/sbom/list-maven-reactor-poms.mjs", timeoutMs: 60 * 1000 },
-  "maven-sbom-generation": { file: "scripts/security/sbom/generate-maven-sbom.sh", interpreter: "bash", timeoutMs: 20 * 60 * 1000 },
+  "maven-sbom-generation": { file: "scripts/security/scanners/resolve-maven-for-trivy.mjs", timeoutMs: 21 * 60 * 1000 },
   "pinned-npm-install": { file: "scripts/security/toolchain/install-pinned-npm.sh", interpreter: "bash", timeoutMs: 8 * 60 * 1000 },
   "pinned-cyclonedx-install": { file: "scripts/security/toolchain/install-pinned-cyclonedx-bom.sh", interpreter: "bash", timeoutMs: 10 * 60 * 1000 },
 });

@@ -184,7 +184,7 @@ export function buildPlatformSecurityEvidence({
   let trivySourcesValid = false;
   if (repositoryReport && mavenReport && vulnerabilityCombined) {
     try {
-      validateTrivyVulnerabilityReport(repositoryReport, 'repository');
+      validateTrivyVulnerabilityReport(repositoryReport, 'repository', { repository, testedGitSha });
       validateTrivyVulnerabilityReport(mavenReport, 'resolved Maven artifact');
       validateTrivyVulnerabilityReport(vulnerabilityCombined, 'combined');
       trivySourcesValid = true;
@@ -444,6 +444,7 @@ export function buildPlatformSecurityEvidence({
       EVIDENCE_FILES.dockerInspectAfterScan,
       EVIDENCE_FILES.scanResult,
       EVIDENCE_FILES.trivy,
+      EVIDENCE_FILES.trivyDatabaseMetadata,
       EVIDENCE_FILES.rawSbom,
       EVIDENCE_FILES.boundSbom,
     ]) {

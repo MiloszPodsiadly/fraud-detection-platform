@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 import importlib.util
@@ -18,6 +19,7 @@ validator_spec.loader.exec_module(validator_module)
 GitHubSafeLoader = validator_module.GitHubSafeLoader
 load_unique_yaml = validator_module.load_unique_yaml
 validate_composite_action = validator_module.validate_composite_action
+validate_kafka_artifact_contract = validator_module.validate_kafka_artifact_contract
 yaml = validator_module.yaml
 
 
@@ -44,6 +46,135 @@ class WorkflowYamlValidationTest(unittest.TestCase):
             }
             with self.assertRaisesRegex(ValueError, "must declare a shell"):
                 validate_composite_action(path, document)
+
+
+class KafkaArtifactContractTest(unittest.TestCase):
+    def setUp(self) -> None:
+        root = validator_module.ROOT
+        self.policy = json.loads((root / "scripts/security/config/security-policy.json").read_text(encoding="utf-8"))
+        self.consumer_action = load_unique_yaml(root / ".github/actions/load-kafka-test-image/action.yml")
+        self.compose_workflow = load_unique_yaml(root / ".github/workflows/docker-compose-ci.yml")
+        self.identity_action = load_unique_yaml(root / ".github/actions/workflow-artifact-identity/action.yml")
+
+    def validate(self) -> None:
+        validate_kafka_artifact_contract(
+            self.policy, self.consumer_action, self.compose_workflow, self.identity_action
+        )
+
+    def action_step(self, steps: list[dict], identifier: str) -> dict:
+        return next(step for step in steps if step.get("id") == identifier)
+
+    def test_current_same_run_kafka_contract_passes(self) -> None:
+        self.validate()
+
+    def test_rejects_wrong_consumer_prefix_and_tested_sha_source(self) -> None:
+        steps = self.consumer_action["runs"]["steps"]
+        identity = self.action_step(steps, "consumer_artifact_identity")
+        identity["with"]["artifact-base"] = "unrelated-${{ github.job }}"
+        with self.assertRaisesRegex(ValueError, "artifact-base"):
+            self.validate()
+
+        identity["with"]["artifact-base"] = "kafka-test-image-consumer-${{ github.job }}"
+        identity["with"]["tested-git-sha"] = "${{ github.event.pull_request.head.sha }}"
+        with self.assertRaisesRegex(ValueError, "tested-git-sha"):
+            self.validate()
+
+    def test_rejects_wrong_upload_output_payload_and_condition(self) -> None:
+        steps = self.consumer_action["runs"]["steps"]
+        upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+        upload["with"]["name"] = "${{ steps.verify.outputs.artifact_name }}"
+        with self.assertRaisesRegex(ValueError, "name"):
+            self.validate()
+
+        upload["with"]["name"] = "${{ steps.consumer_artifact_identity.outputs.artifact_name }}"
+        upload["with"]["path"] = "target/unrelated.json"
+        with self.assertRaisesRegex(ValueError, "path"):
+            self.validate()
+
+        upload["with"]["path"] = "target/kafka-test-image-evidence.json"
+        upload["if"] = "always()"
+        with self.assertRaisesRegex(ValueError, "upload condition"):
+            self.validate()
+
+    def test_rejects_missing_upload_and_duplicate_step_ids(self) -> None:
+        steps = self.consumer_action["runs"]["steps"]
+        steps.pop(next(index for index, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@")))
+        with self.assertRaisesRegex(ValueError, "exactly one matching step"):
+            self.validate()
+
+        self.setUp()
+        steps = self.consumer_action["runs"]["steps"]
+        upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+        upload["id"] = "consumer_artifact_identity"
+        with self.assertRaisesRegex(ValueError, "duplicated"):
+            self.validate()
+
+    def test_rejects_missing_runtime_job_and_wrong_runtime_sha(self) -> None:
+        required_job = self.policy["platformGate"]["kafkaRuntimeEvidenceJobs"][0]
+        self.compose_workflow["jobs"].pop(required_job)
+        with self.assertRaisesRegex(ValueError, "runtime job coverage mismatch"):
+            self.validate()
+
+        self.setUp()
+        required_job = self.policy["platformGate"]["kafkaRuntimeEvidenceJobs"][0]
+        steps = self.compose_workflow["jobs"][required_job]["steps"]
+        identity = next(step for step in steps if step.get("uses") == "./.github/actions/workflow-artifact-identity")
+        identity["with"]["tested-git-sha"] = "${{ github.event.pull_request.head.sha }}"
+        with self.assertRaisesRegex(ValueError, "tested-git-sha"):
+            self.validate()
+
+    def test_rejects_wrong_runtime_prefix_output_and_payload(self) -> None:
+        job_id = self.policy["platformGate"]["kafkaRuntimeEvidenceJobs"][0]
+        steps = self.compose_workflow["jobs"][job_id]["steps"]
+        identity = next(step for step in steps if step.get("uses") == "./.github/actions/workflow-artifact-identity")
+        identity["with"]["artifact-base"] = "kafka-test-image-consumer-${{ github.job }}"
+        with self.assertRaisesRegex(ValueError, "artifact-base"):
+            self.validate()
+
+        self.setUp()
+        job_id = self.policy["platformGate"]["kafkaRuntimeEvidenceJobs"][0]
+        steps = self.compose_workflow["jobs"][job_id]["steps"]
+        upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+        upload["with"]["name"] = "${{ steps.not_the_identity.outputs.artifact_name }}"
+        with self.assertRaisesRegex(ValueError, "name"):
+            self.validate()
+
+        upload["with"]["name"] = "${{ steps.artifact_identity.outputs.artifact_name }}"
+        upload["with"]["path"] = "target/kafka-test-image-evidence.json"
+        with self.assertRaisesRegex(ValueError, "path"):
+            self.validate()
+
+    def test_rejects_broken_composite_run_attempt_or_output_binding(self) -> None:
+        self.identity_action["runs"]["steps"][0]["env"]["GITHUB_RUN_ATTEMPT"] = "${{ github.run_id }}"
+        with self.assertRaisesRegex(ValueError, "GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT"):
+            self.validate()
+
+        self.setUp()
+        self.identity_action["outputs"]["artifact_name"]["value"] = "${{ steps.identity.outputs.artifact_suffix }}"
+        with self.assertRaisesRegex(ValueError, "artifact_name"):
+            self.validate()
+
+    def test_comments_and_unrelated_steps_cannot_satisfy_artifact_contract(self) -> None:
+        decoy_yaml = """\
+name: Decoy Kafka consumer action
+description: Contains artifact-looking text outside executable action references.
+runs:
+  using: composite
+  steps:
+    - name: Print a decoy artifact name
+      shell: bash
+      run: |
+        echo 'uses: ./.github/actions/workflow-artifact-identity'
+        echo 'artifact-base: kafka-test-image-consumer-${{ github.job }}'
+        echo 'name: ${{ steps.consumer_artifact_identity.outputs.artifact_name }}'
+# artifact-base: kafka-test-image-consumer-${{ github.job }}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "decoy-action.yml"
+            path.write_text(decoy_yaml, encoding="utf-8")
+            self.consumer_action = load_unique_yaml(path)
+            with self.assertRaisesRegex(ValueError, "exactly one matching step"):
+                self.validate()
 
 
 if __name__ == "__main__":

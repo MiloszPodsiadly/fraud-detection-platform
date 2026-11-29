@@ -102,6 +102,7 @@ jobs:
           python -m venv .venv-sbom-ml
           .venv-sbom-ml/bin/python -m pip install --upgrade --require-hashes --no-deps -r deployment/python-build-tools-requirements.txt
           .venv-sbom-ml/bin/python -m pip install --require-hashes --only-binary=:all: -r ml-inference-service/requirements.txt
+          .venv-sbom-ml/bin/python -m pip check
           "$GITHUB_WORKSPACE/.venv-sbom-tools/bin/cyclonedx-py" environment \
             --output-reproducible \
             --validate \

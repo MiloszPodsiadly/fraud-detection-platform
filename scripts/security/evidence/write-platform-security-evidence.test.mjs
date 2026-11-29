@@ -299,6 +299,7 @@ function createEvidenceFixture() {
       SECURITY_POLICY.artifacts.imageEvidenceFiles.dockerInspectAfterScan,
       SECURITY_POLICY.artifacts.imageEvidenceFiles.scanResult,
       SECURITY_POLICY.artifacts.imageEvidenceFiles.trivy,
+      SECURITY_POLICY.artifacts.imageEvidenceFiles.trivyDatabaseMetadata,
       SECURITY_POLICY.artifacts.imageEvidenceFiles.rawSbom,
       SECURITY_POLICY.artifacts.imageEvidenceFiles.boundSbom,
     ]) {
@@ -420,8 +421,8 @@ function trivyReport(source) {
     ArtifactName: artifactName,
     ArtifactType: artifactType,
     ...(isRepository ? { Metadata: {
-      RepoURL: 'https://github.com/example/fraud-detection-platform.git',
-      Commit: 'a'.repeat(40),
+      RepoURL: 'https://github.com/example/fraud-detection-platform',
+      Commit: sha,
     } } : {}),
     Results: [{
       Target: isRepository ? 'analyst-console-ui/package-lock.json' : 'target/security/home/.m2/repository/example/locked-package/1.0/locked-package-1.0.jar',

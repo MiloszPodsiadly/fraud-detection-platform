@@ -13,6 +13,8 @@ test("exposes known bounded phases for independent CI producers", () => {
   assert.ok(securityGatePhases().includes("pip-dependency-audit"));
   assert.ok(securityGatePhases().includes("npm-sbom-audit"));
   assert.ok(securityGatePhases().includes("platform-security-evidence"));
+  assert.match(securityGatePhase("maven-sbom-generation").file, /scripts[\\/]security[\\/]scanners[\\/]resolve-maven-for-trivy\.mjs$/);
+  assert.equal(securityGatePhase("maven-sbom-generation").interpreter, undefined);
   assert.equal(securityGatePhase("not-a-phase"), null);
   assert.match(securityGatePhase("secret-proof").file, /scripts[\\/]security[\\/]scanners[\\/]verify-trivy-secret-only\.mjs$/);
   assert.match(securityGatePhase("npm-sbom-audit").file, /scripts[\\/]security[\\/]sbom[\\/]run-npm-sbom-toolchain-audit\.mjs$/);
@@ -75,4 +77,20 @@ test("the Platform Security Gate waits for every centrally required same-run pro
   assert.deepEqual(needs, SECURITY_POLICY.platformGate.requiredProducerJobs);
   assert.match(fs.readFileSync(new URL("../../.github/workflows/docker-compose-ci.yml", import.meta.url), "utf8"), /\non:\r?\n  workflow_call:/);
   assert.match(fs.readFileSync(new URL("../../.github/workflows/sbom.yml", import.meta.url), "utf8"), /\non:\r?\n  workflow_call:/);
+});
+
+test("the Python SBOM environment passes pip consistency before inventory generation", () => {
+  const workflow = fs.readFileSync(new URL("../../.github/workflows/sbom.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const start = workflow.indexOf("      - name: Generate Python resolved SBOM\n");
+  assert.notEqual(start, -1);
+  const tail = workflow.slice(start);
+  const end = tail.indexOf("\n      - name:", 1);
+  const step = tail.slice(0, end < 0 ? undefined : end);
+  const buildToolsInstall = step.indexOf(".venv-sbom-ml/bin/python -m pip install --upgrade --require-hashes --no-deps");
+  const applicationInstall = step.indexOf(".venv-sbom-ml/bin/python -m pip install --require-hashes --only-binary=:all:");
+  const pipCheck = step.indexOf(".venv-sbom-ml/bin/python -m pip check");
+  const sbomGeneration = step.indexOf("cyclonedx-py\" environment");
+  assert.ok(buildToolsInstall >= 0 && applicationInstall > buildToolsInstall);
+  assert.ok(pipCheck > applicationInstall);
+  assert.ok(sbomGeneration > pipCheck);
 });

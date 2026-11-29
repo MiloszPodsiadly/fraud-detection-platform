@@ -9,7 +9,7 @@ export const MAX_TOTAL_RETRY_WAIT_MS = SECURITY_POLICY.processLimits.mavenRetryW
 export const MAX_TOTAL_DURATION_MS = SECURITY_POLICY.processLimits.mavenResolutionTotalMs;
 export const MAVEN_PROCESS_TIMEOUT_MS = SECURITY_POLICY.processLimits.mavenProcessMs;
 const MAX_BACKOFF_MS = SECURITY_POLICY.processLimits.mavenBackoffMaxMs;
-const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+export const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
 export function retryAfterMilliseconds(output, now = Date.now()) {
   const match = output.match(/(?:^|\r?\n)Retry-After\s*:\s*([^\r\n]+)\s*(?:\r?\n|$)/i);
@@ -29,7 +29,9 @@ export function retryAfterMilliseconds(output, now = Date.now()) {
 }
 
 export function isRetryableMavenFailure(output) {
-  return /(?:HTTP(?:\/\d(?:\.\d)?)?\s+429\b|returned\s+429\b|status(?:\s+code)?\s*[:=]?\s*429\b|\b(?:500|502|503|504)\b|(?:Connection reset|Connection refused|timed out|Temporary failure|Unknown host|Name or service not known|No route to host|Network is unreachable|remote host terminated handshake))/i
+  if (/(?:There are test failures|Tests run:\s*\d+\s*,\s*Failures:\s*[1-9]\d*|Tests run:\s*\d+\s*,\s*Failures:\s*\d+\s*,\s*Errors:\s*[1-9]\d*|AssertionError|AssertionFailedError|COMPILATION ERROR|Compilation failure|Could not find artifact|invalid checksum|(?:checksum|hash)(?:\s+(?:validation|integrity))?\s*(?:failed|failure|mismatch|does not match|differ(?:s|ent)?)|policy(?:\s+check)?\s+(?:violation|failure|failed))/i
+    .test(output)) return false;
+  return /(?:HTTP(?:\/\d(?:\.\d)?)?\s+(?:429|500|502|503|504)\b|returned\s+(?:429|500|502|503|504)\b|status(?:\s+code)?\s*[:=]?\s*(?:429|500|502|503|504)\b|(?:Connection reset|Connection refused|timed out|Temporary failure|Unknown host|Name or service not known|No route to host|Network is unreachable|remote host terminated handshake))/i
     .test(output);
 }
 
@@ -47,6 +49,7 @@ export function redactMavenDiagnostics(output) {
 }
 
 export async function runMavenResolution({
+  operationLabel = "Maven resolved-inventory generation",
   execute = executeMaven,
   sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   now = Date.now,
@@ -64,7 +67,7 @@ export async function runMavenResolution({
     const remainingMs = maxTotalDurationMs - (monotonicNow() - startedAt);
     if (remainingMs <= 0) {
       return { status: 124, attempts: attempt - 1, totalWaitMs, failureKind: "timeout",
-        message: "Maven resolved-inventory generation exceeded its total execution deadline." };
+        message: `${operationLabel} exceeded its total execution deadline.` };
     }
 
     let result;
@@ -80,14 +83,14 @@ export async function runMavenResolution({
       const cause = result.error ? result.error.code ?? "spawn error" : failureKind;
       return { status: result.status ?? (failureKind === "timeout" ? 124 : 1), attempts: attempt,
         totalWaitMs, failureKind,
-        message: `Maven resolved-inventory generation stopped (${failureKind}; ${cause}).` };
+        message: `${operationLabel} stopped (${failureKind}; ${cause}).` };
     }
     if (result.status === 0) return { status: 0, attempts: attempt, totalWaitMs };
 
     const failureKind = classifyMavenFailure(result, output);
     if (attempt === maxAttempts || failureKind !== "network") {
       return { status: result.status ?? 1, attempts: attempt, totalWaitMs, failureKind,
-        message: `Maven resolved-inventory generation failed after ${attempt} attempt(s) (${failureKind}).` };
+        message: `${operationLabel} failed after ${attempt} attempt(s) (${failureKind}).` };
     }
 
     const retryAfterMs = retryAfterMilliseconds(output, now());
@@ -102,16 +105,37 @@ export async function runMavenResolution({
         attempts: attempt,
         totalWaitMs,
         failureKind: remainingBeforeRetryMs <= 0 || delayMs >= remainingBeforeRetryMs ? "timeout" : "network",
-        message: `Maven resolved-inventory generation requested a ${delaySeconds}s retry delay beyond the remaining ${budgetSeconds}s bounded budget; stopping without an early retry.`
+        message: `${operationLabel} requested a ${delaySeconds}s retry delay beyond the remaining ${budgetSeconds}s bounded budget; stopping without an early retry.`
       };
     }
 
-    console.log(`Maven resolved-inventory generation attempt ${attempt} failed transiently; waiting ${Math.ceil(delayMs / 1000)}s before retry.`);
+    console.log(`${operationLabel} attempt ${attempt} failed transiently; waiting ${Math.ceil(delayMs / 1000)}s before retry.`);
     await sleep(delayMs);
     totalWaitMs += delayMs;
   }
   return { status: 1, attempts: maxAttempts, totalWaitMs, failureKind: "network",
-    message: "Maven resolved-inventory generation exhausted its retry budget." };
+    message: `${operationLabel} exhausted its retry budget.` };
+}
+
+export function runMavenCommandWithRetries(command, args, options = {}) {
+  if (typeof command !== "string" || command.length === 0 || !Array.isArray(args)) {
+    throw new TypeError("A Maven executable and argument array are required.");
+  }
+
+  const {
+    execute: customExecute,
+    processRunner = runBoundedProcess,
+    operationLabel = "Maven command",
+    ...retryOptions
+  } = options;
+  const execute = customExecute ?? (({ timeoutMs, signal }) => processRunner(command, args, {
+    cwd: REPOSITORY_ROOT,
+    timeoutMs,
+    maxOutputBytes: 2 * 1024 * 1024,
+    signal,
+  }));
+
+  return runMavenResolution({ ...retryOptions, operationLabel, execute });
 }
 
 function executeMaven({ timeoutMs, signal }) {

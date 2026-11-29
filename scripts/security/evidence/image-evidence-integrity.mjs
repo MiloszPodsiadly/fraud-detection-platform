@@ -48,12 +48,21 @@ export function verifyCycloneDxDocument(sbom, description, failures) {
     `${description}: CycloneDX metadata does not identify the Syft generator.`);
   const bomRefs = new Set();
   for (const component of Array.isArray(sbom.components) ? sbom.components : []) {
-    failUnless(component && typeof component.name === 'string' && component.name.length > 0
+    const hasComponentIdentity = component && typeof component.name === 'string' && component.name.length > 0
       && typeof component.type === 'string' && component.type.length > 0
-      && typeof component.version === 'string' && component.version.length > 0
-      && typeof component.purl === 'string' && component.purl.startsWith(SECURITY_POLICY.formats.packageUrlPrefix)
-      && typeof component['bom-ref'] === 'string' && component['bom-ref'].length > 0,
-    `${description}: image SBOM has an incomplete package component identity.`);
+      && typeof component['bom-ref'] === 'string' && component['bom-ref'].length > 0;
+    failUnless(hasComponentIdentity, `${description}: image SBOM has an incomplete component identity.`);
+    if (component?.type === 'library') {
+      failUnless(typeof component.version === 'string' && component.version.length > 0
+        && typeof component.purl === 'string' && component.purl.startsWith(SECURITY_POLICY.formats.packageUrlPrefix),
+      `${description}: image SBOM has an incomplete package component identity.`);
+    } else if (component?.type === 'operating-system') {
+      failUnless(typeof component.version === 'string' && component.version.length > 0,
+        `${description}: image SBOM operating-system component has no version.`);
+    } else if (component && Object.hasOwn(component, 'purl')) {
+      failUnless(typeof component.purl === 'string' && component.purl.startsWith(SECURITY_POLICY.formats.packageUrlPrefix),
+        `${description}: image SBOM component has a malformed package URL.`);
+    }
     if (typeof component?.['bom-ref'] !== 'string') continue;
     if (bomRefs.has(component['bom-ref'])) failures.push(`${description}: image SBOM contains a duplicate bom-ref.`);
     bomRefs.add(component['bom-ref']);
