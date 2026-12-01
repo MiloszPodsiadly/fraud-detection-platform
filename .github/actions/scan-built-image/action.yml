@@ -140,6 +140,14 @@ runs:
         SBOM_BOUND_PATH: ${{ inputs.output-directory }}/${{ steps.security-policy.outputs.bound_image_sbom_file }}
       run: node scripts/security/run-security-gate.mjs image-sbom-binding "$SBOM_RAW_PATH" "$EVIDENCE_PATH" "$SBOM_BOUND_PATH"
 
+    - name: Scan Ryuk Go packages that are compressed in the image
+      if: always() && inputs.logical-name == 'testcontainers-ryuk' && inputs.source == 'registry' && steps.trivy-scan.outcome == 'success' && steps.image-sbom-binding.outcome == 'success'
+      shell: bash
+      env:
+        OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+        TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
+      run: node scripts/security/evidence/record-ryuk-go-scan.mjs
+
     - name: Verify the scanned image reference still resolves to the captured Engine identity
       id: image-identity-recheck
       if: always() && steps.image-evidence.outcome == 'success'

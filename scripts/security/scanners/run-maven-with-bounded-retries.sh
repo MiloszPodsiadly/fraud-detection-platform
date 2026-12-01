@@ -32,8 +32,14 @@ is_retryable_failure() {
 
 retry_after_seconds() {
   local value timestamp now
-  value="$(sed -nE 's/^[[:space:]]*Retry-After:[[:space:]]*([^[:space:]].*)[[:space:]]*$/\1/Ip' "$temporary_log" | tail -n 1 | tr -d '\r')"
+  value="$(sed -nE 's/^[[:space:]]*Retry-After:[[:space:]]*([^[:space:]].*)$/\1/Ip' "$temporary_log" \
+    | tail -n 1 | sed -E 's/[[:space:]]+$//')"
   if [[ "$value" =~ ^[0-9]+$ ]]; then
+    # Retry-After uses decimal seconds. Strip leading zeros before Bash arithmetic,
+    # and keep oversized values above the budget without overflowing an integer.
+    value="${value#"${value%%[!0]*}"}"
+    value="${value:-0}"
+    if (( ${#value} > ${#max_retry_wait_seconds} )); then value=$((max_retry_wait_seconds + 1)); fi
     printf '%s\n' "$value"
     return 0
   fi
@@ -77,17 +83,14 @@ for ((attempt = 1; attempt <= max_attempts; attempt += 1)); do
     exit "$status"
   fi
 
-  delay=""
-  if delay="$(retry_after_seconds)"; then
-    :
-  else
-    delay=$((2 ** attempt))
+  if ! delay="$(retry_after_seconds)"; then
+    delay=$((2 ** attempt + RANDOM % 3))
     if (( delay > max_backoff_seconds )); then delay=$max_backoff_seconds; fi
   fi
   elapsed=$((SECONDS - started_at))
   remaining=$((max_total_seconds - elapsed))
   if (( total_wait_seconds + delay > max_retry_wait_seconds || delay >= remaining )); then
-    echo "Maven requested a ${delay}-second retry delay beyond the remaining bounded budget; stopping without an early retry." >&2
+    echo "Maven requested a retry delay of at least ${delay} second(s), beyond the remaining budget. Stopping without an early retry." >&2
     redact_and_print_log
     exit "$status"
   fi

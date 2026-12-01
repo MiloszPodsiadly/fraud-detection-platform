@@ -11,6 +11,7 @@ import { expectedPackageEcosystems, expectedScanCategories } from './image-scan-
 import { createOciImageArchive } from './oci-image-archive.test-support.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 import { evaluateImagePolicyDecision } from './image-policy-decision.mjs';
+import { osPackageResults } from './trivy-package-identity.test-support.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const validator = resolve(scriptDirectory, 'validate-image-scan-evidence.mjs');
@@ -191,11 +192,9 @@ function baselineFixture() {
       ArtifactName: imageIdDigest,
       Metadata: { ImageID: imageIdDigest, OS: { Family: 'ubuntu', Name: 'Ubuntu 24.04' } },
       Results: [
-        { Target: 'rootfs/var/lib/dpkg/status', Class: 'os-pkgs', Type: 'ubuntu', Packages: [
-          { Name: 'alpine-baselayout', Version: '3.6.5', Identifier: { PURL: 'pkg:apk/alpine-baselayout@3.6.5' } },
-        ], Vulnerabilities: [] },
+        { ...structuredClone(osPackageResults[1]), Vulnerabilities: [] },
         { Target: 'app.jar', Class: 'lang-pkgs', Type: 'jar', Packages: [
-          { Name: 'alert-service-fixture', Version: '1.0.0', Identifier: { PURL: 'pkg:maven/example/alert-service-fixture@1.0.0' } },
+          { Name: 'example:alert-service-fixture', Version: '1.0.0', Identifier: { PURL: 'pkg:maven/example/alert-service-fixture@1.0.0' } },
         ], Vulnerabilities: [] },
       ],
     },
@@ -379,6 +378,11 @@ function runValidator(mutate = () => {}) {
     if (fixture.trivy !== null) writeFileSync(join(artifactDirectory, 'trivy-image.json'), `${JSON.stringify(fixture.trivy)}\n`);
     if (fixture.rawSbom !== null) writeFileSync(join(artifactDirectory, 'image.cdx.raw.json'), `${JSON.stringify(fixture.rawSbom)}\n`);
     if (fixture.boundSbom !== null) writeFileSync(join(artifactDirectory, 'image.cdx.json'), `${JSON.stringify(fixture.boundSbom)}\n`);
+    if (fixture.ryukGoScan) {
+      fixture.ryukGoScan.imageEvidenceSha256 = digestFile(join(artifactDirectory, 'image-security-evidence.json'));
+      fixture.ryukGoScan.rawSbomSha256 = digestFile(join(artifactDirectory, 'image.cdx.raw.json'));
+      writeFileSync(join(artifactDirectory, 'ryuk-go-scan.json'), `${JSON.stringify(fixture.ryukGoScan)}\n`);
+    }
     if (fixture.trivy === 'invalid-json') writeFileSync(join(artifactDirectory, 'trivy-image.json'), '{');
     if (fixture.omitArtifact) rmSync(artifactDirectory, { recursive: true, force: true });
 
@@ -398,6 +402,7 @@ function runValidator(mutate = () => {}) {
         registryIdentity: fixture.registryIdentity === null ? null : digestFile(join(artifactDirectory, 'registry-image-identity.json')),
       };
       if (fixture.resultHashMutation) fixture.result.artifactSha256 = fixture.resultHashMutation(fixture.result.artifactSha256);
+      if (fixture.ryukGoScan) fixture.result.artifactSha256.ryukGoScan = digestFile(join(artifactDirectory, 'ryuk-go-scan.json'));
       writeFileSync(join(artifactDirectory, 'image-scan-result.json'), `${JSON.stringify(fixture.result)}\n`);
     }
 
@@ -427,6 +432,7 @@ function runValidator(mutate = () => {}) {
         evidence: fixture.evidence,
         scanResult: fixture.result,
         trivyReport: fixture.trivy && fixture.trivy !== 'invalid-json' ? fixture.trivy : null,
+        ryukGoScan: fixture.ryukGoScan,
         vulnerabilityDatabaseMetadata: fixture.omitTrivyDatabaseMetadata ? null : fixture.trivyDatabaseMetadata,
         javaDatabaseMetadata: fixture.omitTrivyJavaDatabaseMetadata ? null : fixture.trivyJavaDatabaseMetadata,
         dockerImageInspect: existsSync(join(artifactDirectory, 'docker-image-inspect.json'))
@@ -440,6 +446,7 @@ function runValidator(mutate = () => {}) {
           dockerInspect: fileHash('docker-image-inspect.json'),
           dockerImageInspectAfterScan: fileHash('docker-image-inspect-after-scan.json'),
           trivy: fileHash('trivy-image.json'),
+          ryukGoScan: fileHash('ryuk-go-scan.json'),
           trivyDatabaseMetadata: fileHash('trivy-db-metadata.json'),
           trivyJavaDatabaseMetadata: fileHash('trivy-java-db-metadata.json'),
           rawSbom: fileHash('image.cdx.raw.json'),
@@ -639,6 +646,14 @@ test('producer and aggregator reject versionless packages, malformed PURLs, and 
   const changedSbom = runValidator((fixture) => { fixture.boundSbom.components[0].version = '9.9.9'; });
   assert.notEqual(changedSbom.status, 0);
   assert.match(changedSbom.stderr, /changed raw Syft SBOM evidence/i);
+});
+
+test('aggregation recomputes the epoch check independently on the same Ubuntu fixture', () => {
+  const result = runValidator((fixture) => {
+    fixture.trivy.Results[0].Packages[0].Epoch = 2;
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /epoch does not match/i);
 });
 
 test('rejects empty Trivy results when OS and application package categories are expected', () => {
@@ -983,6 +998,47 @@ test('rejects a wrong registry platform config', () => {
   });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Docker Engine config does not match|identity verification failed/i);
+});
+
+test('independently counts Ryuk Go findings and rejects a replaced supplementary artifact', () => {
+  const result = runValidator((fixture, artifactDirectory) => {
+    useRegistryImage(fixture);
+    const expected = fixture.inventory.expectedArtifacts[0];
+    expected.logicalName = 'testcontainers-ryuk';
+    expected.expectedScanCategories = ['lang-pkgs'];
+    const binarySha256 = 'f'.repeat(64);
+    const purl = 'pkg:golang/stdlib@1.23.12';
+    fixture.rawSbom.components = [
+      { type: 'file', name: '/bin/ryuk', 'bom-ref': 'ryuk-binary', hashes: [{ alg: 'SHA-256', content: binarySha256 }] },
+      {
+        type: 'library', name: 'stdlib', version: '1.23.12', 'bom-ref': purl, purl,
+        properties: [{ name: 'syft:location:0:path', value: '/bin/ryuk' }],
+      },
+    ];
+    fixture.boundSbom = structuredClone(fixture.rawSbom);
+    fixture.boundSbom.metadata.properties.push(...derivedIdentityProperties(fixture.evidence));
+    delete fixture.trivy.Results;
+    delete fixture.trivy.Metadata.OS;
+    fixture.ryukGoScan = {
+      schemaVersion: 1, binaryPath: '/bin/ryuk', binarySha256,
+      vulnerabilityDatabaseSha256: fixture.result.scanner.vulnerabilityDatabase.databaseSha256,
+      report: {
+        SchemaVersion: fixture.trivy.SchemaVersion, Trivy: fixture.trivy.Trivy, CreatedAt: fixture.trivy.CreatedAt,
+        ArtifactName: 'image.cdx.raw.json', ArtifactType: 'cyclonedx',
+        Results: [{
+          Target: '', Class: 'lang-pkgs', Type: 'gobinary',
+          Packages: [{ Name: 'stdlib', Version: '1.23.12', Identifier: { PURL: purl } }],
+          Vulnerabilities: [{ VulnerabilityID: 'TEST-HIGH', PkgName: 'stdlib', InstalledVersion: '1.23.12', Severity: 'HIGH' }],
+        }],
+      },
+    };
+    fixture.policyDecisionMutation = () => {
+      writeFileSync(join(artifactDirectory, 'ryuk-go-scan.json'), `${JSON.stringify({ ...fixture.ryukGoScan, binarySha256: '0'.repeat(64) })}\n`);
+    };
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Ryuk binary SHA-256 disagrees/i);
+  assert.match(result.stderr, /Trivy reports HIGH findings above the blocking threshold \(1\)/i);
 });
 
 test('rejects a result that drops an independently recorded evidence hash', () => {

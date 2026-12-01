@@ -1,12 +1,44 @@
 import { ALL_SEVERITIES, BLOCKING_SEVERITIES, validateTrivyVulnerabilityRecord } from '../scanners/trivy-vulnerability-report.mjs';
 import { imageSbomIdentityBindings, isImageSbomIdentityProperty } from './image-sbom-identity.mjs';
 import { parsePackageUrl } from './package-url.mjs';
+import { inspectRyukGoScan } from './ryuk-go-scan.mjs';
+import { trivyResultPackageType, validateTrivyPackageIdentity } from './trivy-package-identity.mjs';
 
-export function inspectTrivyImageEvidence({ results, rawSbom, contract, description = 'image' }) {
+export function hasExpectedTrivyImageResults(report, contract) {
+  if (contract?.ryukImageRef && report && report.Results === undefined) return true;
+  return Array.isArray(report?.Results) && (report.Results.length > 0 || Boolean(contract?.ryukImageRef));
+}
+
+export function inspectImageScanReports({
+  imageReport, imageRef, rawSbom, contract, description,
+  ryukGoScan, ryukGoScanSha256, evidenceSha256, rawSbomSha256, scanResult,
+}) {
+  if (!contract?.ryukImageRef) {
+    return inspectTrivyImageEvidence({ results: imageReport?.Results, rawSbom, contract, description });
+  }
+  const supplementary = inspectRyukGoScan({
+    scan: ryukGoScan, scanSha256: ryukGoScanSha256, evidenceSha256, rawSbomSha256, rawSbom, scanResult,
+    imageReport, label: description,
+  });
+  const original = Array.isArray(imageReport?.Results) ? imageReport.Results : [];
+  const inspected = inspectTrivyImageEvidence({
+    results: [...original, ...supplementary.results], rawSbom, contract, description,
+    // Trivy leaves the target blank when reading the Go inventory from CycloneDX.
+    untargetedResult: supplementary.failures.length === 0 ? supplementary.results[0] : null,
+  });
+  inspected.failures.push(...supplementary.failures);
+  if (imageRef !== contract.ryukImageRef || imageReport?.Metadata?.OS?.Family) {
+    inspected.failures.push(`${description}: Ryuk supplemental coverage requires the reviewed scratch image.`);
+  }
+  return inspected;
+}
+
+export function inspectTrivyImageEvidence({ results, rawSbom, contract, description = 'image', untargetedResult }) {
   const failures = [];
   const severityCounts = Object.fromEntries(ALL_SEVERITIES.map((severity) => [severity, 0]));
   const blockingCounts = Object.fromEntries(BLOCKING_SEVERITIES.map((severity) => [severity, 0]));
   const ecosystemEvidence = new Set();
+  const categories = new Set();
   let packageCount = 0;
   let javaPackagesPresent = false;
 
@@ -16,48 +48,38 @@ export function inspectTrivyImageEvidence({ results, rawSbom, contract, descript
   }
 
   for (const [resultIndex, result] of results.entries()) {
-    if (!result || typeof result !== 'object' || Array.isArray(result)
-      || typeof result.Target !== 'string' || result.Target.length === 0
-      || (Object.hasOwn(result, 'Class') && (typeof result.Class !== 'string' || result.Class.length === 0))
-      || (Object.hasOwn(result, 'Type') && (typeof result.Type !== 'string' || result.Type.length === 0))
-      || (result.Vulnerabilities !== undefined && !Array.isArray(result.Vulnerabilities))) {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) {
       failures.push(`${description}: Trivy contains malformed scan result ${resultIndex}.`);
       continue;
+    }
+    const purlType = trivyResultPackageType(result);
+    const validTarget = typeof result.Target === 'string'
+      && (result.Target.trim().length > 0 || (result === untargetedResult && result.Target === ''));
+    if (!purlType || !validTarget || (result.Vulnerabilities !== undefined && !Array.isArray(result.Vulnerabilities))) {
+      failures.push(`${description}: Trivy contains malformed scan result ${resultIndex}.`);
     }
     if (!Array.isArray(result.Packages)) {
       failures.push(`${description}: Trivy package inventory is missing in result ${resultIndex}.`);
     }
     const packages = Array.isArray(result.Packages) ? result.Packages : [];
-    if (result.Class === 'lang-pkgs' && result.Type?.toLowerCase() === 'jar' && packages.length > 0) {
+    if (purlType === 'maven' && packages.length > 0) {
       javaPackagesPresent = true;
     }
-    for (const pkg of packages) {
-      if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)
-        || typeof pkg.Name !== 'string' || pkg.Name.length === 0
-        || typeof pkg.Version !== 'string' || pkg.Version.length === 0
-        || (Object.hasOwn(pkg, 'Identifier') && (!pkg.Identifier || typeof pkg.Identifier !== 'object'
-          || Array.isArray(pkg.Identifier)
-          || (Object.hasOwn(pkg.Identifier, 'PURL') && typeof pkg.Identifier.PURL !== 'string')))) {
-        failures.push(`${description}: Trivy package inventory contains a malformed package identity in result ${resultIndex}.`);
-        continue;
-      }
-      packageCount += 1;
-      const packageUrl = pkg.Identifier?.PURL;
-      if (packageUrl !== undefined) {
-        const parsedPackageUrl = parsePackageUrl(packageUrl);
-        if (!parsedPackageUrl) {
-          failures.push(`${description}: Trivy package ${pkg.Name} has an invalid package URL in result ${resultIndex}.`);
-        } else if (parsedPackageUrl.version !== null && parsedPackageUrl.version !== pkg.Version) {
-          failures.push(`${description}: Trivy package ${pkg.Name} version does not match its package URL in result ${resultIndex}.`);
-        } else if (result.Class === 'lang-pkgs') {
-          ecosystemEvidence.add(parsedPackageUrl.type);
+    if (purlType && validTarget) {
+      for (const pkg of packages) {
+        try {
+          const ecosystem = validateTrivyPackageIdentity(pkg, result, purlType);
+          packageCount += 1;
+          categories.add(result.Class);
+          if (result.Class === 'lang-pkgs') ecosystemEvidence.add(ecosystem);
+        } catch (error) {
+          failures.push(`${description}: Trivy ${error.message} in result ${resultIndex}.`);
         }
-      } else if (result.Class === 'lang-pkgs') {
-        failures.push(`${description}: Trivy language package ${pkg.Name} has no package URL in result ${resultIndex}.`);
       }
     }
 
-    for (const [findingIndex, vulnerability] of (result.Vulnerabilities ?? []).entries()) {
+    const vulnerabilities = Array.isArray(result.Vulnerabilities) ? result.Vulnerabilities : [];
+    for (const [findingIndex, vulnerability] of vulnerabilities.entries()) {
       try {
         validateTrivyVulnerabilityRecord(vulnerability, `${description} result ${resultIndex} finding ${findingIndex}`);
         severityCounts[vulnerability.Severity] += 1;
@@ -72,15 +94,14 @@ export function inspectTrivyImageEvidence({ results, rawSbom, contract, descript
 
   if (packageCount === 0) failures.push(`${description}: Trivy report contains no resolved package inventory.`);
   for (const category of contract?.expectedScanCategories ?? []) {
-    if (!results.some((result) => result?.Class === category
-      && typeof result.Target === 'string' && result.Target.length > 0
-      && Array.isArray(result.Packages) && result.Packages.length > 0)) {
+    if (!categories.has(category)) {
       failures.push(`${description}: Trivy report has no complete ${category} package inventory.`);
     }
   }
   const sbomEcosystems = new Set((Array.isArray(rawSbom?.components) ? rawSbom.components : [])
-    .map((component) => parsePackageUrl(component?.purl)?.type ?? null)
-    .filter(Boolean));
+    .map((component) => parsePackageUrl(component?.purl))
+    .filter((purl) => purl?.version)
+    .map((purl) => purl.type));
   for (const ecosystem of contract?.expectedPackageEcosystems ?? []) {
     if (!ecosystemEvidence.has(ecosystem)) {
       failures.push(`${description}: Trivy language package inventory is missing expected ${ecosystem} package identities.`);

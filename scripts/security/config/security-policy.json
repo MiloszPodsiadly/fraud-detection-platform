@@ -216,6 +216,7 @@
       "scanResult": "image-scan-result.json",
       "policyDecision": "image-policy-decision.json",
       "trivy": "trivy-image.json",
+      "ryukGoScan": "ryuk-go-scan.json",
       "trivyDatabaseMetadata": "trivy-db-metadata.json",
       "trivyJavaDatabaseMetadata": "trivy-java-db-metadata.json",
       "rawSbom": "image.cdx.raw.json",

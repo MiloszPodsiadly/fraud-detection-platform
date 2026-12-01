@@ -6,7 +6,7 @@ import { decodeHashedManifest, sha256File, verifyCycloneDxDocument } from './ima
 import { parseDockerImageInspect, verifyImageEngineBinding } from './image-identity.mjs';
 import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
 import { resolveImageScanContract } from './image-scan-contract.mjs';
-import { inspectTrivyImageEvidence, verifyRawBoundImageSbom } from './image-report-contract.mjs';
+import { hasExpectedTrivyImageResults, inspectImageScanReports, verifyRawBoundImageSbom } from './image-report-contract.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 import { normalizeTrivyDatabaseMetadata, parseTrivyTimestamp } from './trivy-database-metadata.mjs';
 
@@ -222,6 +222,7 @@ for (const expected of inventory.expectedArtifacts) {
   const trivyJavaDatabaseMetadataPath = join(artifactDirectory, evidenceFiles.trivyJavaDatabaseMetadata);
   const rawSbomPath = join(artifactDirectory, evidenceFiles.rawSbom);
   const boundSbomPath = join(artifactDirectory, evidenceFiles.boundSbom);
+  const ryukGoScanPath = join(artifactDirectory, evidenceFiles.ryukGoScan);
   const evidence = readJson(evidencePath, `${expected.artifactName}/${evidenceFiles.evidence}`);
   const scanContract = scanContracts.get(expected.artifactName) ?? null;
   const dockerInspect = readJson(dockerInspectPath, `${expected.artifactName}/${evidenceFiles.dockerInspect}`);
@@ -234,6 +235,8 @@ for (const expected of inventory.expectedArtifacts) {
   const trivyJavaDatabaseMetadata = existsSync(trivyJavaDatabaseMetadataPath)
     ? readJson(trivyJavaDatabaseMetadataPath, `${expected.artifactName}/${evidenceFiles.trivyJavaDatabaseMetadata}`) : null;
   const rawSbom = readJson(rawSbomPath, `${expected.artifactName}/${evidenceFiles.rawSbom}`);
+  const ryukGoScan = scanContract?.ryukImageRef
+    ? readJson(ryukGoScanPath, `${expected.artifactName}/${evidenceFiles.ryukGoScan}`) : null;
   const boundSbom = readJson(boundSbomPath, `${expected.artifactName}/${evidenceFiles.boundSbom}`);
   const buildxMetadata = expected.source === 'buildx-loaded-image'
     ? readJson(join(artifactDirectory, evidenceFiles.buildxMetadata), `${expected.artifactName}/${evidenceFiles.buildxMetadata}`)
@@ -496,14 +499,15 @@ for (const expected of inventory.expectedArtifacts) {
 
   failUnless(trivy.SchemaVersion === SECURITY_POLICY.formats.trivyImageSchemaVersion
     && trivy.Trivy?.Version === SECURITY_POLICY.tools.trivy
-    && typeof trivy.ArtifactName === 'string' && Array.isArray(trivy.Results),
+    && typeof trivy.ArtifactName === 'string' && hasExpectedTrivyImageResults(trivy, scanContract),
   `${expected.artifactName}: Trivy JSON does not have the expected report structure.`);
-  const trivyResults = Array.isArray(trivy.Results) ? trivy.Results : null;
-  const trivyInspection = inspectTrivyImageEvidence({
-    results: trivyResults,
+  const trivyInspection = inspectImageScanReports({
+    imageReport: trivy, imageRef: expectedRef,
     rawSbom,
     contract: scanContract,
     description: expected.artifactName,
+    ryukGoScan, ryukGoScanSha256: ryukGoScan ? sha256File(ryukGoScanPath) : null,
+    evidenceSha256: expectedHashes.evidence, rawSbomSha256: expectedHashes.sbomRaw, scanResult: result,
   });
   failures.push(...trivyInspection.failures);
   let normalizedVulnerabilityDatabase = null;

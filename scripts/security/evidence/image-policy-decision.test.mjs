@@ -5,6 +5,8 @@ import { SECURITY_POLICY } from '../config/policy.mjs';
 import { ALL_SEVERITIES, TRIVY_VERSION } from '../scanners/trivy-vulnerability-report.mjs';
 import { imageSbomIdentityBindings } from './image-sbom-identity.mjs';
 import { assertImagePolicyDecision, evaluateImagePolicyDecision } from './image-policy-decision.mjs';
+import { resolveImageScanContract } from './image-scan-contract.mjs';
+import { osPackageResults } from './trivy-package-identity.test-support.mjs';
 
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 const serialize = (value) => JSON.stringify(value);
@@ -57,8 +59,8 @@ function fixture({ severity, emptyInventory = false, database = timestamp } = {}
     CreatedAt: '2026-11-29T00:02:00Z',
     Metadata: { ImageID: imageId },
     Results: [{
-      Target: 'rootfs', Class: 'os-pkgs', Type: 'debian',
-      Packages: emptyInventory ? [] : [{ Name: 'example', Version: '1.0' }],
+      ...osPackageResults[1],
+      Packages: emptyInventory ? [] : structuredClone(osPackageResults[1].Packages),
       Vulnerabilities: finding,
     }],
   };
@@ -168,6 +170,83 @@ test('a versionless external package and malformed package URL fail closed', () 
   const invalidPurlResult = evaluateImagePolicyDecision(invalidPurl);
   assert.equal(invalidPurlResult.policyDecision, 'FAIL');
   assert.match(invalidPurlResult.failures.join('\n'), /invalid package URL/i);
+});
+
+test('a tampered Ubuntu package epoch fails in the producer while retaining its HIGH finding', () => {
+  const { input } = fixture({ severity: 'HIGH' });
+  input.trivyReport.Results[0].Packages[0].Epoch = 2;
+  const result = evaluateImagePolicyDecision(input);
+  assert.equal(result.policyDecision, 'FAIL');
+  assert.equal(result.blockingCounts.HIGH, 1);
+  assert.match(result.failures.join('\n'), /epoch does not match/i);
+});
+
+function ryukFixture(severity) {
+  const { input, trivyReport, artifactHashes, scanResult, expected } = fixture({ severity });
+  expected.logicalName = 'testcontainers-ryuk';
+  expected.imageRef = resolveImageScanContract(expected).ryukImageRef;
+  input.evidence.imageRef = expected.imageRef;
+  scanResult.imageRef = expected.imageRef;
+  const purl = 'pkg:golang/stdlib@1.27.4';
+  const binarySha256 = 'f'.repeat(64);
+  input.rawSbom.components = [
+    { type: 'file', name: '/bin/ryuk', 'bom-ref': 'ryuk-binary', hashes: [{ alg: 'SHA-256', content: binarySha256 }] },
+    {
+      type: 'library', name: 'stdlib', version: '1.27.4', 'bom-ref': purl, purl,
+      properties: [{ name: 'syft:location:0:path', value: '/bin/ryuk' }],
+    },
+  ];
+  input.boundSbom = structuredClone(input.rawSbom);
+  input.boundSbom.metadata.properties = [...imageSbomIdentityBindings(input.evidence)].map(([name, value]) => ({ name, value }));
+  const findings = trivyReport.Results[0].Vulnerabilities;
+  delete trivyReport.Results;
+  artifactHashes.evidence = scanResult.artifactSha256.evidence = sha(serialize(input.evidence));
+  artifactHashes.rawSbom = scanResult.artifactSha256.sbomRaw = sha(serialize(input.rawSbom));
+  artifactHashes.boundSbom = scanResult.artifactSha256.sbomBound = sha(serialize(input.boundSbom));
+  artifactHashes.trivy = scanResult.artifactSha256.trivy = sha(serialize(trivyReport));
+  input.ryukGoScan = {
+    schemaVersion: 1, binaryPath: '/bin/ryuk', binarySha256,
+    imageEvidenceSha256: artifactHashes.evidence, rawSbomSha256: artifactHashes.rawSbom,
+    vulnerabilityDatabaseSha256: scanResult.scanner.vulnerabilityDatabase.databaseSha256,
+    report: {
+      SchemaVersion: SECURITY_POLICY.formats.trivyImageSchemaVersion,
+      ArtifactType: 'cyclonedx', ArtifactName: SECURITY_POLICY.artifacts.imageEvidenceFiles.rawSbom,
+      Trivy: { Version: TRIVY_VERSION }, CreatedAt: '2026-11-29T00:04:00Z',
+      Results: [{
+        Target: '', Class: 'lang-pkgs', Type: 'gobinary',
+        Packages: [{ Name: 'stdlib', Version: '1.27.4', Identifier: { PURL: purl } }], Vulnerabilities: findings,
+      }],
+    },
+  };
+  artifactHashes.ryukGoScan = scanResult.artifactSha256.ryukGoScan = sha(serialize(input.ryukGoScan));
+  return input;
+}
+
+test('requires a bound Go inventory when the exact Ryuk scratch image has no primary Trivy results', () => {
+  const input = ryukFixture();
+  const valid = evaluateImagePolicyDecision(input);
+  assert.equal(valid.policyDecision, 'PASS', valid.failures.join('\n'));
+  delete input.ryukGoScan;
+  const missing = evaluateImagePolicyDecision(input);
+  assert.equal(missing.policyDecision, 'FAIL');
+  assert.match(missing.failures.join('\n'), /Ryuk supplementary scan is missing/i);
+});
+
+test('keeps blocking Ryuk findings and rejects independently tampered scan bindings', () => {
+  for (const [field, diagnostic] of [
+    ['binarySha256', /binary SHA-256 disagrees/i],
+    ['rawSbomSha256', /SBOM, database, or file hash binding is invalid/i],
+    ['imageEvidenceSha256', /SBOM, database, or file hash binding is invalid/i],
+    ['vulnerabilityDatabaseSha256', /SBOM, database, or file hash binding is invalid/i],
+  ]) {
+    const input = ryukFixture('CRITICAL');
+    input.ryukGoScan[field] = '0'.repeat(64);
+    input.artifactHashes.ryukGoScan = input.scanResult.artifactSha256.ryukGoScan = sha(serialize(input.ryukGoScan));
+    const result = evaluateImagePolicyDecision(input);
+    assert.equal(result.policyDecision, 'FAIL');
+    assert.equal(result.blockingCounts.CRITICAL, 1);
+    assert.match(result.failures.join('\n'), diagnostic);
+  }
 });
 
 test('raw and bound SBOMs must differ only by verified image identity properties', () => {

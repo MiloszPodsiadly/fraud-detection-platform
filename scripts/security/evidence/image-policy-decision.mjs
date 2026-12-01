@@ -3,7 +3,7 @@ import { SECURITY_POLICY } from '../config/policy.mjs';
 import { normalizeTrivyDatabaseMetadata, parseTrivyTimestamp } from './trivy-database-metadata.mjs';
 import { parseDockerImageInspect } from './image-identity.mjs';
 import { verifyCycloneDxDocument } from './image-evidence-integrity.mjs';
-import { inspectTrivyImageEvidence, verifyRawBoundImageSbom } from './image-report-contract.mjs';
+import { hasExpectedTrivyImageResults, inspectImageScanReports, verifyRawBoundImageSbom } from './image-report-contract.mjs';
 import { resolveImageScanContract } from './image-scan-contract.mjs';
 
 const SHA = /^[a-f0-9]{40}$/;
@@ -11,7 +11,7 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const HASH = /^[a-f0-9]{64}$/;
 
 export function evaluateImagePolicyDecision({
-  expected = {}, outcomes = {}, evidence, scanResult, trivyReport,
+  expected = {}, outcomes = {}, evidence, scanResult, trivyReport, ryukGoScan,
   vulnerabilityDatabaseMetadata, javaDatabaseMetadata,
   dockerImageInspect, dockerImageInspectAfterScan, rawSbom, boundSbom,
   artifactHashes = {}, initialFailures = [],
@@ -79,8 +79,7 @@ export function evaluateImagePolicyDecision({
   } else {
     if (trivyReport.SchemaVersion !== SECURITY_POLICY.formats.trivyImageSchemaVersion
       || trivyReport.Trivy?.Version !== TRIVY_VERSION
-      || typeof trivyReport.ArtifactName !== 'string' || !Array.isArray(trivyReport.Results)
-      || trivyReport.Results.length === 0) {
+      || typeof trivyReport.ArtifactName !== 'string' || !hasExpectedTrivyImageResults(trivyReport, scanContract)) {
       fail('Trivy image report has an unsupported or incomplete structure.', true);
     } else if (trivyReport.ArtifactName !== imageId || trivyReport.Metadata?.ImageID !== imageId) {
       fail('Trivy report target does not match the immutable image identity.', true);
@@ -89,11 +88,14 @@ export function evaluateImagePolicyDecision({
     }
     if (!Number.isFinite(parseTrivyTimestamp(trivyReport.CreatedAt))) fail('Trivy image report has no valid CreatedAt timestamp.', true);
   }
-  const trivyInspection = inspectTrivyImageEvidence({
-    results: trivyReport?.Results,
+  const trivyInspection = inspectImageScanReports({
+    imageReport: trivyReport,
+    imageRef: expected.imageRef,
     rawSbom,
     contract: scanContract,
     description: 'image',
+    ryukGoScan, ryukGoScanSha256: artifactHashes.ryukGoScan,
+    evidenceSha256: artifactHashes.evidence, rawSbomSha256: artifactHashes.rawSbom, scanResult,
   });
   for (const message of trivyInspection.failures) fail(message, true);
   severityCounts = trivyInspection.severityCounts;

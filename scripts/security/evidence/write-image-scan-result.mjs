@@ -86,6 +86,7 @@ async function main() {
       dockerImageInspect: sha256(files.dockerInspect),
       dockerImageInspectAfterScan: optionalSha256(files.dockerInspectAfterScan),
       trivy: optionalSha256(files.trivy),
+      ryukGoScan: optionalSha256(files.ryukGoScan),
       trivyDatabaseMetadata: optionalSha256(files.trivyDatabaseMetadata),
       trivyJavaDatabaseMetadata: optionalSha256(files.trivyJavaDatabaseMetadata),
       sbomRaw: optionalSha256(files.rawSbom),

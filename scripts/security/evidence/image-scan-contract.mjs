@@ -38,9 +38,8 @@ export function expectedScanCategories({ logicalName, source }) {
   const imagePurpose = historicalApplicationImages.get(logicalName) ?? logicalName;
   const hasLanguageInventory = languageEcosystems.has(imagePurpose)
     || (source === 'buildx-loaded-image' && languageEcosystems.has(logicalName));
-  // docker/dockerfile:1.29 is the static Go frontend copied into a scratch final stage;
-  // require its Go binary identity and do not invent an OS package database for it.
-  const categories = logicalName === 'dockerfile-syntax' ? [] : ['os-pkgs'];
+  // The pinned Dockerfile frontend and Ryuk are scratch images with no OS package database.
+  const categories = ['dockerfile-syntax', 'testcontainers-ryuk'].includes(logicalName) ? [] : ['os-pkgs'];
   if (hasLanguageInventory) categories.push('lang-pkgs');
   return categories;
 }
@@ -60,10 +59,12 @@ export function resolveImageScanContract({ logicalName, source }) {
     throw new Error(`Image scan contract is not present in the authoritative inventory: ${String(logicalName)} (${String(source)}).`);
   }
   const scanSource = normalizedSource === 'buildx' ? 'buildx-loaded-image' : 'registry-pinned';
+  const ryukImageRef = logicalName === 'testcontainers-ryuk' ? inventoryEntry.imageRef : null;
   return Object.freeze({
     logicalName,
     source: normalizedSource,
     expectedScanCategories: expectedScanCategories({ logicalName, source: scanSource }),
     expectedPackageEcosystems: expectedPackageEcosystems({ logicalName }),
+    ryukImageRef,
   });
 }
