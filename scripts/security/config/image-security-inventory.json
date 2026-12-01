@@ -26,9 +26,9 @@
       { "logicalName": "maven-builder", "source": "registry", "imageRef": "maven:3.10.2-eclipse-temurin-21-noble@sha256:c8d5fcc6bbda32e415cd6a2f4d091c52f768e12594cfdb396dd2712c4b609369", "artifactName": "external-image-maven-builder-security" },
       { "logicalName": "temurin-runtime", "source": "registry", "imageRef": "eclipse-temurin:21.0.13.1_2-jre-noble@sha256:897ec01ae1350622de0d5393a48a4ffffee8fe1609f248f4389578b919eaf9f5", "artifactName": "external-image-temurin-runtime-security" },
       { "logicalName": "python-runtime", "source": "registry", "imageRef": "python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016", "artifactName": "external-image-python-runtime-security" },
-      { "logicalName": "nginx-runtime", "source": "registry", "imageRef": "nginx:1.30.8-alpine3.24-slim@sha256:e9eaa7298465eab06d618c51556fdcf3fb5061f9ff40bd28ee898fbd7ee7f900", "artifactName": "external-image-nginx-runtime-security" },
-      { "logicalName": "apache-kafka-runtime", "source": "buildx", "imageRef": "fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3", "dockerfile": "deployment/Dockerfile.kafka", "artifactName": "external-image-apache-kafka-runtime-security" },
-      { "logicalName": "temurin-kafka-runtime", "source": "registry", "imageRef": "eclipse-temurin:25.0.5.1_2-jre-alpine-3.24@sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89", "artifactName": "external-image-temurin-kafka-runtime-security" },
+      { "logicalName": "nginx-runtime", "source": "buildx", "repository": "fdp-local/nginx-runtime", "dockerfile": "deployment/Dockerfile.frontend", "target": "nginx-runtime", "artifactName": "external-image-nginx-runtime-security" },
+      { "logicalName": "apache-kafka-runtime", "source": "buildx", "imageRef": "fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r4", "dockerfile": "deployment/Dockerfile.kafka", "artifactName": "external-image-apache-kafka-runtime-security" },
+      { "logicalName": "temurin-kafka-runtime", "source": "buildx", "repository": "fdp-local/temurin-kafka-runtime", "dockerfile": "deployment/Dockerfile.kafka", "target": "temurin-kafka-runtime", "artifactName": "external-image-temurin-kafka-runtime-security" },
       { "logicalName": "mongodb", "source": "registry", "imageRef": "mongodb/mongodb-community-server:7.0.48-ubi9-slim@sha256:acce56e98bccad59c2a01570a6736965b7f8a5e2cb8531bc18246c005ea74417", "artifactName": "external-image-mongodb-security" },
       { "logicalName": "redis-runtime", "source": "registry", "imageRef": "redis:8.12.0-alpine@sha256:ff55e25203f915f2fe9cc1428e6da969fec257dd6e6feb71a34fd0cf3a86b289", "artifactName": "external-image-redis-runtime-security" },
       { "logicalName": "prometheus", "source": "registry", "imageRef": "prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06", "artifactName": "external-image-prometheus-security" },
@@ -44,6 +44,7 @@
     "kafka": {
       "version": "4.4.0",
       "javaVersion": "25.0.5.1+2",
+      "javaBaseImage": "eclipse-temurin:25.0.5.1_2-jre-alpine-3.24@sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89",
       "distributionUrl": "https://downloads.apache.org/kafka/4.4.0/kafka_2.13-4.4.0.tgz",
       "distributionSha512": "f5ceba8a265ab6bb2d68362b1f6859a95e15d60ef92ba83b43fdf065b557dc18e98d6383c15b9977320e25b3a2c8b6f11decb17b0fa6c0f163423793a0eb95cb",
       "dockerAssetsImage": "apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f",
@@ -51,6 +52,9 @@
         { "name": "lz4-java", "version": "1.14.1", "url": "https://repo.maven.apache.org/maven2/at/yawk/lz4/lz4-java/1.14.1/lz4-java-1.14.1.jar", "sha256": "02d1ceb848d510fce228f66febee3254978df7d70d53da472a98eb3b5cf9caaf", "replaced": "lz4-java-1.11.2.jar" },
         { "name": "snappy-java", "version": "1.1.10.12", "url": "https://repo.maven.apache.org/maven2/org/xerial/snappy/snappy-java/1.1.10.12/snappy-java-1.1.10.12.jar", "sha256": "1c03ce77b3f2e926c25a952612e372404d80bc88c6c8052bede964804fabd732", "replaced": "snappy-java-1.1.10.7.jar" }
       ]
+    },
+    "nginxRuntime": {
+      "baseImage": "nginx:1.30.8-alpine3.24-slim@sha256:e9eaa7298465eab06d618c51556fdcf3fb5061f9ff40bd28ee898fbd7ee7f900"
     },
     "nodeBuilder": {
       "baseImage": "node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5",

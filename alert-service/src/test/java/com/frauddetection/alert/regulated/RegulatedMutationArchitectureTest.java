@@ -2152,7 +2152,7 @@ class RegulatedMutationArchitectureTest {
                 .containsEntry("pull", true)
                 .containsEntry("no-cache", true)
                 .containsEntry("provenance", false)
-                .containsEntry("tags", "fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3");
+                .containsEntry("tags", "fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r4");
         assertThat(actionSteps).anySatisfy(step -> {
             assertThat(step.get("name")).isEqualTo("Set up pinned Buildx");
             assertThat(step.get("uses")).isEqualTo(

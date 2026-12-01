@@ -3,11 +3,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { dirname, join, resolve } from 'node:path';
 import { SECURITY_POLICY } from '../config/policy.mjs';
 import { decodeHashedManifest, sha256File, verifyCycloneDxDocument } from './image-evidence-integrity.mjs';
-import { imageSbomIdentityBindings, isImageSbomIdentityProperty } from './image-sbom-identity.mjs';
 import { parseDockerImageInspect, verifyImageEngineBinding } from './image-identity.mjs';
 import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
-import { expectedPackageEcosystems, expectedScanCategories } from './image-scan-contract.mjs';
-import { validateTrivyVulnerabilityRecord } from '../scanners/trivy-vulnerability-report.mjs';
+import { resolveImageScanContract } from './image-scan-contract.mjs';
+import { inspectTrivyImageEvidence, verifyRawBoundImageSbom } from './image-report-contract.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 import { normalizeTrivyDatabaseMetadata, parseTrivyTimestamp } from './trivy-database-metadata.mjs';
 
@@ -148,6 +147,7 @@ if (!Array.isArray(inventory.expectedArtifacts)) {
   process.exit(1);
 }
 const expectedNames = new Set();
+const scanContracts = new Map();
 for (const expected of inventory.expectedArtifacts) {
   if (!expected || typeof expected !== 'object') {
     failures.push('Expected image inventory contains a non-object entry.');
@@ -177,10 +177,15 @@ for (const expected of inventory.expectedArtifacts) {
   if (expected.expectedPlatform !== SECURITY_POLICY.platforms.image) {
     failures.push(`${expected.artifactName}: unsupported expected platform ${String(expected.expectedPlatform)}.`);
   }
-  const requiredCategories = expectedScanCategories(expected);
-  if (!Array.isArray(expected.expectedScanCategories)
-    || JSON.stringify(expected.expectedScanCategories) !== JSON.stringify(requiredCategories)) {
-    failures.push(`${expected.artifactName}: expected scan categories do not match its image type.`);
+  try {
+    const scanContract = resolveImageScanContract(expected);
+    scanContracts.set(expected.artifactName, scanContract);
+    if (!Array.isArray(expected.expectedScanCategories)
+      || JSON.stringify(expected.expectedScanCategories) !== JSON.stringify(scanContract.expectedScanCategories)) {
+      failures.push(`${expected.artifactName}: expected scan categories do not match its image type in the authoritative contract.`);
+    }
+  } catch (error) {
+    failures.push(`${expected.artifactName}: ${error.message}`);
   }
 }
 
@@ -218,6 +223,7 @@ for (const expected of inventory.expectedArtifacts) {
   const rawSbomPath = join(artifactDirectory, evidenceFiles.rawSbom);
   const boundSbomPath = join(artifactDirectory, evidenceFiles.boundSbom);
   const evidence = readJson(evidencePath, `${expected.artifactName}/${evidenceFiles.evidence}`);
+  const scanContract = scanContracts.get(expected.artifactName) ?? null;
   const dockerInspect = readJson(dockerInspectPath, `${expected.artifactName}/${evidenceFiles.dockerInspect}`);
   const dockerInspectAfter = readJson(dockerInspectAfterPath, `${expected.artifactName}/${evidenceFiles.dockerInspectAfterScan}`);
   const result = readJson(resultPath, `${expected.artifactName}/${evidenceFiles.scanResult}`);
@@ -493,6 +499,13 @@ for (const expected of inventory.expectedArtifacts) {
     && typeof trivy.ArtifactName === 'string' && Array.isArray(trivy.Results),
   `${expected.artifactName}: Trivy JSON does not have the expected report structure.`);
   const trivyResults = Array.isArray(trivy.Results) ? trivy.Results : null;
+  const trivyInspection = inspectTrivyImageEvidence({
+    results: trivyResults,
+    rawSbom,
+    contract: scanContract,
+    description: expected.artifactName,
+  });
+  failures.push(...trivyInspection.failures);
   let normalizedVulnerabilityDatabase = null;
   let normalizedJavaDatabase = null;
   try {
@@ -517,8 +530,7 @@ for (const expected of inventory.expectedArtifacts) {
   `${expected.artifactName}: recorded Trivy vulnerability database provenance does not match its metadata file.`);
   failUnless(databaseEvidenceMatches(result.scanner?.javaDatabase, normalizedJavaDatabase),
     `${expected.artifactName}: recorded Trivy Java database provenance does not match its metadata file.`);
-  const hasJavaPackages = (trivyResults ?? []).some((entry) => entry?.Class === 'lang-pkgs'
-    && typeof entry.Type === 'string' && entry.Type.toLowerCase() === 'jar');
+  const hasJavaPackages = trivyInspection.javaPackagesPresent;
   failUnless(!hasJavaPackages || normalizedJavaDatabase !== null,
     `${expected.artifactName}: Java package scan has no valid Trivy Java database metadata.`);
   const scanCreatedAt = parseTrivyTimestamp(trivy.CreatedAt);
@@ -538,107 +550,28 @@ for (const expected of inventory.expectedArtifacts) {
   failUnless(trivy.Metadata && typeof trivy.Metadata === 'object'
     && trivy.Metadata.ImageID === imageId,
   `${expected.artifactName}: Trivy report does not identify the Docker Engine image ID used as scanner input.`);
-  const expectedCategories = Array.isArray(expected.expectedScanCategories) ? expected.expectedScanCategories : [];
-  const observedCategories = new Set((trivyResults ?? [])
-    .filter((entry) => entry && typeof entry === 'object' && typeof entry.Class === 'string')
-    .map((entry) => entry.Class));
-  for (const category of expectedCategories) {
-    failUnless(observedCategories.has(category),
-      `${expected.artifactName}: Trivy report is missing expected ${category} package scan results.`);
-    failUnless((trivyResults ?? []).some((entry) => entry?.Class === category
-      && typeof entry.Target === 'string' && entry.Target.length > 0),
-    `${expected.artifactName}: expected ${category} scan result has no target.`);
-  }
-  if (expectedCategories.length > 0) {
-    failUnless(trivyResults !== null && trivyResults.length > 0,
-      `${expected.artifactName}: Trivy Results is missing, invalid, or empty for an image with expected packages.`);
-  }
+  const expectedCategories = scanContract?.expectedScanCategories ?? [];
   if (expectedCategories.includes('os-pkgs')) {
     failUnless(typeof trivy.Metadata.OS?.Family === 'string' && trivy.Metadata.OS.Family.length > 0,
       `${expected.artifactName}: Trivy OS package scan has no detected OS identity.`);
   }
-  const ecosystemEvidence = new Set();
-  const severityCounts = Object.fromEntries(SECURITY_POLICY.vulnerabilityPolicy.visibleSeverities.map((severity) => [severity, 0]));
-  for (const [resultIndex, scanResult] of (trivyResults ?? []).entries()) {
-    if (!scanResult || typeof scanResult !== 'object' || Array.isArray(scanResult)
-      || typeof scanResult.Target !== 'string' || scanResult.Target.length === 0
-      || (Object.hasOwn(scanResult, 'Class') && (typeof scanResult.Class !== 'string' || scanResult.Class.length === 0))
-      || (Object.hasOwn(scanResult, 'Type') && (typeof scanResult.Type !== 'string' || scanResult.Type.length === 0))
-      || (scanResult.Vulnerabilities !== undefined && !Array.isArray(scanResult.Vulnerabilities))
-      || (scanResult.Packages !== undefined && !Array.isArray(scanResult.Packages))) {
-      failures.push(`${expected.artifactName}: Trivy JSON contains malformed scan result ${resultIndex}.`);
-      continue;
+  const severityCounts = trivyInspection.severityCounts;
+  for (const severity of SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities) {
+    if (trivyInspection.blockingCounts[severity] > 0) {
+      failures.push(`${expected.artifactName}: Trivy reports ${severity} findings above the blocking threshold (${trivyInspection.blockingCounts[severity]}).`);
     }
-    for (const pkg of scanResult.Packages ?? []) {
-      if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)
-        || typeof pkg.Name !== 'string' || pkg.Name.length === 0
-        || typeof pkg.Version !== 'string' || pkg.Version.length === 0
-        || (Object.hasOwn(pkg, 'Identifier') && (!pkg.Identifier || typeof pkg.Identifier !== 'object'
-          || Array.isArray(pkg.Identifier)
-          || (Object.hasOwn(pkg.Identifier, 'PURL') && typeof pkg.Identifier.PURL !== 'string')))) {
-        failures.push(`${expected.artifactName}: Trivy package inventory contains a malformed package identity in result ${resultIndex}.`);
-        continue;
-      }
-      const packageUrl = pkg.Identifier?.PURL;
-      if (scanResult.Class === 'lang-pkgs' && typeof packageUrl === 'string') {
-        const match = packageUrl.match(/^pkg:([^/]+)\//);
-        if (match) ecosystemEvidence.add(match[1].toLowerCase());
-      }
-    }
-    for (const [findingIndex, vulnerability] of (scanResult.Vulnerabilities ?? []).entries()) {
-      try {
-        validateTrivyVulnerabilityRecord(vulnerability, `image ${expected.artifactName} result ${resultIndex} finding ${findingIndex}`);
-      } catch (error) {
-        failures.push(`${expected.artifactName}: ${error.message}`);
-        continue;
-      }
-      severityCounts[vulnerability.Severity] += 1;
-      if (SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.includes(vulnerability?.Severity)) {
-        failures.push(`${expected.artifactName}: Trivy reports ${vulnerability.Severity} ${vulnerability.VulnerabilityID ?? 'vulnerability'} in ${vulnerability.PkgName ?? 'an image package'}.`);
-      }
-    }
-  }
-  for (const category of expectedCategories) {
-    failUnless((trivyResults ?? []).some((result) => result?.Class === category
-      && Array.isArray(result.Packages) && result.Packages.length > 0),
-    `${expected.artifactName}: expected ${category} coverage has no complete package inventory; enable Trivy list-all-pkgs.`);
-  }
-  const expectedEcosystems = expectedPackageEcosystems(expected);
-  for (const ecosystem of expectedEcosystems) {
-    failUnless(ecosystemEvidence.has(ecosystem),
-      `${expected.artifactName}: Trivy lang-pkgs inventory is missing expected ${ecosystem} package identities.`);
-    const sbomHasEcosystem = Array.isArray(rawSbom.components) && rawSbom.components.some((component) =>
-      typeof component?.purl === 'string' && component.purl.toLowerCase().startsWith(`pkg:${ecosystem}/`));
-    failUnless(sbomHasEcosystem,
-      `${expected.artifactName}: independent Syft SBOM is missing expected ${ecosystem} package identities.`);
   }
 
   verifyCycloneDxDocument(rawSbom, `${expected.artifactName} raw`, failures);
   verifyCycloneDxDocument(boundSbom, `${expected.artifactName} bound`, failures);
-  const requiredProperties = imageSbomIdentityBindings({
+  verifyRawBoundImageSbom(rawSbom, boundSbom, {
     ...evidence,
     imageRef: expectedRef,
     imageIdDigest: imageId,
     scannedImageDigest: imageId,
     imagePlatform: expected.expectedPlatform,
     testedGitSha: expectedSha,
-  });
-  const rawProperties = Array.isArray(rawSbom.metadata?.properties) ? rawSbom.metadata.properties : [];
-  const boundProperties = Array.isArray(boundSbom.metadata?.properties) ? boundSbom.metadata.properties : [];
-  const derivedPropertyNames = new Set(requiredProperties.keys());
-  failUnless(!rawProperties.some((property) => isImageSbomIdentityProperty(property?.name)),
-  `${expected.artifactName}: raw SBOM already contains derived identity properties.`);
-  for (const [propertyName, propertyValue] of requiredProperties) {
-    const matches = boundProperties.filter((property) => property?.name === propertyName);
-    failUnless(matches.length === 1 && matches[0].value === propertyValue,
-      `${expected.artifactName}: SBOM identity binding ${propertyName} is missing, duplicated, or mismatched.`);
-  }
-  const unboundRaw = structuredClone(rawSbom);
-  const unboundBound = structuredClone(boundSbom);
-  unboundRaw.metadata.properties ??= [];
-  unboundBound.metadata.properties = boundProperties.filter((property) => !derivedPropertyNames.has(property?.name));
-  failUnless(JSON.stringify(unboundRaw) === JSON.stringify(unboundBound),
-    `${expected.artifactName}: identity binding changed raw Syft SBOM evidence outside the derived identity properties.`);
+  }, expected.artifactName, failures);
 
   const blockingCounts = Object.fromEntries(SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.map((severity) => [
     severity, severityCounts[severity],

@@ -80,6 +80,19 @@ test('accepts the complete repository inventory across bounded image matrices', 
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
+test('rejects a console that bypasses the separately scanned NGINX runtime target', () => {
+  const result = runCoverage((root) => {
+    const dockerfilePath = join(root, 'deployment', 'Dockerfile.frontend');
+    const dockerfile = readFileSync(dockerfilePath, 'utf8');
+    const changedDockerfile = dockerfile.replace('FROM nginx-runtime AS console', 'FROM node-builder AS console');
+    assert.notEqual(changedDockerfile, dockerfile);
+    writeFileSync(dockerfilePath, changedDockerfile, 'utf8');
+    return () => writeFileSync(dockerfilePath, dockerfile, 'utf8');
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /console must inherit the scanned NGINX runtime target/);
+});
+
 test('rejects unbounded image matrix parallelism', () => {
   const result = runCoverage((root) => {
     const workflowPath = join(root, '.github', 'workflows', 'docker-compose-ci.yml');
@@ -150,7 +163,7 @@ test('rejects a Docker build action that produces an image outside the scan inve
     const actionPath = join(root, '.github', 'actions', 'build-kafka-test-image', 'action.yml');
     const action = readFileSync(actionPath, 'utf8');
     const changedAction = action.replace(
-      'fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3',
+      'fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r4',
       'fdp-local/kafka:4.4.0-unreviewed',
     );
     assert.notEqual(changedAction, action, 'expected to locate the Kafka build tag');

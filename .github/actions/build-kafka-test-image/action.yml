@@ -50,7 +50,7 @@ runs:
         pull: true
         no-cache: true
         provenance: false
-        tags: fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3
+        tags: fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r4
 
     - name: Preserve Buildx metadata and load the exported artifact
       shell: bash
@@ -70,7 +70,7 @@ runs:
         KAFKA_BUILD_DIGEST: ${{ steps.build-kafka.outputs.digest }}
         KAFKA_BUILD_METADATA_JSON: ${{ steps.build-kafka.outputs.metadata }}
         KAFKA_OCI_ARCHIVE_PATH: target/kafka-test-image/image.oci.tar
-        KAFKA_IMAGE_REF: fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3
+        KAFKA_IMAGE_REF: fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r4
       run: node scripts/security/run-security-gate.mjs kafka-image-proof
 
     - name: Preserve producer identity alongside the immutable OCI artifact

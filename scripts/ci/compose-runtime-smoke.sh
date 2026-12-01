@@ -28,9 +28,7 @@ elif [[ "$variant" == "full-security-hardened" ]]; then
   )
 fi
 
-if [[ "${KAFKA_PRELOADED_IMAGE:-false}" == "true" ]]; then
-  KAFKA_RUNTIME_EXPECTED_PROJECT="$project" node scripts/security/run-security-gate.mjs kafka-runtime-preflight "$project"
-fi
+KAFKA_RUNTIME_EXPECTED_PROJECT="$project" node scripts/security/run-security-gate.mjs kafka-runtime-preflight "$project"
 
 services=(mongodb redis kafka ml-inference-service audit-trust-authority transaction-ingest-service feature-enricher-service alert-service analyst-console-ui)
 health_services=(ml-inference-service audit-trust-authority transaction-ingest-service feature-enricher-service alert-service analyst-console-ui)

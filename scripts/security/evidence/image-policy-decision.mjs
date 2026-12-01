@@ -1,9 +1,10 @@
-import { BLOCKING_SEVERITIES, ALL_SEVERITIES, TRIVY_VERSION, validateTrivyVulnerabilityRecord } from '../scanners/trivy-vulnerability-report.mjs';
+import { BLOCKING_SEVERITIES, ALL_SEVERITIES, TRIVY_VERSION } from '../scanners/trivy-vulnerability-report.mjs';
 import { SECURITY_POLICY } from '../config/policy.mjs';
 import { normalizeTrivyDatabaseMetadata, parseTrivyTimestamp } from './trivy-database-metadata.mjs';
 import { parseDockerImageInspect } from './image-identity.mjs';
 import { verifyCycloneDxDocument } from './image-evidence-integrity.mjs';
-import { imageSbomIdentityBindings, isImageSbomIdentityProperty } from './image-sbom-identity.mjs';
+import { inspectTrivyImageEvidence, verifyRawBoundImageSbom } from './image-report-contract.mjs';
+import { resolveImageScanContract } from './image-scan-contract.mjs';
 
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
@@ -26,13 +27,21 @@ export function evaluateImagePolicyDecision({
   };
   for (const name of ['imageEvidence', 'trivy', 'sbom', 'sbomBinding', 'identityRecheck', 'scanResult']) requireSuccess(name);
 
-  const blockingCounts = Object.fromEntries(BLOCKING_SEVERITIES.map((severity) => [severity, 0]));
-  const severityCounts = Object.fromEntries(ALL_SEVERITIES.map((severity) => [severity, 0]));
+  let blockingCounts = Object.fromEntries(BLOCKING_SEVERITIES.map((severity) => [severity, 0]));
+  let severityCounts = Object.fromEntries(ALL_SEVERITIES.map((severity) => [severity, 0]));
+  let scanContract = null;
+  try {
+    scanContract = resolveImageScanContract(expected);
+  } catch (error) {
+    fail(error.message, true);
+  }
   const validExpected = SHA.test(expected.testedGitSha ?? '')
     && /^[1-9][0-9]*$/.test(String(expected.runId ?? ''))
     && /^[1-9][0-9]*$/.test(String(expected.runAttempt ?? ''))
     && typeof expected.imageRef === 'string' && expected.imageRef.length > 0
-    && typeof expected.imagePlatform === 'string' && expected.imagePlatform.length > 0;
+    && typeof expected.imagePlatform === 'string' && expected.imagePlatform.length > 0
+    && typeof expected.logicalName === 'string' && expected.logicalName.length > 0
+    && typeof expected.source === 'string' && expected.source.length > 0;
   if (!validExpected) fail('Expected run, attempt, tested SHA, image reference, or platform is missing or malformed.', true);
 
   if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) {
@@ -65,7 +74,6 @@ export function evaluateImagePolicyDecision({
   }
 
   let reportValid = false;
-  let javaPackagesPresent = false;
   if (!trivyReport || typeof trivyReport !== 'object' || Array.isArray(trivyReport)) {
     fail('Trivy image report is missing or malformed.', true);
   } else {
@@ -79,40 +87,18 @@ export function evaluateImagePolicyDecision({
     } else {
       reportValid = true;
     }
-    let packageCount = 0;
-    for (const [resultIndex, result] of (Array.isArray(trivyReport.Results) ? trivyReport.Results : []).entries()) {
-      if (!result || typeof result !== 'object' || Array.isArray(result)
-        || typeof result.Target !== 'string' || result.Target.length === 0
-        || !Array.isArray(result.Packages)
-        || (result.Vulnerabilities !== undefined && !Array.isArray(result.Vulnerabilities))) {
-        fail(`Trivy report contains malformed scan result ${resultIndex}.`, true);
-        continue;
-      }
-      for (const pkg of result.Packages) {
-        if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)
-          || typeof pkg.Name !== 'string' || pkg.Name.length === 0
-          || typeof pkg.Version !== 'string' || pkg.Version.length === 0) {
-          fail(`Trivy package inventory contains a malformed package in result ${resultIndex}.`, true);
-        } else {
-          packageCount += 1;
-        }
-      }
-      if (result.Class === 'lang-pkgs' && typeof result.Type === 'string' && result.Type.toLowerCase() === 'jar') {
-        javaPackagesPresent ||= result.Packages.length > 0;
-      }
-      for (const [findingIndex, finding] of (result.Vulnerabilities ?? []).entries()) {
-        try {
-          validateTrivyVulnerabilityRecord(finding, `image result ${resultIndex} finding ${findingIndex}`);
-          severityCounts[finding.Severity] += 1;
-          if (Object.hasOwn(blockingCounts, finding.Severity)) blockingCounts[finding.Severity] += 1;
-        } catch (error) {
-          fail(error.message, true);
-        }
-      }
-    }
-    if (packageCount === 0) fail('Trivy image report contains no resolved package inventory.', true);
     if (!Number.isFinite(parseTrivyTimestamp(trivyReport.CreatedAt))) fail('Trivy image report has no valid CreatedAt timestamp.', true);
   }
+  const trivyInspection = inspectTrivyImageEvidence({
+    results: trivyReport?.Results,
+    rawSbom,
+    contract: scanContract,
+    description: 'image',
+  });
+  for (const message of trivyInspection.failures) fail(message, true);
+  severityCounts = trivyInspection.severityCounts;
+  blockingCounts = trivyInspection.blockingCounts;
+  const javaPackagesPresent = trivyInspection.javaPackagesPresent;
 
   const scan = scanResult?.scanner;
   if (!scanResult || scan?.name !== 'trivy' || scan.version !== `v${TRIVY_VERSION}`
@@ -140,22 +126,13 @@ export function evaluateImagePolicyDecision({
     fail('Raw CycloneDX SBOM is missing or malformed.', true);
   } else {
     verifyCycloneDxDocument(rawSbom, 'Raw image', sbomFailures);
-    const rawProperties = Array.isArray(rawSbom.metadata?.properties) ? rawSbom.metadata.properties : [];
-    if (rawProperties.some((property) => isImageSbomIdentityProperty(property?.name))) {
-      sbomFailures.push('Raw image SBOM contains derived image identity properties.');
-    }
   }
   if (!boundSbom || typeof boundSbom !== 'object' || Array.isArray(boundSbom)) {
     fail('Identity-bound CycloneDX SBOM is missing or malformed.', true);
   } else {
     verifyCycloneDxDocument(boundSbom, 'Bound image', sbomFailures);
-    if (evidence) {
-      for (const [name, value] of imageSbomIdentityBindings(evidence)) {
-        const matches = (boundSbom.metadata?.properties ?? []).filter((property) => property?.name === name);
-        if (matches.length !== 1 || matches[0]?.value !== value) sbomFailures.push(`Bound image SBOM has missing or mismatched ${name}.`);
-      }
-    }
   }
+  verifyRawBoundImageSbom(rawSbom, boundSbom, evidence, 'Image', sbomFailures);
   for (const message of sbomFailures) fail(message, true);
 
   const databaseChecks = [

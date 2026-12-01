@@ -7,7 +7,7 @@ const makeContainer = ({ service = 'kafka', state = {}, extraConfig = {} } = {})
   Id: 'a'.repeat(64),
   Image: `sha256:${'b'.repeat(64)}`,
   Config: {
-    Image: 'fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3',
+    Image: 'fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r4',
     Labels: {
       'com.docker.compose.service': service,
       'com.docker.compose.project': expectedProject,
@@ -27,7 +27,7 @@ test('projects only sanitized identity and state from one raw Docker inspect res
   assert.deepEqual(projection, {
     id: 'a'.repeat(64),
     imageId: `sha256:${'b'.repeat(64)}`,
-    configuredImageRef: 'fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3',
+    configuredImageRef: 'fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r4',
     service: 'kafka',
     project: expectedProject,
     state: { status: 'running', exitCode: 0, running: true, health: null },

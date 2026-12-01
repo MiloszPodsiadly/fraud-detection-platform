@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { SECURITY_POLICY } from '../config/policy.mjs';
+import { parsePackageUrl } from './package-url.mjs';
 
 export function sha256File(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex');
@@ -30,6 +31,10 @@ export function verifyCycloneDxDocument(sbom, description, failures) {
   const failUnless = (condition, message) => {
     if (!condition) failures.push(message);
   };
+  if (!sbom || typeof sbom !== 'object' || Array.isArray(sbom)) {
+    failures.push(`${description}: image SBOM is not a populated CycloneDX JSON document.`);
+    return;
+  }
   failUnless(sbom.bomFormat === SECURITY_POLICY.formats.imageSbomBomFormat
     && typeof sbom.specVersion === 'string'
     && /^1\.[0-9]+$/.test(sbom.specVersion)
@@ -46,6 +51,17 @@ export function verifyCycloneDxDocument(sbom, description, failures) {
   const tools = sbom.metadata?.tools?.components;
   failUnless(Array.isArray(tools) && tools.some((tool) => tool?.name === 'syft' && typeof tool.version === 'string'),
     `${description}: CycloneDX metadata does not identify the Syft generator.`);
+  if (sbom.metadata && typeof sbom.metadata === 'object' && !Array.isArray(sbom.metadata)) {
+    const properties = sbom.metadata.properties;
+    failUnless(properties === undefined || Array.isArray(properties),
+      `${description}: CycloneDX metadata properties are malformed.`);
+    for (const [index, property] of (Array.isArray(properties) ? properties : []).entries()) {
+      failUnless(property && typeof property === 'object' && !Array.isArray(property)
+        && typeof property.name === 'string' && property.name.length > 0
+        && typeof property.value === 'string',
+      `${description}: CycloneDX metadata property ${index} is malformed.`);
+    }
+  }
   const bomRefs = new Set();
   for (const component of Array.isArray(sbom.components) ? sbom.components : []) {
     const hasComponentIdentity = component && typeof component.name === 'string' && component.name.length > 0
@@ -53,14 +69,19 @@ export function verifyCycloneDxDocument(sbom, description, failures) {
       && typeof component['bom-ref'] === 'string' && component['bom-ref'].length > 0;
     failUnless(hasComponentIdentity, `${description}: image SBOM has an incomplete component identity.`);
     if (component?.type === 'library') {
-      failUnless(typeof component.version === 'string' && component.version.length > 0
-        && typeof component.purl === 'string' && component.purl.startsWith(SECURITY_POLICY.formats.packageUrlPrefix),
+      failUnless(typeof component.version === 'string' && component.version.length > 0,
       `${description}: image SBOM has an incomplete package component identity.`);
+      failUnless(typeof component.purl === 'string' && component.purl.length > 0,
+        `${description}: image SBOM has an incomplete package component identity.`);
+      if (typeof component.purl === 'string' && component.purl.length > 0) {
+        failUnless(parsePackageUrl(component.purl) !== null,
+          `${description}: image SBOM package component has a malformed package URL.`);
+      }
     } else if (component?.type === 'operating-system') {
       failUnless(typeof component.version === 'string' && component.version.length > 0,
         `${description}: image SBOM operating-system component has no version.`);
     } else if (component && Object.hasOwn(component, 'purl')) {
-      failUnless(typeof component.purl === 'string' && component.purl.startsWith(SECURITY_POLICY.formats.packageUrlPrefix),
+      failUnless(parsePackageUrl(component.purl) !== null,
         `${description}: image SBOM component has a malformed package URL.`);
     }
     if (typeof component?.['bom-ref'] !== 'string') continue;

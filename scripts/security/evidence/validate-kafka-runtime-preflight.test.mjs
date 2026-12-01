@@ -44,10 +44,39 @@ test('keeps non-preloaded local Compose mode independent of CI producer evidence
   assert.deepEqual(validateKafkaRuntimePreflight({ KAFKA_PRELOADED_IMAGE: 'false' }, project), {
     mode: 'local-build', requestedProject: project,
   });
+  assert.deepEqual(validateKafkaRuntimePreflight({}, project), {
+    mode: 'local-build', requestedProject: project,
+  });
+});
+
+test('requires a verified preloaded image when the workflow contract says CI must use it', () => {
+  assert.throws(
+    () => validateKafkaRuntimePreflight({ FDP_REQUIRE_PRELOADED_KAFKA: 'true' }, project),
+    /KAFKA_PRELOADED_IMAGE/,
+  );
+  assert.throws(
+    () => validateKafkaRuntimePreflight({ FDP_REQUIRE_PRELOADED_KAFKA: 'true', KAFKA_PRELOADED_IMAGE: 'false' }, project),
+    /KAFKA_PRELOADED_IMAGE/,
+  );
+  assert.throws(
+    () => validateKafkaRuntimePreflight({ KAFKA_PRELOADED_IMAGE: 'maybe' }, project),
+    /exactly true or false/,
+  );
+  assert.equal(validateKafkaRuntimePreflight(environment({ FDP_REQUIRE_PRELOADED_KAFKA: 'true' }), project).mode, 'preloaded-image');
+});
+
+test('rejects malformed CI preloaded-image requirement flags instead of falling back to local build mode', () => {
+  for (const value of ['yes', 'TRUE', '1', '']) {
+    assert.throws(
+      () => validateKafkaRuntimePreflight({ FDP_REQUIRE_PRELOADED_KAFKA: value }, 'fdp-ci'),
+      /FDP_REQUIRE_PRELOADED_KAFKA must be exactly true or false/i,
+    );
+  }
 });
 
 test('runtime smoke binds the generated project at preflight and evidence boundaries before starting services', () => {
   const script = readFileSync(new URL('../../ci/compose-runtime-smoke.sh', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const workflow = readFileSync(new URL('../../../.github/workflows/docker-compose-ci.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const composeProject = script.indexOf('project="fdp86-${variant}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-${COMPOSE_SMOKE_ID:-$$}"');
   const preflight = script.indexOf('KAFKA_RUNTIME_EXPECTED_PROJECT="$project" node scripts/security/run-security-gate.mjs kafka-runtime-preflight "$project"');
   const localStartup = script.indexOf('up --build -d "${services[@]}"');
@@ -55,7 +84,9 @@ test('runtime smoke binds the generated project at preflight and evidence bounda
   const evidence = script.indexOf('node scripts/security/run-security-gate.mjs kafka-runtime-evidence');
   const evidenceProjectBinding = script.lastIndexOf('KAFKA_RUNTIME_EXPECTED_PROJECT="$project"', evidence);
   assert.ok(composeProject >= 0 && preflight > composeProject);
+  assert.equal((script.match(/^KAFKA_RUNTIME_EXPECTED_PROJECT="\$project" node scripts\/security\/run-security-gate\.mjs kafka-runtime-preflight "\$project"$/gm) ?? []).length, 1);
   assert.ok(localStartup < 0 || preflight < localStartup);
   assert.ok(preloadedStartup < 0 || preflight < preloadedStartup);
   assert.ok(evidence > preflight && evidenceProjectBinding >= 0 && evidence - evidenceProjectBinding < 100);
+  assert.equal((workflow.match(/FDP_REQUIRE_PRELOADED_KAFKA: "true"/g) ?? []).length, 3);
 });

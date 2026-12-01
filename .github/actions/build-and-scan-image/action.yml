@@ -4,6 +4,9 @@ inputs:
   source:
     description: Image source, either buildx or registry.
     required: true
+  logical-name:
+    description: Logical image name from the authoritative image inventory.
+    required: true
   image-ref:
     description: Exact image reference to build or pull and scan.
     required: true
@@ -85,6 +88,8 @@ runs:
     - name: Scan image and record evidence
       uses: ./.github/actions/scan-built-image
       with:
+        logical-name: ${{ inputs.logical-name }}
+        source: ${{ inputs.source }}
         image-ref: ${{ inputs.image-ref }}
         build-digest: ${{ steps.build-image.outputs.digest }}
         build-metadata: ${{ steps.build-image.outputs.metadata }}

@@ -27,7 +27,7 @@ function fixture({ severity, emptyInventory = false, database = timestamp } = {}
     imageIdDigest: imageId,
     scannedImageDigest: imageId,
     dockerEngineId: imageId,
-    dockerEngineIdKind: 'config-digest',
+    dockerImageIdKind: 'config-digest',
     dockerEngineConfigDigest: imageId,
     dockerEngineDescriptorDigest: null,
     dockerEngineDescriptorConfigDigest: null,
@@ -114,6 +114,7 @@ function fixture({ severity, emptyInventory = false, database = timestamp } = {}
   const expected = {
     testedGitSha, runId: '12345', runAttempt: '1',
     imageRef: imageEvidence.imageRef, imagePlatform: imageEvidence.imagePlatform,
+    logicalName: 'testcontainers-alpine', source: 'registry',
   };
   const outcomes = {
     imageEvidence: 'success', trivy: 'success', sbom: 'success', sbomBinding: 'success',
@@ -153,6 +154,31 @@ test('an empty package inventory fails closed', () => {
   const result = evaluateImagePolicyDecision(fixture({ emptyInventory: true }).input);
   assert.equal(result.policyDecision, 'FAIL');
   assert.match(result.failures.join('\n'), /no resolved package inventory/);
+});
+
+test('a versionless external package and malformed package URL fail closed', () => {
+  const missingVersion = structuredClone(fixture().input);
+  delete missingVersion.trivyReport.Results[0].Packages[0].Version;
+  const missingVersionResult = evaluateImagePolicyDecision(missingVersion);
+  assert.equal(missingVersionResult.policyDecision, 'FAIL');
+  assert.match(missingVersionResult.failures.join('\n'), /malformed package identity/i);
+
+  const invalidPurl = structuredClone(fixture().input);
+  invalidPurl.trivyReport.Results[0].Packages[0].Identifier = { PURL: 'pkg:broken' };
+  const invalidPurlResult = evaluateImagePolicyDecision(invalidPurl);
+  assert.equal(invalidPurlResult.policyDecision, 'FAIL');
+  assert.match(invalidPurlResult.failures.join('\n'), /invalid package URL/i);
+});
+
+test('raw and bound SBOMs must differ only by verified image identity properties', () => {
+  const input = structuredClone(fixture().input);
+  input.boundSbom.components[0].version = '9.9.9';
+  input.artifactHashes.boundSbom = sha(serialize(input.boundSbom));
+  input.scanResult.artifactSha256.sbomBound = input.artifactHashes.boundSbom;
+  const result = evaluateImagePolicyDecision(input);
+  assert.equal(result.policyDecision, 'FAIL');
+  assert.equal(result.evidenceIntegrity.outcome, 'failure');
+  assert.match(result.failures.join('\n'), /changed raw Syft SBOM evidence/i);
 });
 
 test('unknown and malformed vulnerability records fail closed', () => {

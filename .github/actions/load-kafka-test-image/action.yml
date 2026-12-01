@@ -75,7 +75,7 @@ runs:
         KAFKA_PRODUCER_EVIDENCE_PATH: target/kafka-shared-image/producer-evidence.json
         KAFKA_PRODUCER_ARTIFACT_ID: ${{ inputs.artifact-id }}
         KAFKA_PRODUCER_ATTEMPT: ${{ inputs.producer-attempt }}
-        KAFKA_IMAGE_REF: fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r3
+        KAFKA_IMAGE_REF: fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r4
         METADATA_PATH: target/kafka-shared-image/buildx-metadata.json
         DIGEST_PATH: target/kafka-shared-image/buildx-digest.txt
       run: |

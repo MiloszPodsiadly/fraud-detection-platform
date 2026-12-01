@@ -130,9 +130,9 @@ test('accepts a containerd Engine manifest ID when its descriptor binds the Buil
         mediaType: 'application/vnd.oci.image.manifest.v1+json',
         annotations: {
           'config.digest': configDigest,
-          'io.containerd.image.name': 'docker.io/apache/kafka:4.4.0-temurin-25.0.5.1_2-r3',
+          'io.containerd.image.name': 'docker.io/apache/kafka:4.4.0-temurin-25.0.5.1_2-r4',
           'org.opencontainers.image.created': '2026-11-28T13:08:29Z',
-          'org.opencontainers.image.ref.name': '4.4.0-temurin-25.0.5.1_2-r3',
+          'org.opencontainers.image.ref.name': '4.4.0-temurin-25.0.5.1_2-r4',
         },
       },
       RepoDigests: [`fdp-local/kafka@${manifestDigest}`],

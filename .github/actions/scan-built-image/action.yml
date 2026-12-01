@@ -5,6 +5,12 @@ outputs:
     description: Actual Docker Engine image ID used as the immutable scanner input.
     value: ${{ steps.image-evidence.outputs.image-id-digest }}
 inputs:
+  logical-name:
+    description: Logical image name from the authoritative image inventory or a reviewed historical scan contract.
+    required: true
+  source:
+    description: Authoritative image source, either buildx or registry.
+    required: true
   image-ref:
     description: Image reference loaded into the Docker daemon.
     required: true
@@ -173,6 +179,8 @@ runs:
         GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
         EXPECTED_IMAGE_REF: ${{ inputs.image-ref }}
         EXPECTED_PLATFORM: ${{ inputs.expected-platform || steps.security-policy.outputs.image_platform }}
+        EXPECTED_LOGICAL_NAME: ${{ inputs.logical-name }}
+        EXPECTED_SOURCE: ${{ inputs.source }}
         IMAGE_EVIDENCE_OUTCOME: ${{ steps.image-evidence.outcome }}
         TRIVY_OUTCOME: ${{ steps.trivy-scan.outcome }}
         SBOM_OUTCOME: ${{ steps.image-sbom.outcome }}

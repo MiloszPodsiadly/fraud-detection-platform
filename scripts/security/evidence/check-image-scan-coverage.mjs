@@ -20,12 +20,16 @@ const inventoryNodeBuilder = scanInventory.recipes.nodeBuilder;
 const localKafkaImage = imageEntry("infrastructure", "apache-kafka-runtime")?.imageRef;
 const localNodeBuilderImage = imageEntry("services", "node-builder")?.imageRef;
 const nodeBuilderBaseImage = inventoryNodeBuilder?.baseImage;
+const nginxRuntimeBaseImage = scanInventory.recipes.nginxRuntime?.baseImage;
 const kafkaDockerAssetsImage = inventoryKafka?.dockerAssetsImage;
+const kafkaJavaBaseImage = inventoryKafka?.javaBaseImage;
 const buildkitBuilderImage = scanInventory.recipes.buildkitBuilderImage;
 const kafkaDistributionSha512 = inventoryKafka?.distributionSha512;
 const kafkaCompressionJars = inventoryKafka?.compressionJars ?? [];
 if (![localKafkaImage, localNodeBuilderImage, nodeBuilderBaseImage, kafkaDockerAssetsImage, buildkitBuilderImage]
   .every((value) => typeof value === "string" && value.length > 0)
+  || !digestPattern.test(nginxRuntimeBaseImage ?? "")
+  || !digestPattern.test(kafkaJavaBaseImage ?? "")
   || !/^[a-f0-9]{128}$/.test(kafkaDistributionSha512 ?? "")) {
   throw new Error(`${scanInventoryPath}: image recipes or release integrity values are incomplete.`);
 }
@@ -367,6 +371,17 @@ for (const entry of imageEntries) {
       }
       scannedImages.add(imageRef);
       expectedSource = "buildx-loaded-image";
+    } else if (["nginx-runtime", "temurin-kafka-runtime"].includes(logicalName)) {
+      const expectedImage = `fdp-local/${logicalName}:${githubShaExpression}`;
+      const expectedDockerfile = logicalName === "nginx-runtime"
+        ? "deployment/Dockerfile.frontend"
+        : "deployment/Dockerfile.kafka";
+      if (entry.source !== "buildx" || imageRef !== expectedImage
+        || entry.dockerfile !== expectedDockerfile || entry.target !== logicalName || entry["build-args"]) {
+        failures.push(`${logicalName} must be built and scanned from its reviewed runtime target.`);
+      }
+      scannedImages.add(imageRef);
+      expectedSource = "buildx-loaded-image";
     } else {
       if (entry.source !== "registry" || !digestPattern.test(imageRef)
         || entry.dockerfile || entry.target || entry["build-args"]) {
@@ -407,6 +422,12 @@ for (const serviceName of serviceNames) {
 }
 const kafkaDockerfilePath = "deployment/Dockerfile.kafka";
 const kafkaDockerfileLines = fs.readFileSync(kafkaDockerfilePath, "utf8").split(/\r?\n/);
+const kafkaStages = kafkaDockerfileLines.filter((line) => /^FROM\s/i.test(line));
+if (!kafkaStages.includes(`FROM ${kafkaJavaBaseImage} AS temurin-kafka-runtime`)
+  || !kafkaStages.includes("FROM temurin-kafka-runtime AS kafka-artifact")
+  || kafkaStages.at(-1) !== "FROM temurin-kafka-runtime AS runtime") {
+  failures.push(`${kafkaDockerfilePath}: download and runtime stages must inherit the same scanned Temurin base.`);
+}
 const kafkaComposePath = "deployment/docker-compose.yml";
 const kafkaCompose = fs.readFileSync(kafkaComposePath, "utf8");
 const composeKafkaImages = [...kafkaCompose.matchAll(/^\s+image:\s+(fdp-local\/kafka:\S+)\s*$/gm)]
@@ -485,6 +506,11 @@ if (!kafkaDockerfile.includes("source=/etc/kafka/docker,target=/mnt/kafka-docker
 
 const frontendDockerfilePath = "deployment/Dockerfile.frontend";
 const frontendDockerfile = fs.readFileSync(frontendDockerfilePath, "utf8");
+const frontendStages = frontendDockerfile.split(/\r?\n/).filter((line) => /^FROM\s/i.test(line));
+if (!frontendStages.includes(`FROM ${nginxRuntimeBaseImage} AS nginx-runtime`)
+  || frontendStages.at(-1) !== "FROM nginx-runtime AS console") {
+  failures.push(`${frontendDockerfilePath}: the console must inherit the scanned NGINX runtime target and its pinned base.`);
+}
 const npmTarballSha256 = inventoryNodeBuilder.npmTarballSha256;
 const nodeBuilderEntry = imageEntries.find((entry) => entry["image-ref"] === localNodeBuilderImage);
 if (nodeBuilderEntry?.source !== "buildx"
@@ -510,6 +536,18 @@ for (const [image, origins] of sourceImages) {
   if (image === nodeBuilderBaseImage) {
     if (origins.some((origin) => origin !== frontendDockerfilePath) || !nodeBuilderEntry) {
       failures.push(`${origins.join(", ")}: Node base must be covered by the scanned patched node-builder target`);
+    }
+    continue;
+  }
+  if (image === nginxRuntimeBaseImage) {
+    if (origins.length !== 1 || origins[0] !== frontendDockerfilePath || !externalNames.has("nginx-runtime")) {
+      failures.push(`${origins.join(", ")}: NGINX base must only feed the separately scanned console runtime target.`);
+    }
+    continue;
+  }
+  if (image === kafkaJavaBaseImage) {
+    if (origins.length !== 1 || origins[0] !== kafkaDockerfilePath || !externalNames.has("temurin-kafka-runtime")) {
+      failures.push(`${origins.join(", ")}: Temurin base must only feed the separately scanned Kafka runtime target.`);
     }
     continue;
   }

@@ -231,9 +231,10 @@ function useRegistryImage(fixture, sourceIsIndex = true) {
   const registryImageRef = `${repository}@${sourceDigest}`;
   fixture.inventory.expectedArtifacts[0] = {
     ...fixture.inventory.expectedArtifacts[0],
+    logicalName: 'maven-builder',
     imageRef: registryImageRef,
     source: 'registry-pinned',
-    expectedScanCategories: expectedScanCategories({ logicalName: 'alert-service', source: 'registry-pinned' }),
+    expectedScanCategories: expectedScanCategories({ logicalName: 'maven-builder', source: 'registry-pinned' }),
   };
   fixture.evidence.imageRef = registryImageRef;
   Object.assign(fixture.evidence, {
@@ -412,6 +413,8 @@ function runValidator(mutate = () => {}) {
           runAttempt,
           imageRef: fixture.inventory.expectedArtifacts[0].imageRef,
           imagePlatform: fixture.inventory.expectedArtifacts[0].expectedPlatform,
+          logicalName: fixture.inventory.expectedArtifacts[0].logicalName,
+          source: fixture.inventory.expectedArtifacts[0].source,
         },
         outcomes: {
           imageEvidence: 'success',
@@ -622,6 +625,22 @@ test('rejects a Trivy report for a different immutable image reference', () => {
   assert.match(result.stderr, /scanner input/i);
 });
 
+test('producer and aggregator reject versionless packages, malformed PURLs, and changed bound SBOM content', () => {
+  const missingVersion = runValidator((fixture) => { delete fixture.trivy.Results[0].Packages[0].Version; });
+  assert.notEqual(missingVersion.status, 0);
+  assert.match(missingVersion.stderr, /malformed package identity/i);
+
+  const malformedPurl = runValidator((fixture) => {
+    fixture.trivy.Results[0].Packages[0].Identifier.PURL = 'pkg:broken';
+  });
+  assert.notEqual(malformedPurl.status, 0);
+  assert.match(malformedPurl.stderr, /invalid package URL/i);
+
+  const changedSbom = runValidator((fixture) => { fixture.boundSbom.components[0].version = '9.9.9'; });
+  assert.notEqual(changedSbom.status, 0);
+  assert.match(changedSbom.stderr, /changed raw Syft SBOM evidence/i);
+});
+
 test('rejects empty Trivy results when OS and application package categories are expected', () => {
   const result = runValidator((fixture) => { fixture.trivy.Results = []; });
   assert.notEqual(result.status, 0);
@@ -690,15 +709,23 @@ test('rejects an image SBOM with incomplete package identity', () => {
   assert.match(result.stderr, /incomplete package component identity/i);
 });
 
+test('rejects a malformed SBOM package URL in aggregation', () => {
+  const result = runValidator((fixture) => {
+    fixture.rawSbom.components[1].purl = 'pkg:maven/%ZZ/alert-service-fixture@1.0.0';
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /malformed package URL/i);
+});
+
 test('records malformed CycloneDX structure as an artifact failure instead of crashing', () => {
   const result = runValidator((fixture) => { fixture.boundSbom = {}; });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /validation stopped safely after malformed artifact structure/i);
+  assert.match(result.stderr, /CycloneDX JSON document/i);
   const summary = JSON.parse(result.summary);
   assert.equal(summary.outcome, 'failure');
   assert.equal(summary.scanStatus, 'failure');
   assert.equal(summary.artifactDiagnostics[0].status, 'failure');
-  assert.match(summary.artifactDiagnostics[0].failures.join('\n'), /malformed artifact structure/i);
+  assert.match(summary.artifactDiagnostics[0].failures.join('\n'), /not a populated CycloneDX JSON document/i);
 });
 
 test('rejects a failed scanner outcome', () => {

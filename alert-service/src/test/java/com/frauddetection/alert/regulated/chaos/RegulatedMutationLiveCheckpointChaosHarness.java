@@ -127,7 +127,7 @@ public final class RegulatedMutationLiveCheckpointChaosHarness implements AutoCl
                 .withExposedPorts(8080)
                 .withEnv("REDIS_USERNAME", FraudPlatformContainers.redisAlertUsername())
                 .withEnv("REDIS_PASSWORD", FraudPlatformContainers.redisAlertPassword())
-                .withCommand(args.toArray(String[]::new));
+                .withCommand(fixtureApplicationCommand(args).toArray(String[]::new));
         try {
             Files.createDirectories(logDirectory);
         } catch (IOException exception) {
@@ -307,6 +307,17 @@ public final class RegulatedMutationLiveCheckpointChaosHarness implements AutoCl
         args.add("--logging.level.root=WARN");
         args.addAll(additionalArgs);
         return args;
+    }
+
+    static List<String> fixtureApplicationCommand(List<String> applicationArgs) {
+        List<String> command = new ArrayList<>(List.of(
+                "/usr/local/bin/exec-with-verified-temurin-java",
+                "-cp",
+                "/app/classes:/app/test-classes:/app/common-events-classes:/app/common-test-support-classes:/app/dependency/*",
+                "com.frauddetection.alert.AlertServiceApplication"
+        ));
+        command.addAll(applicationArgs);
+        return List.copyOf(command);
     }
 
     private JsonNode requestJson(HttpRequest request) {

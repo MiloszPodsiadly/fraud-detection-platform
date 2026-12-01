@@ -337,6 +337,8 @@ def validate_fdp37_workflow_contract(ci_workflow: Any) -> None:
     if scan.get("uses") != "./.github/actions/scan-built-image" or not isinstance(scan_with, dict):
         raise ValueError(f"{location}: FDP-37 image must use the identity-bound scan action")
     expected_scan = {
+        "logical-name": "fdp37-alert-service-image-security",
+        "source": "buildx",
         "image-ref": expected_build["tags"],
         "build-digest": "${{ steps.build-fdp37-image.outputs.digest }}",
         "build-metadata": "${{ steps.build-fdp37-image.outputs.metadata }}",
@@ -389,6 +391,30 @@ def validate_fdp37_workflow_contract(ci_workflow: Any) -> None:
         raise ValueError(f"{location}: scan, identity handoff, Kafka load, and proof must run in order")
 
 
+def validate_historical_maven_retry_contract(ci_workflow: Any) -> None:
+    """Keep the historical FDP-37/38/39/40 Maven proofs bounded and checksum-strict."""
+    jobs = ci_workflow.get("jobs") if isinstance(ci_workflow, dict) else None
+    if not isinstance(jobs, dict):
+        raise ValueError(".github/workflows/ci.yml: jobs mapping is missing")
+    required_steps = {
+        "fdp37-production-image-chaos": "Run FDP-37 production image chaos suite",
+        "fdp38-live-runtime-checkpoint-chaos": "Run FDP-38 live runtime checkpoint suite",
+        "fdp39-release-governance": "Run FDP-39 governance tests",
+        "fdp40-release-controls": "Run FDP-40 release controls tests",
+    }
+    command_prefix = "node scripts/security/scanners/run-maven-command-with-retries.mjs mvn -B -C "
+    for job_id, step_name in required_steps.items():
+        job = jobs.get(job_id)
+        steps = job.get("steps") if isinstance(job, dict) else None
+        if not isinstance(steps, list):
+            raise ValueError(f".github/workflows/ci.yml::{job_id}: Maven proof job steps are missing")
+        _, step = _find_exactly_one_step(steps, lambda item: item.get("name") == step_name, job_id)
+        if not str(step.get("run", "")).strip().startswith(command_prefix):
+            raise ValueError(
+                f".github/workflows/ci.yml::{job_id}: {step_name} must use bounded Maven retries and strict -C checksums"
+            )
+
+
 def validate_kafka_artifact_contract_from_files() -> None:
     policy_path = ROOT / "scripts" / "security" / "config" / "security-policy.json"
     try:
@@ -401,7 +427,9 @@ def validate_kafka_artifact_contract_from_files() -> None:
         load_unique_yaml(ROOT / ".github" / "workflows" / "docker-compose-ci.yml"),
         load_unique_yaml(ROOT / ".github" / "actions" / "workflow-artifact-identity" / "action.yml"),
     )
-    validate_fdp37_workflow_contract(load_unique_yaml(ROOT / ".github" / "workflows" / "ci.yml"))
+    ci_workflow = load_unique_yaml(ROOT / ".github" / "workflows" / "ci.yml")
+    validate_fdp37_workflow_contract(ci_workflow)
+    validate_historical_maven_retry_contract(ci_workflow)
 
 
 def find_actionlint() -> Path | str:

@@ -181,6 +181,8 @@ jobs:
 
       - name: Start services and verify health endpoints
         id: runtime-smoke
+        env:
+          FDP_REQUIRE_PRELOADED_KAFKA: "true"
         run: bash scripts/ci/compose-runtime-smoke.sh dev
 
       - name: Resolve dev Kafka runtime artifact name
@@ -228,6 +230,8 @@ jobs:
 
       - name: Start services and verify read-only application runtime
         id: runtime-smoke
+        env:
+          FDP_REQUIRE_PRELOADED_KAFKA: "true"
         run: bash scripts/ci/compose-runtime-smoke.sh app-hardening
 
       - name: Resolve app-hardening Kafka runtime artifact name
@@ -281,6 +285,8 @@ jobs:
 
       - name: Start official complete local security demonstration stack
         id: runtime-smoke
+        env:
+          FDP_REQUIRE_PRELOADED_KAFKA: "true"
         run: bash scripts/ci/compose-runtime-smoke.sh full-security-hardened
 
       - name: Resolve full-security Kafka runtime artifact name
@@ -611,6 +617,7 @@ jobs:
         uses: ./.github/actions/build-and-scan-image
         with:
           source: ${{ matrix.image.source }}
+          logical-name: ${{ matrix.image.logicalName }}
           image-ref: ${{ matrix.image.imageRef || format('{0}:{1}', matrix.image.repository, github.sha) }}
           dockerfile: ${{ matrix.image.dockerfile }}
           build-args: ${{ matrix.image.buildArgs }}
@@ -644,6 +651,7 @@ jobs:
         uses: ./.github/actions/build-and-scan-image
         with:
           source: ${{ matrix.image.source }}
+          logical-name: ${{ matrix.image.logicalName }}
           image-ref: ${{ matrix.image.imageRef || format('{0}:{1}', matrix.image.repository, github.sha) }}
           dockerfile: ${{ matrix.image.dockerfile }}
           build-args: ${{ matrix.image.buildArgs }}
@@ -681,6 +689,7 @@ jobs:
         uses: ./.github/actions/build-and-scan-image
         with:
           source: ${{ matrix.image.source }}
+          logical-name: ${{ matrix.image.logicalName }}
           image-ref: ${{ matrix.image.imageRef || format('{0}:{1}', matrix.image.repository, github.sha) }}
           dockerfile: ${{ matrix.image.dockerfile }}
           build-args: ${{ matrix.image.buildArgs }}
@@ -699,6 +708,8 @@ jobs:
         if: matrix.image.logicalName == 'apache-kafka-runtime'
         uses: ./.github/actions/scan-built-image
         with:
+          logical-name: ${{ matrix.image.logicalName }}
+          source: ${{ matrix.image.source }}
           image-ref: ${{ matrix.image.imageRef }}
           build-metadata-path: target/kafka-shared-image/buildx-metadata.json
           build-digest-path: target/kafka-shared-image/buildx-digest.txt

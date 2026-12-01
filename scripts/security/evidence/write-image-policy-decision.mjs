@@ -45,6 +45,8 @@ const decision = evaluateImagePolicyDecision({
     runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     imageRef: process.env.EXPECTED_IMAGE_REF,
     imagePlatform: process.env.EXPECTED_PLATFORM,
+    logicalName: process.env.EXPECTED_LOGICAL_NAME,
+    source: process.env.EXPECTED_SOURCE,
   },
   outcomes: {
     imageEvidence: process.env.IMAGE_EVIDENCE_OUTCOME,

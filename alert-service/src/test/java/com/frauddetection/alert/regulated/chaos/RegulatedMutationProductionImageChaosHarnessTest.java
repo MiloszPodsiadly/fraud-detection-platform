@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -12,6 +13,19 @@ class RegulatedMutationProductionImageChaosHarnessTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void productionImageCommandPreservesVerifiedJavaLauncherAndJarBeforeSpringArguments() {
+        assertThat(RegulatedMutationProductionImageChaosHarness.applicationCommand(
+                List.of("--spring.profiles.active=test", "--server.port=8080")))
+                .containsExactly(
+                        "/usr/local/bin/exec-with-verified-temurin-java",
+                        "-jar",
+                        "/app/app.jar",
+                        "--spring.profiles.active=test",
+                        "--server.port=8080"
+                );
+    }
 
     @Test
     void currentRequiredTransactionScenarioQualifiesBySemanticFields() throws Exception {

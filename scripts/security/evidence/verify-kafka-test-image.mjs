@@ -10,14 +10,16 @@ import { sanitizeDockerImageInspect } from './image-identity.mjs';
 import { verifyBuildxImageMetadata } from './verify-buildx-image-metadata.mjs';
 
 const KAFKA_RECIPE = IMAGE_SECURITY_INVENTORY.recipes.kafka;
-const KAFKA_JAVA_IMAGE = imageEntry('infrastructure', 'temurin-kafka-runtime')?.imageRef;
+const KAFKA_JAVA_IMAGE = KAFKA_RECIPE.javaBaseImage;
 const KAFKA_JAVA_VERSION = KAFKA_RECIPE.javaVersion;
 export const KAFKA_TEST_IMAGE = imageEntry('infrastructure', 'apache-kafka-runtime')?.imageRef;
 const IMAGE_PLATFORM = SECURITY_POLICY.platforms.image;
 const KAFKA_ARCHIVE_SHA512 = KAFKA_RECIPE.distributionSha512;
 const EXPECTED_RECIPE_INPUTS = [
   `FROM ${KAFKA_RECIPE.dockerAssetsImage} AS kafka-docker-assets`,
-  `FROM ${KAFKA_JAVA_IMAGE}`,
+  `FROM ${KAFKA_JAVA_IMAGE} AS temurin-kafka-runtime`,
+  'FROM temurin-kafka-runtime AS kafka-artifact',
+  'FROM temurin-kafka-runtime AS runtime',
   KAFKA_RECIPE.distributionUrl,
   KAFKA_ARCHIVE_SHA512,
   ...KAFKA_RECIPE.compressionJars.flatMap((jar) => [`${jar.name}-${jar.version}.jar`, jar.sha256]),

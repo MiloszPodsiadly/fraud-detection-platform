@@ -21,6 +21,7 @@ load_unique_yaml = validator_module.load_unique_yaml
 validate_composite_action = validator_module.validate_composite_action
 validate_kafka_artifact_contract = validator_module.validate_kafka_artifact_contract
 validate_fdp37_workflow_contract = validator_module.validate_fdp37_workflow_contract
+validate_historical_maven_retry_contract = validator_module.validate_historical_maven_retry_contract
 yaml = validator_module.yaml
 
 
@@ -234,6 +235,26 @@ class Fdp37WorkflowContractTest(unittest.TestCase):
         identity = next(step for step in steps if step.get("name") == "Record production-like image identity")
         identity["run"] = identity["run"].replace('>> "$GITHUB_ENV"', '>> "$GITHUB_OUTPUT"')
         with self.assertRaisesRegex(ValueError, "identity handoff"):
+            self.validate()
+
+
+class HistoricalMavenRetryWorkflowContractTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ci_workflow = load_unique_yaml(validator_module.ROOT / ".github/workflows/ci.yml")
+
+    def validate(self) -> None:
+        validate_historical_maven_retry_contract(self.ci_workflow)
+
+    def test_current_historical_proofs_use_bounded_checksum_strict_retries(self) -> None:
+        self.validate()
+
+    def test_rejects_missing_retry_wrapper_or_strict_checksums(self) -> None:
+        step = next(
+            step for step in self.ci_workflow["jobs"]["fdp38-live-runtime-checkpoint-chaos"]["steps"]
+            if step.get("name") == "Run FDP-38 live runtime checkpoint suite"
+        )
+        step["run"] = step["run"].replace("node scripts/security/scanners/run-maven-command-with-retries.mjs ", "")
+        with self.assertRaisesRegex(ValueError, "bounded Maven retries and strict -C checksums"):
             self.validate()
 
 

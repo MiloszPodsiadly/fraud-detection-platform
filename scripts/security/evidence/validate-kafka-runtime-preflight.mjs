@@ -5,7 +5,20 @@ import { SECURITY_POLICY } from '../config/policy.mjs';
 import { imageEntry } from '../config/image-inventory.mjs';
 
 export function validateKafkaRuntimePreflight(environment, requestedProject) {
-  if (environment.KAFKA_PRELOADED_IMAGE !== 'true') {
+  if (environment.FDP_REQUIRE_PRELOADED_KAFKA !== undefined
+    && environment.FDP_REQUIRE_PRELOADED_KAFKA !== 'true'
+    && environment.FDP_REQUIRE_PRELOADED_KAFKA !== 'false') {
+    throw new Error('FDP_REQUIRE_PRELOADED_KAFKA must be exactly true or false when provided.');
+  }
+  const preloadRequired = environment.FDP_REQUIRE_PRELOADED_KAFKA === 'true';
+  const preloadedImage = environment.KAFKA_PRELOADED_IMAGE;
+  if (preloadedImage !== undefined && preloadedImage !== 'true' && preloadedImage !== 'false') {
+    throw new Error('KAFKA_PRELOADED_IMAGE must be exactly true or false when provided.');
+  }
+  if (preloadRequired && preloadedImage !== 'true') {
+    throw new Error('Required preloaded Kafka image is missing before Compose startup: KAFKA_PRELOADED_IMAGE.');
+  }
+  if (!preloadRequired && preloadedImage !== 'true') {
     return { mode: 'local-build', requestedProject: requestedProject ?? null };
   }
   const imageRef = imageEntry('infrastructure', 'apache-kafka-runtime')?.imageRef;

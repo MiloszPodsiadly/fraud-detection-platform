@@ -1,3 +1,5 @@
+import { IMAGE_SECURITY_INVENTORY } from '../config/image-inventory.mjs';
+
 const javaApplicationImages = new Set([
   'transaction-ingest-service',
   'transaction-simulator-service',
@@ -46,4 +48,22 @@ export function expectedScanCategories({ logicalName, source }) {
 export function expectedPackageEcosystems({ logicalName }) {
   const imagePurpose = historicalApplicationImages.get(logicalName) ?? logicalName;
   return [...(languageEcosystems.get(imagePurpose) ?? [])];
+}
+
+export function resolveImageScanContract({ logicalName, source }) {
+  const normalizedSource = source === 'buildx-loaded-image' ? 'buildx'
+    : source === 'registry-pinned' ? 'registry' : source;
+  const inventoryEntry = Object.values(IMAGE_SECURITY_INVENTORY.groups).flat()
+    .find((entry) => entry.logicalName === logicalName && entry.source === normalizedSource);
+  const historicalBuildxImage = historicalApplicationImages.has(logicalName) && normalizedSource === 'buildx';
+  if ((!inventoryEntry && !historicalBuildxImage) || !['buildx', 'registry'].includes(normalizedSource)) {
+    throw new Error(`Image scan contract is not present in the authoritative inventory: ${String(logicalName)} (${String(source)}).`);
+  }
+  const scanSource = normalizedSource === 'buildx' ? 'buildx-loaded-image' : 'registry-pinned';
+  return Object.freeze({
+    logicalName,
+    source: normalizedSource,
+    expectedScanCategories: expectedScanCategories({ logicalName, source: scanSource }),
+    expectedPackageEcosystems: expectedPackageEcosystems({ logicalName }),
+  });
 }
