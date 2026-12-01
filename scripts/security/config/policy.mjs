@@ -150,6 +150,7 @@ export function securityPolicyOutputs(policy = SECURITY_POLICY) {
     docker_image_inspect_after_scan_file: files.dockerInspectAfterScan,
     image_scan_result_file: files.scanResult,
     trivy_image_file: files.trivy,
+    image_policy_decision_file: files.policyDecision,
     raw_image_sbom_file: files.rawSbom,
     bound_image_sbom_file: files.boundSbom,
     buildx_metadata_file: files.buildxMetadata,

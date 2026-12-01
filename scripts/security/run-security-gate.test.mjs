@@ -13,6 +13,7 @@ test("exposes known bounded phases for independent CI producers", () => {
   assert.ok(securityGatePhases().includes("pip-dependency-audit"));
   assert.ok(securityGatePhases().includes("npm-sbom-audit"));
   assert.ok(securityGatePhases().includes("platform-security-evidence"));
+  assert.match(securityGatePhase("kafka-runtime-preflight").file, /scripts[\\/]security[\\/]evidence[\\/]validate-kafka-runtime-preflight\.mjs$/);
   assert.match(securityGatePhase("maven-sbom-generation").file, /scripts[\\/]security[\\/]scanners[\\/]resolve-maven-for-trivy\.mjs$/);
   assert.equal(securityGatePhase("maven-sbom-generation").interpreter, undefined);
   assert.equal(securityGatePhase("not-a-phase"), null);

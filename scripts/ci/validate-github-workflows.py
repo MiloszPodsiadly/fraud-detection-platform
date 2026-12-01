@@ -284,6 +284,111 @@ def validate_kafka_artifact_contract(
         )
 
 
+def validate_fdp37_workflow_contract(ci_workflow: Any) -> None:
+    """Validate the FDP-37 image identity handoff and exact shared Kafka artifact selection."""
+    location = ".github/workflows/ci.yml::fdp37-production-image-chaos"
+    jobs = ci_workflow.get("jobs") if isinstance(ci_workflow, dict) else None
+    if not isinstance(jobs, dict):
+        raise ValueError(".github/workflows/ci.yml: jobs mapping is missing")
+    producer = jobs.get("kafka-test-image")
+    producer_outputs = producer.get("outputs") if isinstance(producer, dict) else None
+    if not isinstance(producer_outputs, dict) or producer_outputs.get("kafka_artifact_id") != "${{ steps.kafka-image.outputs.kafka_artifact_id }}":
+        raise ValueError(f"{location}: Kafka artifact ID must come from the approved producer action output")
+    if producer_outputs.get("producer_attempt") != "${{ github.run_attempt }}":
+        raise ValueError(f"{location}: producer attempt must be bound to the current workflow attempt")
+
+    job = jobs.get("fdp37-production-image-chaos")
+    steps = job.get("steps") if isinstance(job, dict) else None
+    if not isinstance(steps, list):
+        raise ValueError(f"{location}: FDP-37 steps are missing")
+    needs = job.get("needs")
+    needs = [needs] if isinstance(needs, str) else needs
+    if not isinstance(needs, list) or "kafka-test-image" not in needs:
+        raise ValueError(f"{location}: job must depend on the approved Kafka producer")
+
+    build_index, build = _find_exactly_one_step(steps, lambda step: step.get("id") == "build-fdp37-image", location)
+    if build.get("uses") != "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc":
+        raise ValueError(f"{location}: FDP-37 must use the pinned Buildx action")
+    build_with = build.get("with")
+    expected_build = {
+        "file": "deployment/Dockerfile.backend",
+        "tags": "fdp37-alert-service:${{ github.sha }}",
+        "outputs": "type=oci,dest=fdp37-image.oci.tar",
+        "platforms": "${{ steps.security-policy.outputs.image_platform }}",
+        "push": False,
+        "pull": True,
+        "provenance": False,
+    }
+    if not isinstance(build_with, dict) or any(build_with.get(key) != value for key, value in expected_build.items()):
+        raise ValueError(f"{location}: FDP-37 Buildx inputs must retain the expected base, trusted SHA tag, and OCI output")
+    if any(isinstance(step, dict) and str((step.get("with") or {}).get("file", ""))
+           == "deployment/Dockerfile.alert-service-fdp38-fixture" for step in steps):
+        raise ValueError(f"{location}: release fixture Dockerfile must not enter the FDP-37 image proof")
+
+    load_index, load = _find_exactly_one_step(
+        steps, lambda step: step.get("name") == "Load the exported FDP-37 OCI image", location,
+    )
+    if "docker load --input fdp37-image.oci.tar" not in str(load.get("run", "")):
+        raise ValueError(f"{location}: the verified FDP-37 Buildx OCI archive must be loaded")
+    scan_index, scan = _find_exactly_one_step(
+        steps, lambda step: step.get("name") == "Scan FDP-37 production-like image and save SBOM evidence", location,
+    )
+    scan_with = scan.get("with") if isinstance(scan, dict) else None
+    if scan.get("uses") != "./.github/actions/scan-built-image" or not isinstance(scan_with, dict):
+        raise ValueError(f"{location}: FDP-37 image must use the identity-bound scan action")
+    expected_scan = {
+        "image-ref": expected_build["tags"],
+        "build-digest": "${{ steps.build-fdp37-image.outputs.digest }}",
+        "build-metadata": "${{ steps.build-fdp37-image.outputs.metadata }}",
+        "oci-archive-path": "fdp37-image.oci.tar",
+    }
+    if any(scan_with.get(key) != value for key, value in expected_scan.items()):
+        raise ValueError(f"{location}: scan must bind the exact Buildx output tag, digest, metadata, and loaded archive")
+    if not build_index < load_index < scan_index:
+        raise ValueError(f"{location}: the exported image must be loaded once between build and scan")
+
+    identity_index, identity = _find_exactly_one_step(
+        steps, lambda step: step.get("name") == "Record production-like image identity", location,
+    )
+    identity_run = str(identity.get("run", ""))
+    identity_fragments = (
+        'IMAGE_REF="fdp37-alert-service:${GITHUB_SHA}"',
+        'IMAGE_ID="$(docker image inspect "$IMAGE_REF" --format \'{{.Id}}\')"',
+        'IMAGE_DIGEST_OR_ID="$(docker image inspect "$IMAGE_REF" --format \'{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}\')"',
+        "printf 'FDP37_ALERT_SERVICE_IMAGE=%s\\n' \"$IMAGE_REF\"",
+        "printf 'FDP37_ALERT_SERVICE_IMAGE_ID=%s\\n' \"$IMAGE_ID\"",
+        "printf 'FDP37_ALERT_SERVICE_IMAGE_DIGEST=%s\\n' \"$IMAGE_DIGEST_OR_ID\"",
+        '>> "$GITHUB_ENV"',
+    )
+    if any(fragment not in identity_run for fragment in identity_fragments):
+        raise ValueError(f"{location}: identity handoff must derive Docker inspect values from the trusted SHA tag and export them to GITHUB_ENV")
+
+    loader_index, loader = _find_exactly_one_step(
+        steps, lambda step: step.get("uses") == "./.github/actions/load-kafka-test-image", location,
+    )
+    loader_with = loader.get("with")
+    expected_loader = {
+        "artifact-id": "${{ needs.kafka-test-image.outputs.kafka_artifact_id }}",
+        "producer-attempt": "${{ needs.kafka-test-image.outputs.producer_attempt }}",
+    }
+    if not isinstance(loader_with, dict) or any(loader_with.get(key) != value for key, value in expected_loader.items()):
+        raise ValueError(f"{location}: Kafka consumer must use the exact approved producer artifact ID and same run attempt")
+
+    proof_index, proof = _find_exactly_one_step(
+        steps, lambda step: step.get("name") == "Run FDP-37 production image chaos suite", location,
+    )
+    proof_run = str(proof.get("run", ""))
+    proof_flags = (
+        "-Dfdp37.alert-service.image=${FDP37_ALERT_SERVICE_IMAGE}",
+        "-Dfdp37.alert-service.image-id=${FDP37_ALERT_SERVICE_IMAGE_ID}",
+        "-Dfdp37.alert-service.image-digest=${FDP37_ALERT_SERVICE_IMAGE_DIGEST}",
+    )
+    if any(flag not in proof_run for flag in proof_flags):
+        raise ValueError(f"{location}: FDP-37 tests must consume the verified GITHUB_ENV image identity")
+    if not scan_index < identity_index < loader_index < proof_index:
+        raise ValueError(f"{location}: scan, identity handoff, Kafka load, and proof must run in order")
+
+
 def validate_kafka_artifact_contract_from_files() -> None:
     policy_path = ROOT / "scripts" / "security" / "config" / "security-policy.json"
     try:
@@ -296,6 +401,7 @@ def validate_kafka_artifact_contract_from_files() -> None:
         load_unique_yaml(ROOT / ".github" / "workflows" / "docker-compose-ci.yml"),
         load_unique_yaml(ROOT / ".github" / "actions" / "workflow-artifact-identity" / "action.yml"),
     )
+    validate_fdp37_workflow_contract(load_unique_yaml(ROOT / ".github" / "workflows" / "ci.yml"))
 
 
 def find_actionlint() -> Path | str:

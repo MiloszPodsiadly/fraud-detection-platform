@@ -211,6 +211,7 @@ for (const expected of inventory.expectedArtifacts) {
   const dockerInspectPath = join(artifactDirectory, evidenceFiles.dockerInspect);
   const dockerInspectAfterPath = join(artifactDirectory, evidenceFiles.dockerInspectAfterScan);
   const resultPath = join(artifactDirectory, evidenceFiles.scanResult);
+  const policyDecisionPath = join(artifactDirectory, evidenceFiles.policyDecision);
   const trivyPath = join(artifactDirectory, evidenceFiles.trivy);
   const trivyDatabaseMetadataPath = join(artifactDirectory, evidenceFiles.trivyDatabaseMetadata);
   const trivyJavaDatabaseMetadataPath = join(artifactDirectory, evidenceFiles.trivyJavaDatabaseMetadata);
@@ -220,6 +221,7 @@ for (const expected of inventory.expectedArtifacts) {
   const dockerInspect = readJson(dockerInspectPath, `${expected.artifactName}/${evidenceFiles.dockerInspect}`);
   const dockerInspectAfter = readJson(dockerInspectAfterPath, `${expected.artifactName}/${evidenceFiles.dockerInspectAfterScan}`);
   const result = readJson(resultPath, `${expected.artifactName}/${evidenceFiles.scanResult}`);
+  const policyDecision = readJson(policyDecisionPath, `${expected.artifactName}/${evidenceFiles.policyDecision}`);
   const trivy = readJson(trivyPath, `${expected.artifactName}/${evidenceFiles.trivy}`);
   const trivyDatabaseMetadata = existsSync(trivyDatabaseMetadataPath)
     ? readJson(trivyDatabaseMetadataPath, `${expected.artifactName}/${evidenceFiles.trivyDatabaseMetadata}`) : null;
@@ -233,7 +235,7 @@ for (const expected of inventory.expectedArtifacts) {
   const registryIdentity = expected.source === 'registry-pinned'
     ? readJson(join(artifactDirectory, evidenceFiles.registryIdentity), `${expected.artifactName}/${evidenceFiles.registryIdentity}`)
     : null;
-  if (!evidence || !dockerInspect || !dockerInspectAfter || !result || !trivy || !rawSbom || !boundSbom
+  if (!evidence || !dockerInspect || !dockerInspectAfter || !result || !policyDecision || !trivy || !rawSbom || !boundSbom
     || (expected.source === 'buildx-loaded-image' && !buildxMetadata)
     || (expected.source === 'registry-pinned' && !registryIdentity)) continue;
 
@@ -436,6 +438,18 @@ for (const expected of inventory.expectedArtifacts) {
   }
   failUnless(result.scannerInputImageId === imageId,
     `${expected.artifactName}: recorded scanner input is not the immutable Docker image ID.`);
+  failUnless(policyDecision.schemaVersion === 1
+    && policyDecision.testedGitSha === expectedSha
+    && String(policyDecision.workflowRunId ?? '') === expectedRunId
+    && String(policyDecision.workflowRunAttempt ?? '') === expectedRunAttempt
+    && policyDecision.imageRef === expectedRef
+    && policyDecision.imagePlatform === expected.expectedPlatform
+    && policyDecision.imageIdentity?.imageIdDigest === imageId,
+  `${expected.artifactName}: image policy decision is missing or bound to another run or image.`);
+  failUnless(policyDecision.scannerExecution?.outcome === result.scanner?.outcome
+    && policyDecision.sbomGeneration?.outcome === result.sbom?.outcome
+    && policyDecision.sbomGeneration?.bindingOutcome === result.sbom?.bindingOutcome,
+  `${expected.artifactName}: image policy decision does not preserve scanner and SBOM execution outcomes.`);
 
   const expectedHashes = {
     evidence: sha256File(evidencePath),
@@ -453,6 +467,9 @@ for (const expected of inventory.expectedArtifacts) {
     failUnless(result.artifactSha256?.[name] === digest,
       `${expected.artifactName}: SHA-256 evidence for ${name} is missing or incorrect.`);
   }
+  failUnless(policyDecision.evidenceIntegrity?.outcome === 'success'
+    && policyDecision.evidenceIntegrity?.failures?.length === 0,
+  `${expected.artifactName}: producer policy decision reports invalid image evidence integrity.`);
 
   failUnless(result.testedGitSha === expectedSha && result.imageRef === expectedRef,
     `${expected.artifactName}: scan result does not match the expected revision and image reference.`);
@@ -541,6 +558,7 @@ for (const expected of inventory.expectedArtifacts) {
       `${expected.artifactName}: Trivy OS package scan has no detected OS identity.`);
   }
   const ecosystemEvidence = new Set();
+  const severityCounts = Object.fromEntries(SECURITY_POLICY.vulnerabilityPolicy.visibleSeverities.map((severity) => [severity, 0]));
   for (const [resultIndex, scanResult] of (trivyResults ?? []).entries()) {
     if (!scanResult || typeof scanResult !== 'object' || Array.isArray(scanResult)
       || typeof scanResult.Target !== 'string' || scanResult.Target.length === 0
@@ -574,6 +592,7 @@ for (const expected of inventory.expectedArtifacts) {
         failures.push(`${expected.artifactName}: ${error.message}`);
         continue;
       }
+      severityCounts[vulnerability.Severity] += 1;
       if (SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.includes(vulnerability?.Severity)) {
         failures.push(`${expected.artifactName}: Trivy reports ${vulnerability.Severity} ${vulnerability.VulnerabilityID ?? 'vulnerability'} in ${vulnerability.PkgName ?? 'an image package'}.`);
       }
@@ -621,6 +640,21 @@ for (const expected of inventory.expectedArtifacts) {
   failUnless(JSON.stringify(unboundRaw) === JSON.stringify(unboundBound),
     `${expected.artifactName}: identity binding changed raw Syft SBOM evidence outside the derived identity properties.`);
 
+  const blockingCounts = Object.fromEntries(SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.map((severity) => [
+    severity, severityCounts[severity],
+  ]));
+  for (const [severity, count] of Object.entries(severityCounts)) {
+    failUnless(policyDecision.severityCounts?.[severity] === count,
+      `${expected.artifactName}: image policy decision has an incorrect ${severity} finding count.`);
+  }
+  for (const [severity, count] of Object.entries(blockingCounts)) {
+    failUnless(policyDecision.blockingCounts?.[severity] === count,
+      `${expected.artifactName}: image policy decision has an incorrect blocking ${severity} count.`);
+  }
+  const artifactFailures = failures.some((failure) => failure.includes(expected.artifactName));
+  failUnless(policyDecision.policyDecision === (artifactFailures ? 'FAIL' : 'PASS'),
+    `${expected.artifactName}: producer policy decision does not match the independently validated report and evidence.`);
+
   summaries.push({
     artifactName: expected.artifactName,
     imageRef: expectedRef,
@@ -630,6 +664,7 @@ for (const expected of inventory.expectedArtifacts) {
     testedGitSha: evidence.testedGitSha,
     trivyOutcome: result.scanner?.outcome ?? null,
     sbomOutcome: result.sbom?.outcome ?? null,
+    policyDecision: policyDecision.policyDecision ?? null,
     sbomComponentCount: Array.isArray(boundSbom.components) ? boundSbom.components.length : 0,
   });
   } catch (error) {

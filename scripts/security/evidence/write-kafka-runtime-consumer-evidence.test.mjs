@@ -130,3 +130,12 @@ test('rejects malformed or secret-bearing inspect projections', () => {
     brokerInspect: { ...brokerProjection(), environment: ['password=hidden'] },
   })), /unexpected fields/);
 });
+
+test('rejects missing or unrelated requested Compose project before accepting container projections', () => {
+  assert.throws(() => buildKafkaRuntimeConsumerEvidence(input({
+    environment: { ...input().environment, KAFKA_RUNTIME_EXPECTED_PROJECT: '' },
+  })), /missing its verified preloaded-image identity/);
+  assert.throws(() => buildKafkaRuntimeConsumerEvidence(input({
+    environment: { ...input().environment, KAFKA_RUNTIME_EXPECTED_PROJECT: 'other-project' },
+  })), /different Compose project/);
+});

@@ -20,6 +20,7 @@ GitHubSafeLoader = validator_module.GitHubSafeLoader
 load_unique_yaml = validator_module.load_unique_yaml
 validate_composite_action = validator_module.validate_composite_action
 validate_kafka_artifact_contract = validator_module.validate_kafka_artifact_contract
+validate_fdp37_workflow_contract = validator_module.validate_fdp37_workflow_contract
 yaml = validator_module.yaml
 
 
@@ -175,6 +176,65 @@ runs:
             self.consumer_action = load_unique_yaml(path)
             with self.assertRaisesRegex(ValueError, "exactly one matching step"):
                 self.validate()
+
+
+class Fdp37WorkflowContractTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ci_workflow = load_unique_yaml(validator_module.ROOT / ".github/workflows/ci.yml")
+
+    def validate(self) -> None:
+        validate_fdp37_workflow_contract(self.ci_workflow)
+
+    def test_current_fdp37_identity_and_artifact_dataflow_passes(self) -> None:
+        self.validate()
+
+    def test_rejects_wrong_build_output_tag_or_release_fixture_leakage(self) -> None:
+        steps = self.ci_workflow["jobs"]["fdp37-production-image-chaos"]["steps"]
+        build = next(step for step in steps if step.get("id") == "build-fdp37-image")
+        build["with"]["outputs"] = "type=oci,dest=wrong-image.oci.tar"
+        with self.assertRaisesRegex(ValueError, "Buildx inputs"):
+            self.validate()
+
+        self.setUp()
+        steps = self.ci_workflow["jobs"]["fdp37-production-image-chaos"]["steps"]
+        build = next(step for step in steps if step.get("id") == "build-fdp37-image")
+        build["with"]["tags"] = "fdp37-alert-service:untrusted"
+        with self.assertRaisesRegex(ValueError, "Buildx inputs"):
+            self.validate()
+
+        self.setUp()
+        steps = self.ci_workflow["jobs"]["fdp37-production-image-chaos"]["steps"]
+        build = next(step for step in steps if step.get("id") == "build-fdp37-image")
+        build["with"]["file"] = "deployment/Dockerfile.alert-service-fdp38-fixture"
+        with self.assertRaisesRegex(ValueError, "Buildx inputs"):
+            self.validate()
+
+    def test_rejects_missing_verified_load_and_arbitrary_kafka_artifact_id(self) -> None:
+        steps = self.ci_workflow["jobs"]["fdp37-production-image-chaos"]["steps"]
+        steps[:] = [step for step in steps if step.get("name") != "Load the exported FDP-37 OCI image"]
+        with self.assertRaisesRegex(ValueError, "expected exactly one matching step"):
+            self.validate()
+
+        self.setUp()
+        steps = self.ci_workflow["jobs"]["fdp37-production-image-chaos"]["steps"]
+        loader = next(step for step in steps if step.get("uses") == "./.github/actions/load-kafka-test-image")
+        loader["with"]["artifact-id"] = "15323946219"
+        with self.assertRaisesRegex(ValueError, "exact approved producer artifact ID"):
+            self.validate()
+
+    def test_rejects_identity_read_from_untrusted_tag_or_missing_environment_handoff(self) -> None:
+        steps = self.ci_workflow["jobs"]["fdp37-production-image-chaos"]["steps"]
+        identity = next(step for step in steps if step.get("name") == "Record production-like image identity")
+        identity["run"] = identity["run"].replace("${GITHUB_SHA}", "latest")
+        with self.assertRaisesRegex(ValueError, "identity handoff"):
+            self.validate()
+
+        self.setUp()
+        steps = self.ci_workflow["jobs"]["fdp37-production-image-chaos"]["steps"]
+        identity = next(step for step in steps if step.get("name") == "Record production-like image identity")
+        identity["run"] = identity["run"].replace('>> "$GITHUB_ENV"', '>> "$GITHUB_OUTPUT"')
+        with self.assertRaisesRegex(ValueError, "identity handoff"):
+            self.validate()
 
 
 if __name__ == "__main__":

@@ -191,7 +191,7 @@ class RedisMerchantHistoryBenchmarkTest {
         for (int start = 0; start < batches; start += SEED_BATCH_SIZE) {
             int batchStart = start;
             int batchEnd = Math.min(batches, start + SEED_BATCH_SIZE);
-            redis.executePipelined((RedisCallback<Object>) connection -> {
+            adminRedis.executePipelined((RedisCallback<Object>) connection -> {
                 for (int index = batchStart; index < Math.min(batchEnd, scenario.v3Count()); index++) {
                     connection.zAdd(v3Key, scoreBase + index,
                             join(v3Prefix, Integer.toString(index).getBytes(StandardCharsets.UTF_8)));
@@ -209,8 +209,8 @@ class RedisMerchantHistoryBenchmarkTest {
         adminRedis.getConnectionFactory().getConnection().serverCommands().flushDb();
         byte[] sharedId = "conflicting-timestamp".getBytes(StandardCharsets.UTF_8);
         double score = EVENT_TIME.minusSeconds(60).toEpochMilli();
-        redis.opsForZSet().add(v3MerchantKey, "conflicting-timestamp", score);
-        redis.opsForZSet().add(v2MerchantKey, "conflicting-timestamp", score + 1);
+        adminRedis.opsForZSet().add(v3MerchantKey, "conflicting-timestamp", score);
+        adminRedis.opsForZSet().add(v2MerchantKey, "conflicting-timestamp", score + 1);
         long start = System.nanoTime();
         assertThatThrownBy(() -> store.loadSnapshot(current, namespace))
                 .isInstanceOf(FeatureEnrichmentException.class)

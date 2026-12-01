@@ -28,6 +28,10 @@ elif [[ "$variant" == "full-security-hardened" ]]; then
   )
 fi
 
+if [[ "${KAFKA_PRELOADED_IMAGE:-false}" == "true" ]]; then
+  KAFKA_RUNTIME_EXPECTED_PROJECT="$project" node scripts/security/run-security-gate.mjs kafka-runtime-preflight "$project"
+fi
+
 services=(mongodb redis kafka ml-inference-service audit-trust-authority transaction-ingest-service feature-enricher-service alert-service analyst-console-ui)
 health_services=(ml-inference-service audit-trust-authority transaction-ingest-service feature-enricher-service alert-service analyst-console-ui)
 if [[ "$variant" == "app-hardening" ]]; then
@@ -350,6 +354,7 @@ if [[ "${KAFKA_PRELOADED_IMAGE:-false}" == "true" ]]; then
     | node scripts/security/evidence/project-docker-runtime-inspect.mjs kafka "$project" > "$broker_projection"
   docker inspect "${initializer_ids[0]}" \
     | node scripts/security/evidence/project-docker-runtime-inspect.mjs kafka-topics-init "$project" > "$initializer_projection"
-  node scripts/security/run-security-gate.mjs kafka-runtime-evidence \
+  KAFKA_RUNTIME_EXPECTED_PROJECT="$project" \
+    node scripts/security/run-security-gate.mjs kafka-runtime-evidence \
     "$variant" "$broker_projection" "$initializer_projection"
 fi

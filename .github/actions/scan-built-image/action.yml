@@ -135,6 +135,7 @@ runs:
       run: node scripts/security/run-security-gate.mjs image-sbom-binding "$SBOM_RAW_PATH" "$EVIDENCE_PATH" "$SBOM_BOUND_PATH"
 
     - name: Verify the scanned image reference still resolves to the captured Engine identity
+      id: image-identity-recheck
       if: always() && steps.image-evidence.outcome == 'success'
       shell: bash
       env:
@@ -148,6 +149,7 @@ runs:
         node -e 'const fs=require("node:fs"); const a=JSON.parse(fs.readFileSync(process.env.OUTPUT_DIRECTORY + "/" + process.env.DOCKER_INSPECT_FILE, "utf8"))[0]; const b=JSON.parse(fs.readFileSync(process.env.OUTPUT_DIRECTORY + "/" + process.env.DOCKER_INSPECT_AFTER_SCAN_FILE, "utf8"))[0]; if (!a || !b || a.Id !== b.Id || a.Os !== b.Os || a.Architecture !== b.Architecture || JSON.stringify(a.Descriptor ?? null) !== JSON.stringify(b.Descriptor ?? null) || JSON.stringify(a.RepoTags ?? []) !== JSON.stringify(b.RepoTags ?? []) || JSON.stringify(a.RepoDigests ?? []) !== JSON.stringify(b.RepoDigests ?? [])) process.exit(1);'
 
     - name: Record image scan and SBOM execution outcomes
+      id: image-scan-result
       if: always() && steps.image-evidence.outcome == 'success'
       shell: bash
       env:
@@ -160,6 +162,25 @@ runs:
       run: |
         node scripts/security/run-security-gate.mjs image-scan-result
 
+    - name: Write image policy decision for diagnostic evidence
+      id: image-policy-decision
+      if: always()
+      shell: bash
+      env:
+        OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+        EXPECTED_GIT_SHA: ${{ github.sha }}
+        GITHUB_RUN_ID: ${{ github.run_id }}
+        GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        EXPECTED_IMAGE_REF: ${{ inputs.image-ref }}
+        EXPECTED_PLATFORM: ${{ inputs.expected-platform || steps.security-policy.outputs.image_platform }}
+        IMAGE_EVIDENCE_OUTCOME: ${{ steps.image-evidence.outcome }}
+        TRIVY_OUTCOME: ${{ steps.trivy-scan.outcome }}
+        SBOM_OUTCOME: ${{ steps.image-sbom.outcome }}
+        SBOM_BINDING_OUTCOME: ${{ steps.image-sbom-binding.outcome }}
+        IDENTITY_RECHECK_OUTCOME: ${{ steps.image-identity-recheck.outcome }}
+        SCAN_RESULT_OUTCOME: ${{ steps.image-scan-result.outcome }}
+      run: node scripts/security/run-security-gate.mjs image-policy-decision
+
     - name: Validate run-bound image artifact identity
       id: artifact-identity
       if: always()
@@ -169,6 +190,7 @@ runs:
         tested-git-sha: ${{ github.sha }}
 
     - name: Upload image security evidence
+      id: upload-image-security-evidence
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
@@ -176,3 +198,11 @@ runs:
         path: ${{ inputs.output-directory }}
         if-no-files-found: error
         retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}
+
+    - name: Enforce image vulnerability policy after evidence upload
+      if: always()
+      shell: bash
+      env:
+        OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+        UPLOAD_OUTCOME: ${{ steps.upload-image-security-evidence.outcome }}
+      run: node scripts/security/evidence/assert-image-policy-decision.mjs "$OUTPUT_DIRECTORY/${{ steps.security-policy.outputs.image_policy_decision_file }}" "$UPLOAD_OUTCOME"

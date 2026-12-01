@@ -116,10 +116,10 @@ class RedisFeatureStoreIntegrationTest {
     @Test
     void preservesTheExistingExclusiveLowerAndInclusiveUpperWindowBoundaries() {
         String key = customerTransactionsKey();
-        redisTemplate.opsForZSet().add(key, "at-lower-bound|1.00|PLN|1.00", score(CURRENT_TIMESTAMP.minusSeconds(60)));
-        redisTemplate.opsForZSet().add(key, "inside-window|2.00|PLN|2.00", score(CURRENT_TIMESTAMP.minusSeconds(60).plusMillis(1)));
-        redisTemplate.opsForZSet().add(key, "at-upper-bound|3.00|PLN|3.00", score(CURRENT_TIMESTAMP));
-        redisTemplate.opsForZSet().add(key, "future|4.00|PLN|4.00", score(CURRENT_TIMESTAMP.plusMillis(1)));
+        testAdminRedisTemplate.opsForZSet().add(key, "at-lower-bound|1.00|PLN|1.00", score(CURRENT_TIMESTAMP.minusSeconds(60)));
+        testAdminRedisTemplate.opsForZSet().add(key, "inside-window|2.00|PLN|2.00", score(CURRENT_TIMESTAMP.minusSeconds(60).plusMillis(1)));
+        testAdminRedisTemplate.opsForZSet().add(key, "at-upper-bound|3.00|PLN|3.00", score(CURRENT_TIMESTAMP));
+        testAdminRedisTemplate.opsForZSet().add(key, "future|4.00|PLN|4.00", score(CURRENT_TIMESTAMP.plusMillis(1)));
 
         assertConsistent(
                 featureStore.loadSnapshot(event("current", CURRENT_TIMESTAMP, BigDecimal.ONE, "PLN")),
@@ -230,7 +230,7 @@ class RedisFeatureStoreIntegrationTest {
         Set<String> keys = testAdminRedisTemplate.keys("feature:v3:attested:*");
         assertThat(keys).hasSize(6);
         assertThat(keys.stream().map(RedisFeatureStoreIntegrationTest::redisHashTag).collect(Collectors.toSet())).hasSize(1);
-        assertThat(keys.stream().map(key -> redisTemplate.getExpire(key, java.util.concurrent.TimeUnit.MILLISECONDS))
+        assertThat(keys.stream().map(key -> testAdminRedisTemplate.getExpire(key, java.util.concurrent.TimeUnit.MILLISECONDS))
                 .allMatch(ttl -> ttl != null && ttl > 0)).isTrue();
 
         Map<String, Object> changedSnapshot = new java.util.HashMap<>(enriched.featureSnapshot());
@@ -244,7 +244,7 @@ class RedisFeatureStoreIntegrationTest {
                 .isInstanceOf(FeatureEnrichmentException.class).hasMessage("FEATURE_HISTORY_COMMITMENT_CONFLICT");
 
         String processedKey = keys.stream().filter(key -> key.endsWith(":customer:processed-transactions")).findFirst().orElseThrow();
-        redisTemplate.delete(processedKey);
+        testAdminRedisTemplate.delete(processedKey);
         assertThatThrownBy(() -> featureStore.verifyAttestedTransaction(enriched, namespace, commitment))
                 .isInstanceOf(FeatureEnrichmentException.class).hasMessage("FEATURE_HISTORY_REBUILD_REQUIRED");
     }
@@ -285,18 +285,18 @@ class RedisFeatureStoreIntegrationTest {
 
         String processedKey = testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
                 .filter(key -> key.endsWith(":customer:processed-transactions")).findFirst().orElseThrow();
-        redisTemplate.opsForHash().delete(processedKey, raw.transactionId());
+        testAdminRedisTemplate.opsForHash().delete(processedKey, raw.transactionId());
         assertThatThrownBy(() -> featureStore.hasRecordedTransaction(raw, namespace))
                 .isInstanceOf(FeatureEnrichmentException.class).hasMessage("FEATURE_HISTORY_REBUILD_REQUIRED");
         String replacementCommitment = SourceEventCommitment.attestedHistory("b".repeat(64), enriched);
 
         assertThatThrownBy(() -> featureStore.recordAttestedTransaction(enriched, namespace, replacementCommitment))
                 .isInstanceOf(FeatureEnrichmentException.class).hasMessage("FEATURE_HISTORY_REBUILD_REQUIRED");
-        assertThat(redisTemplate.opsForHash().get(processedKey, raw.transactionId())).isNull();
-        assertThat(redisTemplate.opsForSet().members(testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
+        assertThat(testAdminRedisTemplate.opsForHash().get(processedKey, raw.transactionId())).isNull();
+        assertThat(testAdminRedisTemplate.opsForSet().members(testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
                 .filter(key -> key.endsWith(":customer:transaction-ids")).findFirst().orElseThrow()))
                 .containsExactly(raw.transactionId());
-        assertThat(redisTemplate.opsForZSet().zCard(testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
+        assertThat(testAdminRedisTemplate.opsForZSet().zCard(testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
                 .filter(key -> key.endsWith(":customer:transactions")).findFirst().orElseThrow())).isEqualTo(1L);
     }
 
@@ -324,8 +324,8 @@ class RedisFeatureStoreIntegrationTest {
                 .filter(key -> key.endsWith(":customer:transactions")).findFirst().orElseThrow();
         String customerIds = testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
                 .filter(key -> key.endsWith(":customer:transaction-ids")).findFirst().orElseThrow();
-        assertThat(redisTemplate.opsForZSet().zCard(customerTransactions)).isEqualTo(1L);
-        assertThat(redisTemplate.opsForSet().members(customerIds)).containsExactlyInAnyOrder(
+        assertThat(testAdminRedisTemplate.opsForZSet().zCard(customerTransactions)).isEqualTo(1L);
+        assertThat(testAdminRedisTemplate.opsForSet().members(customerIds)).containsExactlyInAnyOrder(
                 original.transactionId(), later.transactionId());
     }
 
@@ -340,7 +340,7 @@ class RedisFeatureStoreIntegrationTest {
         String customerTransactions = testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
                 .filter(key -> key.endsWith(":customer:transactions")).findFirst().orElseThrow();
         String member = raw.transactionId() + "|8.00|PLN|8.00";
-        assertThat(redisTemplate.opsForZSet().remove(customerTransactions, member)).isEqualTo(1L);
+        assertThat(testAdminRedisTemplate.opsForZSet().remove(customerTransactions, member)).isEqualTo(1L);
 
         assertThatThrownBy(() -> featureStore.verifyAttestedTransaction(enriched, namespace, commitment))
                 .isInstanceOf(FeatureEnrichmentException.class)
@@ -357,7 +357,7 @@ class RedisFeatureStoreIntegrationTest {
 
         String identityKey = testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
                 .filter(key -> key.endsWith(":customer:transaction-ids")).findFirst().orElseThrow();
-        assertThat(redisTemplate.opsForSet().remove(identityKey, raw.transactionId())).isEqualTo(1L);
+        assertThat(testAdminRedisTemplate.opsForSet().remove(identityKey, raw.transactionId())).isEqualTo(1L);
 
         assertThatThrownBy(() -> featureStore.verifyAttestedTransaction(enriched, namespace, commitment))
                 .isInstanceOf(FeatureEnrichmentException.class)
@@ -374,7 +374,7 @@ class RedisFeatureStoreIntegrationTest {
 
         String identityKey = testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
                 .filter(key -> key.endsWith(":customer:transaction-ids")).findFirst().orElseThrow();
-        assertThat(redisTemplate.expire(identityKey, Duration.ZERO)).isTrue();
+        assertThat(testAdminRedisTemplate.expire(identityKey, Duration.ZERO)).isTrue();
 
         assertThatThrownBy(() -> featureStore.verifyAttestedTransaction(enriched, namespace, commitment))
                 .isInstanceOf(FeatureEnrichmentException.class)
@@ -411,8 +411,8 @@ class RedisFeatureStoreIntegrationTest {
         String merchantId = existing.merchantInfo().merchantId();
         String v2MerchantKey = "feature:v2:attested:" + namespace.keySegment() + ":customer:" + CUSTOMER_ID
                 + ":merchant:" + merchantId + ":transactions";
-        redisTemplate.opsForZSet().add(v2MerchantKey, existing.transactionId(), score(existing.transactionTimestamp()));
-        redisTemplate.opsForZSet().add(v2MerchantKey, "merchant-v2-only", score(CURRENT_TIMESTAMP.minusSeconds(5)));
+        testAdminRedisTemplate.opsForZSet().add(v2MerchantKey, existing.transactionId(), score(existing.transactionTimestamp()));
+        testAdminRedisTemplate.opsForZSet().add(v2MerchantKey, "merchant-v2-only", score(CURRENT_TIMESTAMP.minusSeconds(5)));
 
         FeatureStoreSnapshot snapshot = featureStore.loadSnapshot(
                 event("merchant-current", CURRENT_TIMESTAMP, BigDecimal.ONE, "PLN"), namespace);
@@ -429,7 +429,7 @@ class RedisFeatureStoreIntegrationTest {
                 SourceEventCommitment.attestedHistory("a".repeat(64), enriched));
         String v2MerchantKey = "feature:v2:attested:" + namespace.keySegment() + ":customer:" + CUSTOMER_ID
                 + ":merchant:" + existing.merchantInfo().merchantId() + ":transactions";
-        redisTemplate.opsForZSet().add(v2MerchantKey, existing.transactionId(), score(existing.transactionTimestamp().plusMillis(1)));
+        testAdminRedisTemplate.opsForZSet().add(v2MerchantKey, existing.transactionId(), score(existing.transactionTimestamp().plusMillis(1)));
 
         assertThatThrownBy(() -> featureStore.loadSnapshot(
                 event("merchant-current", CURRENT_TIMESTAMP, BigDecimal.ONE, "PLN"), namespace))
@@ -461,12 +461,12 @@ class RedisFeatureStoreIntegrationTest {
             featureStore.recordAttestedTransaction(v3Writer, namespace,
                     SourceEventCommitment.attestedHistory("a".repeat(64), v3Writer));
             String v2Prefix = "feature:v2:attested:" + namespace.keySegment() + ":customer:" + CUSTOMER_ID;
-            redisTemplate.opsForZSet().add(v2Prefix + ":transactions",
+            testAdminRedisTemplate.opsForZSet().add(v2Prefix + ":transactions",
                     v3WriterRaw.transactionId() + "|2.00|PLN|2.00", score(v3WriterRaw.transactionTimestamp()));
-            redisTemplate.opsForZSet().add(v2Prefix + ":merchant:" + v3WriterRaw.merchantInfo().merchantId() + ":transactions",
+            testAdminRedisTemplate.opsForZSet().add(v2Prefix + ":merchant:" + v3WriterRaw.merchantInfo().merchantId() + ":transactions",
                     v3WriterRaw.transactionId(), score(v3WriterRaw.transactionTimestamp()));
-            redisTemplate.opsForSet().add(v2Prefix + ":devices", v3WriterRaw.deviceInfo().deviceId());
-            redisTemplate.opsForValue().set(v2Prefix + ":last-transaction", v3WriterRaw.transactionTimestamp().toString());
+            testAdminRedisTemplate.opsForSet().add(v2Prefix + ":devices", v3WriterRaw.deviceInfo().deviceId());
+            testAdminRedisTemplate.opsForValue().set(v2Prefix + ":last-transaction", v3WriterRaw.transactionTimestamp().toString());
             v3Release.countDown();
             FeatureStoreSnapshot mixedV3 = snapshotFuture.get();
             assertThat(mixedV3.recentTransactionCount()).isEqualTo(2);
@@ -493,11 +493,11 @@ class RedisFeatureStoreIntegrationTest {
             var snapshotFuture = executor.submit(() -> v2Reader.loadSnapshot(v2Current, namespace));
             assertThat(v2Paused.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             String member = v2WriterRaw.transactionId() + "|2.00|PLN|2.00";
-            redisTemplate.opsForZSet().add(v2CustomerKey, member, score(v2WriterRaw.transactionTimestamp()));
-            redisTemplate.opsForZSet().add(v2Prefix + ":merchant:" + v2WriterRaw.merchantInfo().merchantId() + ":transactions",
+            testAdminRedisTemplate.opsForZSet().add(v2CustomerKey, member, score(v2WriterRaw.transactionTimestamp()));
+            testAdminRedisTemplate.opsForZSet().add(v2Prefix + ":merchant:" + v2WriterRaw.merchantInfo().merchantId() + ":transactions",
                     v2WriterRaw.transactionId(), score(v2WriterRaw.transactionTimestamp()));
-            redisTemplate.opsForSet().add(v2Prefix + ":devices", v2WriterRaw.deviceInfo().deviceId());
-            redisTemplate.opsForValue().set(v2Prefix + ":last-transaction", v2WriterRaw.transactionTimestamp().toString());
+            testAdminRedisTemplate.opsForSet().add(v2Prefix + ":devices", v2WriterRaw.deviceInfo().deviceId());
+            testAdminRedisTemplate.opsForValue().set(v2Prefix + ":last-transaction", v2WriterRaw.transactionTimestamp().toString());
             v2Release.countDown();
             FeatureStoreSnapshot mixedV2 = snapshotFuture.get();
             assertThat(mixedV2.recentTransactionCount()).isZero();
@@ -521,15 +521,15 @@ class RedisFeatureStoreIntegrationTest {
         String customerTransactionsKey = keys.stream().filter(key -> key.endsWith(":customer:transactions")).findFirst().orElseThrow();
         String processedKey = keys.stream().filter(key -> key.endsWith(":customer:processed-transactions")).findFirst().orElseThrow();
         String lastKey = keys.stream().filter(key -> key.endsWith(":customer:last-transaction")).findFirst().orElseThrow();
-        redisTemplate.opsForValue().set(lastKey, "malformed-timestamp");
+        testAdminRedisTemplate.opsForValue().set(lastKey, "malformed-timestamp");
 
         TransactionRawEvent rejected = event("bad-last", CURRENT_TIMESTAMP.plusSeconds(1), new BigDecimal("7.00"), "PLN");
         TransactionEnrichedEvent rejectedEnriched = enriched(rejected);
         String rejectedCommitment = SourceEventCommitment.attestedHistory("a".repeat(64), rejectedEnriched);
         assertThatThrownBy(() -> featureStore.recordAttestedTransaction(rejectedEnriched, namespace, rejectedCommitment))
                 .isInstanceOf(FeatureEnrichmentException.class).hasMessage("FEATURE_HISTORY_REBUILD_REQUIRED");
-        assertThat(redisTemplate.opsForZSet().score(customerTransactionsKey, "bad-last|7.00|PLN|7.00")).isNull();
-        assertThat(redisTemplate.opsForHash().get(processedKey, "bad-last")).isNull();
+        assertThat(testAdminRedisTemplate.opsForZSet().score(customerTransactionsKey, "bad-last|7.00|PLN|7.00")).isNull();
+        assertThat(testAdminRedisTemplate.opsForHash().get(processedKey, "bad-last")).isNull();
     }
 
     @Test
@@ -581,7 +581,7 @@ class RedisFeatureStoreIntegrationTest {
                 SourceEventCommitment.attestedHistory("a".repeat(64), existingEnriched));
         String v2LastKey = privateKey("v2LastTransactionKey", new Class<?>[]{FeatureNamespace.class, String.class},
                 namespace, CUSTOMER_ID);
-        redisTemplate.opsForValue().set(v2LastKey, CURRENT_TIMESTAMP.plus(Duration.ofMinutes(2)).toString());
+        testAdminRedisTemplate.opsForValue().set(v2LastKey, CURRENT_TIMESTAMP.plus(Duration.ofMinutes(2)).toString());
 
         TransactionRawEvent regressed = event("v2-watermark-regressed", CURRENT_TIMESTAMP.plus(Duration.ofMinutes(1)),
                 BigDecimal.ONE, "PLN");
@@ -590,7 +590,7 @@ class RedisFeatureStoreIntegrationTest {
         String customerTransactionsKey = testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
                 .filter(key -> key.endsWith(":customer:transactions")).findFirst().orElseThrow();
         String existingMember = privateKey("customerTransactionMember", new Class<?>[]{TransactionRawEvent.class}, existing);
-        assertThat(redisTemplate.opsForZSet().score(customerTransactionsKey, existingMember))
+        assertThat(testAdminRedisTemplate.opsForZSet().score(customerTransactionsKey, existingMember))
                 .isNotNull();
     }
 
@@ -603,7 +603,7 @@ class RedisFeatureStoreIntegrationTest {
                 SourceEventCommitment.attestedHistory("a".repeat(64), existingEnriched));
         String processedKey = testAdminRedisTemplate.keys("feature:v3:attested:*").stream()
                 .filter(key -> key.endsWith(":customer:processed-transactions")).findFirst().orElseThrow();
-        redisTemplate.delete(processedKey);
+        testAdminRedisTemplate.delete(processedKey);
 
         TransactionRawEvent next = event("after-history-loss", CURRENT_TIMESTAMP.plus(Duration.ofDays(1)), BigDecimal.ONE, "PLN");
         assertThatThrownBy(() -> featureStore.loadSnapshot(next, namespace))
@@ -671,7 +671,7 @@ class RedisFeatureStoreIntegrationTest {
     private void assertMalformed(TransactionRawEvent current, List<String> members) {
         testAdminRedisTemplate.getConnectionFactory().getConnection().serverCommands().flushAll();
         for (int index = 0; index < members.size(); index++) {
-            redisTemplate.opsForZSet().add(
+            testAdminRedisTemplate.opsForZSet().add(
                     customerTransactionsKey(),
                     members.get(index),
                     score(CURRENT_TIMESTAMP.minusSeconds(10).plusMillis(index))

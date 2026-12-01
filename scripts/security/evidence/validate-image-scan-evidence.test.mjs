@@ -10,6 +10,7 @@ import { after, test } from 'node:test';
 import { expectedPackageEcosystems, expectedScanCategories } from './image-scan-contract.mjs';
 import { createOciImageArchive } from './oci-image-archive.test-support.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
+import { evaluateImagePolicyDecision } from './image-policy-decision.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const validator = resolve(scriptDirectory, 'validate-image-scan-evidence.mjs');
@@ -399,6 +400,55 @@ function runValidator(mutate = () => {}) {
       writeFileSync(join(artifactDirectory, 'image-scan-result.json'), `${JSON.stringify(fixture.result)}\n`);
     }
 
+    if (!fixture.omitArtifact && fixture.inventory?.expectedArtifacts?.[0]) {
+      const fileHash = (name) => {
+        const file = join(artifactDirectory, name);
+        return existsSync(file) ? digestFile(file) : null;
+      };
+      const policyDecision = evaluateImagePolicyDecision({
+        expected: {
+          testedGitSha,
+          runId,
+          runAttempt,
+          imageRef: fixture.inventory.expectedArtifacts[0].imageRef,
+          imagePlatform: fixture.inventory.expectedArtifacts[0].expectedPlatform,
+        },
+        outcomes: {
+          imageEvidence: 'success',
+          trivy: fixture.result.scanner?.outcome ?? 'success',
+          sbom: fixture.result.sbom?.outcome ?? 'success',
+          sbomBinding: fixture.result.sbom?.bindingOutcome ?? 'success',
+          identityRecheck: fileHash('docker-image-inspect-after-scan.json') ? 'success' : 'failure',
+          scanResult: existsSync(join(artifactDirectory, 'image-scan-result.json')) ? 'success' : 'failure',
+        },
+        evidence: fixture.evidence,
+        scanResult: fixture.result,
+        trivyReport: fixture.trivy && fixture.trivy !== 'invalid-json' ? fixture.trivy : null,
+        vulnerabilityDatabaseMetadata: fixture.omitTrivyDatabaseMetadata ? null : fixture.trivyDatabaseMetadata,
+        javaDatabaseMetadata: fixture.omitTrivyJavaDatabaseMetadata ? null : fixture.trivyJavaDatabaseMetadata,
+        dockerImageInspect: existsSync(join(artifactDirectory, 'docker-image-inspect.json'))
+          ? readFileSync(join(artifactDirectory, 'docker-image-inspect.json'), 'utf8') : null,
+        dockerImageInspectAfterScan: existsSync(join(artifactDirectory, 'docker-image-inspect-after-scan.json'))
+          ? readFileSync(join(artifactDirectory, 'docker-image-inspect-after-scan.json'), 'utf8') : null,
+        rawSbom: fixture.rawSbom,
+        boundSbom: fixture.boundSbom,
+        artifactHashes: {
+          evidence: fileHash('image-security-evidence.json'),
+          dockerInspect: fileHash('docker-image-inspect.json'),
+          dockerImageInspectAfterScan: fileHash('docker-image-inspect-after-scan.json'),
+          trivy: fileHash('trivy-image.json'),
+          trivyDatabaseMetadata: fileHash('trivy-db-metadata.json'),
+          trivyJavaDatabaseMetadata: fileHash('trivy-java-db-metadata.json'),
+          rawSbom: fileHash('image.cdx.raw.json'),
+          boundSbom: fileHash('image.cdx.json'),
+        },
+      });
+      fixture.policyDecisionMutation?.(policyDecision);
+      if (!fixture.omitPolicyDecision) {
+        writeFileSync(join(artifactDirectory, 'image-policy-decision.json'), `${JSON.stringify(policyDecision)}\n`);
+      }
+    }
+
     const result = spawnSync(process.execPath, [validator, inventoryPath, join(root, 'downloads')], {
       encoding: 'utf8',
       env: {
@@ -684,6 +734,30 @@ test('retains LOW findings without changing the HIGH/CRITICAL blocking threshold
     }];
   });
   assert.equal(result.status, 0);
+});
+
+test('retains MEDIUM findings without changing the HIGH/CRITICAL blocking threshold', () => {
+  const result = runValidator((fixture) => {
+    fixture.trivy.Results[1].Vulnerabilities = [{
+      Severity: 'MEDIUM', VulnerabilityID: 'TEST-MEDIUM', PkgName: 'alert-service-fixture', InstalledVersion: '1.0.0',
+    }];
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+});
+
+test('rejects missing or producer-forged image policy decisions', () => {
+  const missing = runValidator((fixture) => { fixture.omitPolicyDecision = true; });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /image-policy-decision\.json.*missing/i);
+
+  const forged = runValidator((fixture) => {
+    fixture.trivy.Results[1].Vulnerabilities = [{
+      Severity: 'HIGH', VulnerabilityID: 'TEST-HIGH', PkgName: 'alert-service-fixture', InstalledVersion: '1.0.0',
+    }];
+    fixture.policyDecisionMutation = (decision) => { decision.policyDecision = 'PASS'; };
+  });
+  assert.notEqual(forged.status, 0);
+  assert.match(forged.stderr, /producer policy decision does not match/i);
 });
 
 test('rejects malformed image vulnerability records while retaining artifact diagnostics', () => {
