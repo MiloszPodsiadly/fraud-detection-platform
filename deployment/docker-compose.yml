@@ -229,7 +229,7 @@ services:
 
   grafana:
     <<: [*service-defaults, *observability-hardening]
-    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    image: grafana/grafana:13.3.2-distroless-slim@sha256:1725b68be6b62d7e81c8bee7829b26775b74126647c3d1b19029add4050cb8c5
     depends_on:
       prometheus:
         condition: service_started

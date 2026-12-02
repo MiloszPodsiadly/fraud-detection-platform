@@ -131,7 +131,10 @@ try {
             if (-not (Test-Path -LiteralPath $generatedManifestFile)) {
                 throw "Generated Shadow Performance manifest not found. Run: make shadow-performance-summary"
             }
-            Invoke-DockerCompose @("up", "--build", "-d")
+            & $gitBash "./scripts/with-local-buildkit.sh" "docker" @($composeArgs + @("up", "--build", "-d"))
+            if ($LASTEXITCODE -ne 0) {
+                throw "docker compose up with the verified BuildKit failed with exit code $LASTEXITCODE."
+            }
         }
         "down" {
             Invoke-DockerCompose @("down")

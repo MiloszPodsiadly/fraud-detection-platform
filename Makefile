@@ -16,6 +16,7 @@ SHADOW_PERFORMANCE_GENERATED_COMPOSE = $(SECURITY_HARDENED_BASE_COMPOSE) \
 	-f deployment/docker-compose.shadow-performance-generated.yml
 
 SECURITY_HARDENED_COMPOSE = $(SHADOW_PERFORMANCE_GENERATED_COMPOSE)
+LOCAL_BUILD = bash scripts/with-local-buildkit.sh
 
 # TODO: Include the exact-model reader in the default local stack after the canonical publication pipeline provisions its artifact root.
 EXACT_MODEL_SHADOW_COMPOSE = $(SECURITY_HARDENED_COMPOSE) \
@@ -51,7 +52,7 @@ app-up: deployment/.env local-runtime-fixtures shadow-performance-summary
 	@test -f deployment/local-generated/shadow-performance/manifest.json || \
 		(echo "Generated Shadow Performance manifest not found. Run: make shadow-performance-summary" && exit 1)
 	$(SECURITY_HARDENED_COMPOSE) config --format json | node scripts/check-compose-security-config.mjs security-hardened
-	$(SECURITY_HARDENED_COMPOSE) up --build -d
+	$(LOCAL_BUILD) $(SECURITY_HARDENED_COMPOSE) up --build -d
 
 app-down: deployment/.env
 	$(SECURITY_HARDENED_COMPOSE) down
@@ -96,7 +97,7 @@ check-local-startup:
 	node --test scripts/model-promotion-trust-admin.test.mjs
 
 app-up-exact-model-shadow: deployment/.env shadow-performance-summary exact-model-shadow-preflight
-	$(EXACT_MODEL_SHADOW_COMPOSE) up --build -d
+	$(LOCAL_BUILD) $(EXACT_MODEL_SHADOW_COMPOSE) up --build -d
 
 up-exact-model-shadow: app-up-exact-model-shadow
 
@@ -122,6 +123,6 @@ app-up-shadow-performance-generated: deployment/.env shadow-performance-summary
 	@test -f deployment/local-generated/shadow-performance/manifest.json || \
 		(echo "Generated Shadow Performance manifest not found. Run: make shadow-performance-summary" && exit 1)
 	$(SHADOW_PERFORMANCE_GENERATED_COMPOSE) config --format json | node scripts/check-compose-security-config.mjs security-hardened
-	$(SHADOW_PERFORMANCE_GENERATED_COMPOSE) up --build -d
+	$(LOCAL_BUILD) $(SHADOW_PERFORMANCE_GENERATED_COMPOSE) up --build -d
 
 shadow-performance-local-loop: app-up-shadow-performance-generated

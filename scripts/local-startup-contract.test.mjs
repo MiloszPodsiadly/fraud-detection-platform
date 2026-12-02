@@ -141,6 +141,10 @@ test("Make targets share one project identity and keep down non-destructive", (c
   assert.match(makefile, /^local-runtime-fixtures:\r?\n\tbash scripts\/bootstrap-local-fixtures\.sh --ensure\r?\n\tnode scripts\/bootstrap-local-model-promotion-keys\.mjs --ensure\r?\n\tnode scripts\/bootstrap-local-audit-trust-key\.mjs --ensure$/m);
   assert.match(makefile, /^regenerate-local-runtime-fixtures:\r?\n\tbash scripts\/bootstrap-local-fixtures\.sh --force$/m);
   assert.doesNotMatch(makeTarget(makefile, "app-down"), /\b-v\b|--volumes/);
+  assert.match(makefile, /^LOCAL_BUILD = bash scripts\/with-local-buildkit\.sh$/m);
+  for (const target of ["app-up", "app-up-exact-model-shadow", "app-up-shadow-performance-generated"]) {
+    assert.match(makeTarget(makefile, target), /\$\(LOCAL_BUILD\) \$\([A-Z_]+\) up --build -d/);
+  }
 
   for (const target of ["up", "up-exact-model-shadow", "ps", "down", "check-compose", "check-compose-exact-model-shadow"]) {
     const dryRun = spawnSync("make", ["-n", target], {
@@ -151,6 +155,51 @@ test("Make targets share one project identity and keep down non-destructive", (c
     if (["up", "up-exact-model-shadow", "ps", "down", "check-compose", "check-compose-exact-model-shadow"].includes(target)) {
       assert.match(dryRun.stdout, /--project-name fraud-detection-platform/);
     }
+  }
+});
+
+test("the local BuildKit launcher rejects mismatched image and archive identities before Compose", (context) => {
+  if (!bashExecutable) {
+    context.skip("Bash is unavailable");
+    return;
+  }
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "local-buildkit-"));
+  try {
+    const archive = path.join(temporary, "unverified.tar");
+    fs.writeFileSync(archive, "unverified archive");
+    fs.writeFileSync(path.join(temporary, "docker"), `#!/usr/bin/env bash
+case "$1/$2" in
+  version/--format) echo linux/amd64 ;;
+  context/show) echo test-context ;;
+  image/inspect)
+    if [[ -z "$FDP_TEST_IMAGE" ]]; then exit 1; fi
+    printf '%s\\n' "$FDP_TEST_IMAGE"
+    ;;
+  *) echo "Unexpected Docker command: $1/$2" >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+
+    for (const [image, message] of [
+      [`sha256:${"f".repeat(64)} linux/amd64`, /local image does not match/i],
+      ["", /archive SHA-256 does not match/i],
+    ]) {
+      const result = spawnSync(bashExecutable, ["scripts/with-local-buildkit.sh", "bash", "-c", "echo COMPOSE_STARTED"], {
+        cwd: repositoryRoot,
+        env: {
+          ...process.env,
+          PATH: temporary + path.delimiter + process.env.PATH,
+          FDP_TEST_IMAGE: image,
+          FDP_BUILDKIT_ARCHIVE: shellPath(archive),
+        },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, message);
+      assert.doesNotMatch(result.stdout, /COMPOSE_STARTED/);
+      assert.doesNotMatch(result.stderr, /Unexpected Docker command/);
+    }
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
   }
 });
 
