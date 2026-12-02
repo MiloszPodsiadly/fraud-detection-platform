@@ -4,12 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { SECURITY_POLICY } from '../config/policy.mjs';
+import { SECURITY_POLICY, evaluateVulnerabilityPolicy } from '../config/policy.mjs';
 import { IMAGE_SECURITY_INVENTORY, imageEntry } from '../config/image-inventory.mjs';
 import { mavenCoordinateKey } from '../sbom/maven-sbom-inventory.mjs';
 import { createOciImageArchive } from './oci-image-archive.test-support.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 import { buildPlatformSecurityEvidence } from './write-platform-security-evidence.mjs';
+import { defaultRequirementsPath, parseLockedPackages } from '../sbom/run-pip-audit.mjs';
+import { combineAndEvaluateTrivyReports, REPOSITORY_TRIVY_DATABASE_FILES, verifyRepositoryTrivyDatabases } from '../scanners/trivy-vulnerability-report.mjs';
+
+const npmLock = JSON.parse(fs.readFileSync(new URL('../../../analyst-console-ui/package-lock.json', import.meta.url), 'utf8'));
+const sbomNpmLock = JSON.parse(fs.readFileSync(new URL('../sbom/npm-sbom-tools/package-lock.json', import.meta.url), 'utf8'));
+const scannedAt = '2026-12-01T10:00:00Z';
 
 const sha = 'a'.repeat(40);
 const fixtureArtifactIdentity = { runId: '12345', runAttempt: '2', testedGitSha: sha };
@@ -121,7 +127,7 @@ test('keeps a readable failure contract when a Trivy source report is malformed'
   }
 });
 
-test('recomputes dependency vulnerability decisions from the downloaded reports', () => {
+test('rejects dependency reports with forged finding counts', () => {
   const fixture = createEvidenceFixture();
   try {
     const npmPath = path.join(fixture.root, artifactName('npm-audit'), 'npm-audit.json');
@@ -131,13 +137,104 @@ test('recomputes dependency vulnerability decisions from the downloaded reports'
     fs.writeFileSync(npmPath, `${JSON.stringify(npm)}\n`);
     const evidence = buildPlatformSecurityEvidence({ ...fixture.input, testedGitSha: sha });
     assert.equal(evidence.finalDecision, 'FAIL');
-    assert.ok(evidence.failures.some((failure) => failure.includes('npm audit report contains blocking vulnerabilities')));
+    assert.ok(evidence.failures.some((failure) => failure.includes('npm audit report vulnerability counts disagree')));
   } finally {
     fixture.cleanup();
   }
 });
 
-function createEvidenceFixture() {
+for (const mode of ['report-only', 'enforce']) {
+  test(`keeps security and functional workflow failures blocking in ${mode}`, () => {
+    const fixture = createEvidenceFixture(mode);
+    try {
+      const baseline = buildPlatformSecurityEvidence(fixture.input, mode);
+      assert.equal(baseline.finalDecision, 'PASS', baseline.failures.join('\n'));
+      assert.equal(baseline.vulnerabilityEvidence.vulnerabilityStatus, 'CLEAN');
+      for (const job of ['compose-ci', 'backend']) {
+        assert.ok(Object.hasOwn(fixture.input.needs, job));
+        const needs = { ...fixture.input.needs, [job]: { result: 'failure' } };
+        const evidence = buildPlatformSecurityEvidence({ ...fixture.input, needs }, mode);
+        assert.equal(evidence.finalDecision, 'FAIL');
+        assert.ok(evidence.failures.some((failure) => failure.includes(`${job} completed with failure`)));
+      }
+      writeArtifactJson(fixture.root, artifactName('repository-config-scan'), 'trivy-config.json', {
+        SchemaVersion: 2,
+        Results: [{ Target: 'Dockerfile', Misconfigurations: [{ ID: 'DS-0002', Status: 'FAIL', Severity: 'HIGH' }] }],
+      });
+      const withFinding = buildPlatformSecurityEvidence(fixture.input, mode);
+      assert.equal(withFinding.finalDecision, 'FAIL');
+      assert.ok(withFinding.failures.includes('Repository configuration report contains blocking misconfigurations.'));
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  test(`rejects stale Maven database metadata and a mismatched producer mode in ${mode}`, () => {
+    const fixture = createEvidenceFixture(mode);
+    try {
+      const report = path.join(fixture.root, artifactName('image-scan-validation'), 'validated-image-scan-summary.json');
+      const forged = JSON.parse(fs.readFileSync(report, 'utf8'));
+      forged.enforcementMode = mode === 'report-only' ? 'enforce' : 'report-only';
+      fs.writeFileSync(report, JSON.stringify(forged));
+      const file = path.join(fixture.root, artifactName('repository-vulnerability-evidence'), 'resolved-maven-java-db-metadata.json');
+      const database = JSON.parse(fs.readFileSync(file, 'utf8'));
+      database.NextUpdate = '2026-12-01T09:30:00Z';
+      fs.writeFileSync(file, JSON.stringify(database));
+      const evidence = buildPlatformSecurityEvidence(fixture.input, mode);
+      assert.equal(evidence.finalDecision, 'FAIL');
+      assert.equal(evidence.vulnerabilityEvidence.executionDecision, 'FAIL');
+      assert.ok(evidence.failures.some((failure) => failure.includes('resolved-maven-java-db-metadata.json') && failure.includes('was not current')));
+      assert.ok(evidence.failures.some((failure) => failure.includes('image-scan-validation') && failure.includes('complete successful image evidence')));
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  test(`rejects JSON null in a required audit artifact in ${mode}`, () => {
+    const fixture = createEvidenceFixture(mode);
+    try {
+      writeArtifactJson(fixture.root, artifactName('npm-audit'), 'npm-audit.json', null);
+      const evidence = buildPlatformSecurityEvidence(fixture.input, mode);
+      assert.equal(evidence.finalDecision, 'FAIL');
+      assert.ok(evidence.failures.some((failure) => failure.includes('npm audit report is malformed JSON')));
+    } finally {
+      fixture.cleanup();
+    }
+  });
+}
+
+test('reports genuine dependency findings in report-only and blocks them in enforce', () => {
+  for (const [mode, decision] of [['report-only', 'PASS'], ['enforce', 'FAIL']]) {
+    const repositoryFindings = ['HIGH', 'CRITICAL'].map((Severity) => ({
+      Severity, VulnerabilityID: `TEST-${Severity}`, PkgName: 'locked-package', InstalledVersion: '1.0.0',
+    }));
+    const fixture = createEvidenceFixture(mode, repositoryFindings);
+    try {
+      const npmPath = path.join(fixture.root, artifactName('npm-audit'), 'npm-audit.json');
+      const npm = JSON.parse(fs.readFileSync(npmPath, 'utf8'));
+      const node = Object.keys(npmLock.packages).find((key) => key.startsWith('node_modules/'));
+      const name = node.split('node_modules/').at(-1);
+      npm.vulnerabilities[name] = {
+        name, severity: 'high', range: '*', nodes: [node],
+        via: [{ source: 123, severity: 'high', url: 'https://example.test/advisory' }],
+      };
+      npm.metadata.vulnerabilities.high = 1;
+      npm.metadata.vulnerabilities.total = 1;
+      fs.writeFileSync(npmPath, `${JSON.stringify(npm)}\n`);
+      const evidence = buildPlatformSecurityEvidence({ ...fixture.input, testedGitSha: sha }, mode);
+      assert.equal(evidence.finalDecision, decision, evidence.failures.join('\n'));
+      assert.equal(evidence.vulnerabilityEvidence.reports.npm.vulnerabilities.high, 1);
+      assert.equal(evidence.vulnerabilityEvidence.reports.npm.executionDecision, 'PASS');
+      assert.equal(evidence.vulnerabilityEvidence.reports.repository.blockingVulnerabilities, 2);
+      assert.equal(evidence.vulnerabilityEvidence.reports.repository.executionDecision, 'PASS');
+      assert.equal(evidence.vulnerabilityEvidence.vulnerabilityStatus, 'FINDINGS_PRESENT');
+    } finally {
+      fixture.cleanup();
+    }
+  }
+});
+
+function createEvidenceFixture(enforcementMode = SECURITY_POLICY.vulnerabilityPolicy.mode, repositoryFindings = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fdp157-platform-security-evidence-'));
   const kafkaImageEntry = imageEntry('infrastructure', 'apache-kafka-runtime');
   const kafkaArtifactName = artifactName(kafkaImageEntry.artifactName);
@@ -148,17 +245,17 @@ function createEvidenceFixture() {
     parentDirectory: path.join(root, kafkaArtifactName),
   });
   const requiredArtifactNames = SECURITY_POLICY.platformGate.requiredArtifactBases.map(artifactName);
-  const imageArtifactNames = [
-    ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => artifactName(entry.artifactName)),
-    ...SECURITY_POLICY.platformGate.historicalImageArtifacts.map(artifactName),
-  ];
+  const inventoryImageNames = Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => artifactName(entry.artifactName));
+  const historicalImageNames = SECURITY_POLICY.platformGate.historicalImageArtifacts.map(artifactName);
+  const imageArtifactNames = [...inventoryImageNames, ...historicalImageNames];
+  const cleanDisposition = evaluateVulnerabilityPolicy({ findingCount: 0, thresholdCount: 0, enforcementMode });
   for (const name of [...requiredArtifactNames, ...imageArtifactNames]) fs.mkdirSync(path.join(root, name), { recursive: true });
 
-  writeArtifactJson(root, artifactName('npm-audit'), 'npm-audit.json', {
-    metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } },
-  });
+  writeArtifactJson(root, artifactName('npm-audit'), 'npm-audit.json', cleanNpmReport(npmLock));
   writeArtifactJson(root, artifactName('pip-audit'), 'pip-audit.json', {
-    dependencies: [{ name: 'locked-package', version: '1.0.0', vulns: [] }], fixes: [],
+    dependencies: parseLockedPackages(fs.readFileSync(defaultRequirementsPath, 'utf8'))
+      .map((pkg) => ({ ...pkg, vulns: [] })),
+    fixes: [],
   });
   writeArtifactJson(root, artifactName('repository-config-scan'), 'trivy-config.json', { SchemaVersion: 2, Results: [] });
   writeArtifactJson(root, artifactName('repository-secret-proof'), 'secret-proof-summary.json', {
@@ -219,30 +316,20 @@ function createEvidenceFixture() {
   });
   const repositoryReport = trivyReport('repository source');
   const mavenReport = trivyReport('resolved Maven source');
-  const combinedReport = {
-    SchemaVersion: 2,
-    Trivy: { Version: SECURITY_POLICY.tools.trivy },
-    ArtifactName: 'fraud-detection-platform repository and resolved Maven artifacts',
-    ArtifactType: 'filesystem',
-    Results: [...repositoryReport.Results, ...mavenReport.Results],
-  };
+  repositoryReport.Results[0].Vulnerabilities = repositoryFindings;
+  const { combinedReport, summary: reportSummary } = combineAndEvaluateTrivyReports(
+    repositoryReport, mavenReport, { repository: 'example/fraud-detection-platform', testedGitSha: sha }, enforcementMode,
+  );
   const combinedBytes = `${JSON.stringify(combinedReport, null, 2)}\n`;
-  const reportSummary = {
-    trivyVersion: SECURITY_POLICY.tools.trivy,
-    policy: {
-      blockingSeverities: [...SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities],
-      visibleSeverities: [...SECURITY_POLICY.vulnerabilityPolicy.visibleSeverities],
-    },
-    decision: 'PASS',
-    countsBySeverity: Object.fromEntries(SECURITY_POLICY.vulnerabilityPolicy.visibleSeverities.map((severity) => [severity, 0])),
-    totalVulnerabilities: 0,
-    blockingVulnerabilities: 0,
-    sources: [
-      sourceSummary('repository', repositoryReport),
-      sourceSummary('resolved-maven-artifacts', mavenReport),
-    ],
-    combinedReportSha256: createHash('sha256').update(combinedBytes).digest('hex'),
-  };
+  reportSummary.combinedReportSha256 = createHash('sha256').update(combinedBytes).digest('hex');
+  reportSummary.databases = verifyRepositoryTrivyDatabases({ repository: repositoryReport, maven: mavenReport }, (file) => {
+    const raw = Buffer.from(`${JSON.stringify({
+      Version: REPOSITORY_TRIVY_DATABASE_FILES[file].schemaVersion,
+      UpdatedAt: '2026-12-01T05:00:00Z', NextUpdate: '2026-12-02T05:00:00Z', DownloadedAt: '2026-12-01T09:00:00Z',
+    })}\n`);
+    writeArtifactText(root, artifactName('repository-vulnerability-evidence'), file, raw);
+    return raw;
+  });
   writeArtifactJson(root, artifactName('repository-vulnerability-evidence'), 'repository.json', repositoryReport);
   writeArtifactJson(root, artifactName('repository-vulnerability-evidence'), 'resolved-maven.json', mavenReport);
   writeArtifactJson(root, artifactName('repository-vulnerability-evidence'), 'summary.json', reportSummary);
@@ -263,8 +350,29 @@ function createEvidenceFixture() {
   };
   const mavenSbomContents = `${JSON.stringify(mavenSbom)}\n`;
   writeArtifactText(root, artifactName('resolved-cyclonedx-sbom'), 'maven-resolved.cdx.json', mavenSbomContents);
+  const sbomAudits = {
+    npmSbomToolchain: ['npm-sbom-toolchain-audit.json', cleanNpmReport(sbomNpmLock)],
+  };
+  for (const [name, file, lock] of [
+    ['pythonSbomToolchain', 'cyclonedx-python-toolchain-audit.json', 'cyclonedx-bom-requirements.txt'],
+    ['pipAuditToolchain', 'pip-audit-toolchain-audit.json', 'pip-audit-requirements.txt'],
+  ]) {
+    const packages = parseLockedPackages(fs.readFileSync(new URL(`../config/${lock}`, import.meta.url), 'utf8'));
+    sbomAudits[name] = [file, { dependencies: packages.map((pkg) => ({ ...pkg, vulns: [] })), fixes: [] }];
+  }
+  const auditManifest = Object.fromEntries(Object.entries(sbomAudits).map(([name, [file, report]]) => {
+    const contents = `${JSON.stringify(report)}\n`;
+    writeArtifactText(root, artifactName('resolved-cyclonedx-sbom'), file, contents);
+    return [name, { auditReport: {
+      path: `target/sbom/${file}`,
+      sha256: createHash('sha256').update(contents).digest('hex'),
+      vulnerabilities: report.metadata?.vulnerabilities ?? 0,
+      ...cleanDisposition,
+    } }];
+  }));
   writeArtifactJson(root, artifactName('resolved-cyclonedx-sbom'), 'sbom-manifest.json', {
     testedGitSha: sha,
+    ...auditManifest,
     files: [{
       path: 'target/sbom/maven-resolved.cdx.json',
       ecosystem: 'maven',
@@ -285,14 +393,21 @@ function createEvidenceFixture() {
       }] }],
     }],
   });
-  const inventoryCount = Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().length;
-  writeImageSummary(root, artifactName('image-scan-validation'), inventoryCount, {
+  const imageReport = (name) => ({
+    artifactName: name,
+    testedGitSha: sha,
+    ...cleanDisposition,
+    severityCounts: Object.fromEntries(SECURITY_POLICY.vulnerabilityPolicy.visibleSeverities.map((severity) => [severity, 0])),
+    blockingCounts: Object.fromEntries(SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.map((severity) => [severity, 0])),
+  });
+  writeImageSummary(root, artifactName('image-scan-validation'), inventoryImageNames.map(imageReport), enforcementMode, {
     'backend-images': 'success', 'service-images': 'success', 'infrastructure-images': 'success',
   });
-  writeImageSummary(root, artifactName('fdp-image-scan-validation'), 4, {
+  writeImageSummary(root, artifactName('fdp-image-scan-validation'), historicalImageNames.map(imageReport), enforcementMode, {
     fdp37: 'success', fdp38: 'success', fdp39: 'success',
   });
   for (const artifactName of imageArtifactNames) {
+    writeArtifactJson(root, artifactName, SECURITY_POLICY.artifacts.imageEvidenceFiles.policyDecision, imageReport(artifactName));
     for (const file of [
       SECURITY_POLICY.artifacts.imageEvidenceFiles.evidence,
       SECURITY_POLICY.artifacts.imageEvidenceFiles.dockerInspect,
@@ -386,15 +501,17 @@ test('rejects a producer artifact from a previous workflow attempt and instructs
   }
 });
 
-function writeImageSummary(root, artifactName, count, requiredScanJobs) {
+function writeImageSummary(root, artifactName, artifacts, enforcementMode, requiredScanJobs) {
   writeArtifactJson(root, artifactName, 'validated-image-scan-summary.json', {
     schemaVersion: 2,
     outcome: 'success',
     testedGitSha: sha,
     runId: fixtureArtifactIdentity.runId,
     runAttempt: fixtureArtifactIdentity.runAttempt,
-    expectedArtifactCount: count,
-    artifactCount: count,
+    expectedArtifactCount: artifacts.length,
+    artifactCount: artifacts.length,
+    enforcementMode,
+    artifacts,
     requiredScanJobs,
   });
 }
@@ -418,6 +535,7 @@ function trivyReport(source) {
   return {
     SchemaVersion: 2,
     Trivy: { Version: SECURITY_POLICY.tools.trivy },
+    CreatedAt: scannedAt,
     ArtifactName: artifactName,
     ArtifactType: artifactType,
     ...(isRepository ? { Metadata: {
@@ -440,14 +558,13 @@ function trivyReport(source) {
   };
 }
 
-function sourceSummary(name, report) {
+function cleanNpmReport(lockfile) {
   return {
-    name,
-    artifactName: report.ArtifactName,
-    artifactType: report.ArtifactType,
-    targetCount: report.Results.length,
-    packageCount: report.Results.reduce((count, result) => count + result.Packages.length, 0),
-    vulnerabilityCount: report.Results.reduce((count, result) => count + (result.Vulnerabilities?.length ?? 0), 0),
-    reportSha256: createHash('sha256').update(JSON.stringify(report)).digest('hex'),
+    auditReportVersion: 2,
+    vulnerabilities: {},
+    metadata: {
+      vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 },
+      dependencies: { total: Object.keys(lockfile.packages).length - 1 },
+    },
   };
 }

@@ -422,7 +422,7 @@ jobs:
           scanners: misconfig
           format: json
           output: trivy-config.json
-          severity: ${{ steps.security-policy.outputs.blocking_vulnerability_severities }}
+          severity: ${{ steps.security-policy.outputs.blocking_misconfiguration_severities }}
           timeout: ${{ steps.security-policy.outputs.repository_scan_timeout }}
           exit-code: '1'
 
@@ -481,6 +481,7 @@ jobs:
           scan-ref: .
           version: ${{ steps.security-policy.outputs.trivy_version }}
           cache: false
+          cache-dir: ${{ runner.temp }}/fdp157-repository-trivy
           vuln-type: os,library
           scanners: vuln
           skip-dirs: target/security/home/.m2/repository
@@ -491,6 +492,13 @@ jobs:
           list-all-pkgs: 'true'
           timeout: ${{ steps.security-policy.outputs.repository_scan_timeout }}
           exit-code: '0'
+
+      - name: Record repository scanner database and prepare the Java database
+        env:
+          TRIVY_CACHE_DIR: ${{ runner.temp }}/fdp157-repository-trivy
+        run: |
+          cp "$TRIVY_CACHE_DIR/db/metadata.json" target/security/trivy/repository-db-metadata.json
+          trivy image --download-java-db-only
 
       - name: Scan the isolated Maven repository as a root filesystem
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -503,6 +511,7 @@ jobs:
           scan-ref: target/security/home/.m2/repository
           version: ${{ steps.security-policy.outputs.trivy_version }}
           cache: false
+          cache-dir: ${{ runner.temp }}/fdp157-repository-trivy
           vuln-type: library
           scanners: vuln
           list-all-pkgs: 'true'
@@ -512,7 +521,14 @@ jobs:
           timeout: ${{ steps.security-policy.outputs.repository_scan_timeout }}
           exit-code: '0'
 
-      - name: Evaluate one complete vulnerability report and blocking policy
+      - name: Record resolved Maven scanner databases
+        env:
+          TRIVY_CACHE_DIR: ${{ runner.temp }}/fdp157-repository-trivy
+        run: |
+          cp "$TRIVY_CACHE_DIR/db/metadata.json" target/security/trivy/resolved-maven-db-metadata.json
+          cp "$TRIVY_CACHE_DIR/java-db/metadata.json" target/security/trivy/resolved-maven-java-db-metadata.json
+
+      - name: Evaluate the complete vulnerability evidence and configured policy
         if: always()
         run: |
           set -euo pipefail
@@ -551,6 +567,7 @@ jobs:
             target/security/trivy/summary.json
             target/security/trivy/repository.json
             target/security/trivy/resolved-maven.json
+            target/security/trivy/*-db-metadata.json
             target/security/trivy/vulnerability.sarif
           if-no-files-found: error
           retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}

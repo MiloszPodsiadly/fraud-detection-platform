@@ -181,12 +181,16 @@
     }
   },
   "vulnerabilityPolicy": {
+    "mode": "report-only",
     "visibleSeverities": ["UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"],
     "blockingSeverities": ["HIGH", "CRITICAL"],
     "npmBlockingSeverities": ["high", "critical"],
     "secretTimeout": "10m",
     "repositoryTimeout": "10m",
     "imageTimeout": "15m"
+  },
+  "misconfigurationPolicy": {
+    "blockingSeverities": ["HIGH", "CRITICAL"]
   },
   "processLimits": {
     "mavenResolutionAttempts": 3,

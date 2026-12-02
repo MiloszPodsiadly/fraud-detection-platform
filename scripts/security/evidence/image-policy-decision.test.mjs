@@ -139,10 +139,18 @@ test('a complete image scan with no blocking findings receives PASS', () => {
 });
 
 for (const severity of ['HIGH', 'CRITICAL']) {
-  test(`${severity} image findings fail policy while remaining countable`, () => {
-    const result = evaluateImagePolicyDecision(fixture({ severity }).input);
-    assert.equal(result.policyDecision, 'FAIL');
-    assert.equal(result.blockingCounts[severity], 1);
+  test(`${severity} image findings remain visible in both policy modes`, () => {
+    const input = fixture({ severity }).input;
+    const reporting = evaluateImagePolicyDecision(input);
+    const enforcing = evaluateImagePolicyDecision(input, 'enforce');
+    assert.equal(reporting.enforcementMode, 'report-only');
+    assert.equal(reporting.policyDecision, 'PASS');
+    assert.equal(enforcing.policyDecision, 'FAIL');
+    for (const result of [reporting, enforcing]) {
+      assert.equal(result.vulnerabilityStatus, 'FINDINGS_PRESENT');
+      assert.equal(result.executionDecision, 'PASS');
+      assert.equal(result.blockingCounts[severity], 1);
+    }
   });
 }
 

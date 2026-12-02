@@ -1,4 +1,6 @@
-export function verifyNpmSbomToolchainEvidence(packageJson, lockfile, auditReport, source = 'npm SBOM toolchain') {
+import { evaluateNpmAuditReport, NPM_VULNERABILITY_LEVELS } from './npm-audit-evidence.mjs';
+
+export function verifyNpmSbomToolchainEvidence(packageJson, lockfile, auditReport, source = 'npm SBOM toolchain', enforcementMode) {
   const directAjvVersion = packageJson?.dependencies?.ajv;
   if (directAjvVersion !== '8.20.0'
     || lockfile?.packages?.['']?.dependencies?.ajv !== directAjvVersion) {
@@ -11,26 +13,10 @@ export function verifyNpmSbomToolchainEvidence(packageJson, lockfile, auditRepor
     throw new Error(`${source} contains a missing or unpatched AJV installation.`);
   }
 
-  const lockedPackageCount = Object.entries(lockfile.packages ?? {})
-    .filter(([path, record]) => path !== '' && record?.link !== true).length;
-  const vulnerabilities = auditReport?.metadata?.vulnerabilities;
-  const categoryNames = ['info', 'low', 'moderate', 'high', 'critical'];
-  if (auditReport?.auditReportVersion !== 2 || !auditReport.vulnerabilities
-    || Object.keys(auditReport.vulnerabilities).length !== 0
-    || !vulnerabilities || categoryNames.some((name) => !Number.isInteger(vulnerabilities[name]))
-    || vulnerabilities.total !== categoryNames.reduce((sum, name) => sum + vulnerabilities[name], 0)
-    || vulnerabilities.total !== 0
-    || !Number.isInteger(auditReport.metadata?.dependencies?.total)
-    || auditReport.metadata.dependencies.total !== lockedPackageCount) {
-    throw new Error(`${source} audit report is missing, stale, incomplete, or contains vulnerabilities.`);
-  }
-
   return {
     directAjvVersion,
     ajvInstallations: ajvPackages.map(([path, record]) => ({ path, version: record.version })),
-    lockedPackageCount,
-    vulnerabilities,
-    auditReportVersion: auditReport.auditReportVersion,
+    ...evaluateNpmAuditReport(auditReport, lockfile, { thresholdSeverities: NPM_VULNERABILITY_LEVELS, enforcementMode }),
   };
 }
 

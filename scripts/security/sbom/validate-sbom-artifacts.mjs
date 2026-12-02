@@ -12,7 +12,7 @@ import {
   verifyMavenSbomCoverage,
 } from './maven-sbom-inventory.mjs';
 import { verifyNpmSbomToolchainEvidence } from './verify-npm-sbom-toolchain.mjs';
-import { parseLockedPackages, validateAuditReport } from './run-pip-audit.mjs';
+import { evaluatePipAuditFindings, parseLockedPackages, validateAuditReport } from './run-pip-audit.mjs';
 import {
   verifyNpmInstalledGraph,
   verifyNpmSbomAgainstLockfile,
@@ -186,6 +186,9 @@ if (!existsSync(npmAuditPath)) throw new Error('The independent npm SBOM toolcha
 const npmAuditRaw = readFileSync(npmAuditPath);
 const npmAudit = JSON.parse(npmAuditRaw.toString('utf8').replace(/^\uFEFF/, ''));
 const toolchainEvidence = verifyNpmSbomToolchainEvidence(toolchainPackage, toolchainLock, npmAudit);
+if (toolchainEvidence.policyDecision !== 'PASS') {
+  throw new Error('The npm SBOM toolchain audit report contains known vulnerabilities.');
+}
 manifest.npmSbomToolchain = {
   packagePath: 'scripts/security/sbom/npm-sbom-tools/package.json',
   packageLockPath: 'scripts/security/sbom/npm-sbom-tools/package-lock.json',
@@ -199,6 +202,10 @@ manifest.npmSbomToolchain = {
     vulnerabilities: toolchainEvidence.vulnerabilities,
     auditedDependencyCount: npmAudit.metadata.dependencies?.total,
     auditReportVersion: toolchainEvidence.auditReportVersion,
+    enforcementMode: toolchainEvidence.enforcementMode,
+    executionDecision: toolchainEvidence.executionDecision,
+    vulnerabilityStatus: toolchainEvidence.vulnerabilityStatus,
+    policyDecision: toolchainEvidence.policyDecision,
   },
 };
 
@@ -242,7 +249,8 @@ const pythonToolchainAudit = validateAuditReport(
   pythonToolchainAuditRaw.toString('utf8').replace(/^\uFEFF/, ''),
   pythonToolchainPackages,
 );
-if (pythonToolchainAudit.vulnerabilityCount !== 0) {
+const pythonToolchainOutcome = evaluatePipAuditFindings(pythonToolchainAudit);
+if (pythonToolchainOutcome.policyDecision !== 'PASS') {
   throw new Error('The CycloneDX Python toolchain audit report contains known vulnerabilities.');
 }
 manifest.pythonSbomToolchain = {
@@ -254,6 +262,7 @@ manifest.pythonSbomToolchain = {
     path: relative(workspace, pythonToolchainAuditPath).replaceAll('\\', '/'),
     sha256: createHash('sha256').update(pythonToolchainAuditRaw).digest('hex'),
     vulnerabilities: pythonToolchainAudit.vulnerabilityCount,
+    ...pythonToolchainOutcome,
   },
 };
 
@@ -269,7 +278,8 @@ const pipAuditToolchainAudit = validateAuditReport(
   pipAuditToolchainAuditRaw.toString('utf8').replace(/^\uFEFF/, ''),
   pipAuditToolchainPackages,
 );
-if (pipAuditToolchainAudit.vulnerabilityCount !== 0) {
+const pipAuditToolchainOutcome = evaluatePipAuditFindings(pipAuditToolchainAudit);
+if (pipAuditToolchainOutcome.policyDecision !== 'PASS') {
   throw new Error('The pip-audit toolchain audit report contains known vulnerabilities.');
 }
 manifest.pipAuditToolchain = {
@@ -281,6 +291,7 @@ manifest.pipAuditToolchain = {
     path: relative(workspace, pipAuditToolchainAuditPath).replaceAll('\\', '/'),
     sha256: createHash('sha256').update(pipAuditToolchainAuditRaw).digest('hex'),
     vulnerabilities: pipAuditToolchainAudit.vulnerabilityCount,
+    ...pipAuditToolchainOutcome,
   },
 };
 

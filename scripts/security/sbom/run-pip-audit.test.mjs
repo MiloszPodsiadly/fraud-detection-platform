@@ -52,19 +52,25 @@ test("accepts clean JSON only when every locked package was audited", () => {
   });
 });
 
-test("preserves a valid vulnerable report and propagates the policy failure", () => {
+test("preserves a valid vulnerable report in both policy modes", () => {
   withAuditFiles(({ requirementsPath, reportPath, diagnosticPath }) => {
     const report = structuredClone(cleanReport);
     report.dependencies[0].vulns.push({ id: "PYSEC-TEST-001", fix_versions: ["1.2.4"] });
-    const result = runAudit({
-      requirementsPath,
-      reportPath,
-      diagnosticPath,
-      spawn: fakeScanner({ report, status: 1 })
-    });
-    assert.equal(result.status, 1);
-    assert.equal(result.vulnerabilityCount, 1);
-    assert.deepEqual(JSON.parse(fs.readFileSync(reportPath, "utf8")), report);
+    for (const [enforcementMode, status] of [["report-only", 0], ["enforce", 1]]) {
+      const result = runAudit({
+        requirementsPath,
+        reportPath,
+        diagnosticPath,
+        enforcementMode,
+        spawn: fakeScanner({ report, status: 1 })
+      });
+      assert.equal(result.status, status);
+      assert.equal(result.enforcementMode, enforcementMode);
+      assert.equal(result.vulnerabilityStatus, "FINDINGS_PRESENT");
+      assert.equal(result.executionDecision, "PASS");
+      assert.equal(result.vulnerabilityCount, 1);
+      assert.deepEqual(JSON.parse(fs.readFileSync(reportPath, "utf8")), report);
+    }
     assert.match(fs.readFileSync(diagnosticPath, "utf8"), /known vulnerability/);
   });
 });

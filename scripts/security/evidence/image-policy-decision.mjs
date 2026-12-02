@@ -1,5 +1,5 @@
 import { BLOCKING_SEVERITIES, ALL_SEVERITIES, TRIVY_VERSION } from '../scanners/trivy-vulnerability-report.mjs';
-import { SECURITY_POLICY } from '../config/policy.mjs';
+import { SECURITY_POLICY, evaluateVulnerabilityPolicy } from '../config/policy.mjs';
 import { normalizeTrivyDatabaseMetadata, parseTrivyTimestamp } from './trivy-database-metadata.mjs';
 import { parseDockerImageInspect } from './image-identity.mjs';
 import { verifyCycloneDxDocument } from './image-evidence-integrity.mjs';
@@ -15,7 +15,7 @@ export function evaluateImagePolicyDecision({
   vulnerabilityDatabaseMetadata, javaDatabaseMetadata,
   dockerImageInspect, dockerImageInspectAfterScan, rawSbom, boundSbom,
   artifactHashes = {}, initialFailures = [],
-}) {
+}, enforcementMode) {
   const failures = [...initialFailures];
   const integrityFailures = [];
   const fail = (message, integrity = false) => {
@@ -187,8 +187,15 @@ export function evaluateImagePolicyDecision({
     fail('Optional Trivy Java database hash is inconsistent with the recorded scan result.', true);
   }
 
-  for (const severity of BLOCKING_SEVERITIES) {
-    if (blockingCounts[severity] > 0) fail(`Trivy reports ${blockingCounts[severity]} blocking ${severity} finding(s).`);
+  const vulnerabilityOutcome = evaluateVulnerabilityPolicy({
+    findingCount: Object.values(severityCounts).reduce((sum, count) => sum + count, 0),
+    thresholdCount: Object.values(blockingCounts).reduce((sum, count) => sum + count, 0),
+    evidenceValid: failures.length === 0, enforcementMode,
+  });
+  if (vulnerabilityOutcome.enforcementMode === 'enforce') {
+    for (const severity of BLOCKING_SEVERITIES) {
+      if (blockingCounts[severity] > 0) fail(`Trivy reports ${blockingCounts[severity]} blocking ${severity} finding(s).`);
+    }
   }
 
   return {
@@ -212,13 +219,29 @@ export function evaluateImagePolicyDecision({
     evidenceIntegrity: { outcome: integrityFailures.length === 0 ? 'success' : 'failure', failures: integrityFailures },
     severityCounts,
     blockingCounts,
-    policyDecision: failures.length === 0 ? 'PASS' : 'FAIL',
+    ...vulnerabilityOutcome,
     failures,
   };
 }
 
 export function assertImagePolicyDecision(decision, uploadOutcome) {
+  const mode = SECURITY_POLICY.vulnerabilityPolicy.mode;
+  const counts = ALL_SEVERITIES.map((severity) => decision?.severityCounts?.[severity]);
+  const thresholds = BLOCKING_SEVERITIES.map((severity) => decision?.blockingCounts?.[severity]);
+  const correctCounts = counts.every((count) => Number.isSafeInteger(count) && count >= 0)
+    && BLOCKING_SEVERITIES.every((severity, index) => thresholds[index] === decision.severityCounts[severity]);
+  const outcome = correctCounts ? evaluateVulnerabilityPolicy({
+    findingCount: counts.reduce((sum, count) => sum + count, 0),
+    thresholdCount: thresholds.reduce((sum, count) => sum + count, 0),
+  }) : null;
   if (!decision || decision.schemaVersion !== 1 || decision.policyDecision !== 'PASS'
+    || decision.enforcementMode !== mode || decision.executionDecision !== 'PASS'
+    || !outcome || outcome.policyDecision !== 'PASS' || outcome.vulnerabilityStatus !== decision.vulnerabilityStatus
+    || decision.scannerExecution?.outcome !== 'success' || decision.scannerExecution?.reportValid !== true
+    || decision.sbomGeneration?.outcome !== 'success' || decision.sbomGeneration?.bindingOutcome !== 'success'
+    || decision.sbomGeneration?.rawPresent !== true || decision.sbomGeneration?.boundPresent !== true
+    || !Array.isArray(decision.failures) || decision.failures.length !== 0
+    || !Array.isArray(decision.evidenceIntegrity?.failures) || decision.evidenceIntegrity.failures.length !== 0
     || decision.evidenceIntegrity?.outcome !== 'success' || uploadOutcome !== 'success') {
     const failures = Array.isArray(decision?.failures) ? decision.failures : [];
     throw new Error(`Required image policy failed after evidence upload (decision=${decision?.policyDecision ?? 'missing'}, upload=${uploadOutcome ?? 'missing'}): ${failures.join('; ') || 'no valid PASS decision was produced'}`);

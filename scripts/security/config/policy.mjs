@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CONFIG_PATH = fileURLToPath(new URL("./security-policy.json", import.meta.url));
+const VULNERABILITY_MODES = ["report-only", "enforce"];
 export const SECURITY_POLICY = loadPolicy();
 
 function loadPolicy() {
@@ -40,12 +41,15 @@ export function validateSecurityPolicy(config) {
     || !/^[a-f0-9]{64}$/.test(config.downloadIntegrity?.pipAuditWheelSha256 ?? "")
     || config.downloadIntegrity?.pipIndexUrl !== "https://pypi.org/simple"
     || !uniqueStrings(vulnerabilityPolicy?.visibleSeverities, /^[A-Z]+$/)
+    || !VULNERABILITY_MODES.includes(vulnerabilityPolicy?.mode)
     || vulnerabilityPolicy.visibleSeverities.some((severity) => !allowedSeverities.has(severity))
     || !uniqueStrings(vulnerabilityPolicy?.blockingSeverities, /^[A-Z]+$/)
     || vulnerabilityPolicy.blockingSeverities.some((severity) => !allowedSeverities.has(severity)
       || !vulnerabilityPolicy.visibleSeverities.includes(severity))
     || !uniqueStrings(vulnerabilityPolicy?.npmBlockingSeverities, /^[a-z]+$/)
     || vulnerabilityPolicy.npmBlockingSeverities.some((severity) => !["info", "low", "moderate", "high", "critical"].includes(severity))
+    || !uniqueStrings(config.misconfigurationPolicy?.blockingSeverities, /^[A-Z]+$/)
+    || config.misconfigurationPolicy.blockingSeverities.some((severity) => !allowedSeverities.has(severity))
     || !/^\d+m$/.test(vulnerabilityPolicy?.secretTimeout ?? "")
     || !/^\d+m$/.test(vulnerabilityPolicy?.repositoryTimeout ?? "")
     || !/^\d+m$/.test(vulnerabilityPolicy?.imageTimeout ?? "")
@@ -139,6 +143,8 @@ export function securityPolicyOutputs(policy = SECURITY_POLICY) {
     image_platform: policy.platforms.image,
     all_vulnerability_severities: policy.vulnerabilityPolicy.visibleSeverities.join(","),
     blocking_vulnerability_severities: policy.vulnerabilityPolicy.blockingSeverities.join(","),
+    vulnerability_enforcement_mode: policy.vulnerabilityPolicy.mode,
+    blocking_misconfiguration_severities: policy.misconfigurationPolicy.blockingSeverities.join(","),
     image_scan_timeout: policy.vulnerabilityPolicy.imageTimeout,
     repository_scan_timeout: policy.vulnerabilityPolicy.repositoryTimeout,
     artifact_retention_days: String(policy.artifacts.retentionDays),
@@ -164,6 +170,29 @@ export function securityPolicyValue(dotPath, policy = SECURITY_POLICY) {
     throw new Error(`Security policy value "${dotPath}" is missing or not scalar.`);
   }
   return String(value);
+}
+
+export function evaluateVulnerabilityPolicy({
+  findingCount, thresholdCount, evidenceValid = true, enforcementMode = SECURITY_POLICY.vulnerabilityPolicy.mode,
+}) {
+  if (!VULNERABILITY_MODES.includes(enforcementMode)) throw new Error("Unknown vulnerability enforcement mode.");
+  if (!Number.isSafeInteger(findingCount) || !Number.isSafeInteger(thresholdCount)
+    || thresholdCount < 0 || thresholdCount > findingCount || typeof evidenceValid !== "boolean") {
+    throw new Error("Vulnerability evidence contains invalid counts or execution status.");
+  }
+  return {
+    enforcementMode,
+    executionDecision: evidenceValid ? "PASS" : "FAIL",
+    vulnerabilityStatus: !evidenceValid ? "INVALID" : findingCount > 0 ? "FINDINGS_PRESENT" : "CLEAN",
+    policyDecision: evidenceValid && (enforcementMode === "report-only" || thresholdCount === 0) ? "PASS" : "FAIL",
+  };
+}
+
+export function vulnerabilityStatusLabel({ enforcementMode, vulnerabilityStatus }) {
+  if (enforcementMode === "report-only" && vulnerabilityStatus === "FINDINGS_PRESENT") {
+    return "VULNERABILITY FINDINGS PRESENT — REPORT ONLY";
+  }
+  return ["CLEAN", "FINDINGS_PRESENT", "INVALID"].includes(vulnerabilityStatus) ? vulnerabilityStatus : "INVALID";
 }
 
 export function writeSecurityPolicyOutputs(outputPath, policy = SECURITY_POLICY) {

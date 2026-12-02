@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { SECURITY_POLICY } from '../config/policy.mjs';
+import { SECURITY_POLICY, evaluateVulnerabilityPolicy } from '../config/policy.mjs';
 import { decodeHashedManifest, sha256File, verifyCycloneDxDocument } from './image-evidence-integrity.mjs';
 import { parseDockerImageInspect, verifyImageEngineBinding } from './image-identity.mjs';
 import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
@@ -75,6 +75,7 @@ function writeDiagnosticSummary({
   const missingEvidence = failures.filter((failure) => /missing|unavailable|invalid JSON/i.test(failure));
   writeFileSync(summaryPath, `${JSON.stringify({
     schemaVersion: 2,
+    enforcementMode: SECURITY_POLICY.vulnerabilityPolicy.mode,
     outcome: failures.length === 0 ? 'success' : 'failure',
     scanStatus: failures.length === 0 ? 'success' : 'failure',
     errorCategory: failures.length === 0 ? null
@@ -209,6 +210,7 @@ for (const name of actualDirectories) {
 const summaries = [];
 for (const expected of inventory.expectedArtifacts) {
   if (!expected || typeof expected.artifactName !== 'string') continue;
+  const initialFailureCount = failures.length;
   try {
   const artifactDirectory = join(artifactsPath, expected.artifactName);
   if (!actualDirectories.includes(expected.artifactName) || !statSync(artifactDirectory).isDirectory()) continue;
@@ -560,11 +562,6 @@ for (const expected of inventory.expectedArtifacts) {
       `${expected.artifactName}: Trivy OS package scan has no detected OS identity.`);
   }
   const severityCounts = trivyInspection.severityCounts;
-  for (const severity of SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities) {
-    if (trivyInspection.blockingCounts[severity] > 0) {
-      failures.push(`${expected.artifactName}: Trivy reports ${severity} findings above the blocking threshold (${trivyInspection.blockingCounts[severity]}).`);
-    }
-  }
 
   verifyCycloneDxDocument(rawSbom, `${expected.artifactName} raw`, failures);
   verifyCycloneDxDocument(boundSbom, `${expected.artifactName} bound`, failures);
@@ -588,9 +585,18 @@ for (const expected of inventory.expectedArtifacts) {
     failUnless(policyDecision.blockingCounts?.[severity] === count,
       `${expected.artifactName}: image policy decision has an incorrect blocking ${severity} count.`);
   }
-  const artifactFailures = failures.some((failure) => failure.includes(expected.artifactName));
-  failUnless(policyDecision.policyDecision === (artifactFailures ? 'FAIL' : 'PASS'),
-    `${expected.artifactName}: producer policy decision does not match the independently validated report and evidence.`);
+  const vulnerabilityOutcome = evaluateVulnerabilityPolicy({
+    findingCount: Object.values(severityCounts).reduce((sum, count) => sum + count, 0),
+    thresholdCount: Object.values(blockingCounts).reduce((sum, count) => sum + count, 0),
+    evidenceValid: failures.length === initialFailureCount,
+  });
+  if (vulnerabilityOutcome.enforcementMode === 'enforce') {
+    for (const [severity, count] of Object.entries(blockingCounts)) {
+      if (count > 0) failures.push(`${expected.artifactName}: Trivy reports ${severity} findings above the blocking threshold (${count}).`);
+    }
+  }
+  failUnless(Object.entries(vulnerabilityOutcome).every(([key, value]) => policyDecision[key] === value),
+    `${expected.artifactName}: producer policy decision does not match the independently validated report, mode and evidence.`);
 
   summaries.push({
     artifactName: expected.artifactName,
@@ -601,7 +607,9 @@ for (const expected of inventory.expectedArtifacts) {
     testedGitSha: evidence.testedGitSha,
     trivyOutcome: result.scanner?.outcome ?? null,
     sbomOutcome: result.sbom?.outcome ?? null,
-    policyDecision: policyDecision.policyDecision ?? null,
+    ...vulnerabilityOutcome,
+    severityCounts,
+    blockingCounts,
     sbomComponentCount: Array.isArray(boundSbom.components) ? boundSbom.components.length : 0,
   });
   } catch (error) {

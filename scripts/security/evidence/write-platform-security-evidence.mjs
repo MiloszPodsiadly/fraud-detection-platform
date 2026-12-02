@@ -3,10 +3,13 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SECURITY_POLICY } from '../config/policy.mjs';
+import { SECURITY_POLICY, evaluateVulnerabilityPolicy, vulnerabilityStatusLabel } from '../config/policy.mjs';
 import { IMAGE_SECURITY_INVENTORY } from '../config/image-inventory.mjs';
-import { validateTrivyVulnerabilityReport } from '../scanners/trivy-vulnerability-report.mjs';
+import { combineAndEvaluateTrivyReports, validateTrivyVulnerabilityReport, verifyRepositoryTrivyDatabases } from '../scanners/trivy-vulnerability-report.mjs';
 import { mavenCoordinateFromPurl, verifyMavenTrivyPackageCoverage } from '../sbom/maven-sbom-inventory.mjs';
+import { evaluateNpmAuditReport } from '../sbom/npm-audit-evidence.mjs';
+import { defaultRequirementsPath, evaluatePipAuditFindings, parseLockedPackages, validateAuditReport } from '../sbom/run-pip-audit.mjs';
+import { verifyNpmSbomToolchainEvidence } from '../sbom/verify-npm-sbom-toolchain.mjs';
 import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 
@@ -14,6 +17,11 @@ const POLICY_PATH = fileURLToPath(new URL('../config/security-policy.json', impo
 const INVENTORY_PATH = fileURLToPath(new URL('../config/image-security-inventory.json', import.meta.url));
 const EVIDENCE_FILES = SECURITY_POLICY.artifacts.imageEvidenceFiles;
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
+const toolchainAuditReports = {
+  npmSbomToolchain: ['npm-sbom-toolchain-audit.json'],
+  pythonSbomToolchain: ['cyclonedx-python-toolchain-audit.json', 'cyclonedx-bom-requirements.txt'],
+  pipAuditToolchain: ['pip-audit-toolchain-audit.json', 'pip-audit-requirements.txt'],
+};
 
 export function buildPlatformSecurityEvidence({
   artifactDirectory,
@@ -30,8 +38,9 @@ export function buildPlatformSecurityEvidence({
   workflow,
   eventName,
   createdAt = new Date().toISOString(),
-}) {
+}, enforcementMode = SECURITY_POLICY.vulnerabilityPolicy.mode) {
   const failures = [];
+  const vulnerabilityReports = {};
   const requiredJobs = SECURITY_POLICY.platformGate.requiredProducerJobs;
   const securityJobs = new Set(SECURITY_POLICY.platformGate.securityEvidenceJobs ?? []);
   const functionalJobs = new Set(SECURITY_POLICY.platformGate.functionalProofJobs ?? []);
@@ -122,7 +131,11 @@ export function buildPlatformSecurityEvidence({
       return null;
     }
     try {
-      return JSON.parse(readFileSync(file, 'utf8'));
+      const report = JSON.parse(readFileSync(file, 'utf8'));
+      if (!report || typeof report !== 'object' || Array.isArray(report)) {
+        throw new Error('expected a JSON object');
+      }
+      return report;
     } catch (error) {
       failures.push(`${description} is malformed JSON: ${error.message}.`);
       return null;
@@ -131,28 +144,27 @@ export function buildPlatformSecurityEvidence({
 
   const npmAudit = readArtifactJson(artifactNameForCurrentRun('npm-audit'), contractFiles.npmAudit, 'npm audit report');
   if (npmAudit) {
-    const counts = npmAudit.metadata?.vulnerabilities;
-    const levels = ['info', 'low', 'moderate', 'high', 'critical'];
-    if (!counts || typeof counts !== 'object' || Array.isArray(counts)
-      || !Number.isInteger(counts.total) || levels.some((level) => !Number.isInteger(counts[level]) || counts[level] < 0)
-      || counts.total !== levels.reduce((total, level) => total + counts[level], 0)) {
-      failures.push('npm audit report has a malformed vulnerability summary.');
-    } else if (SECURITY_POLICY.vulnerabilityPolicy.npmBlockingSeverities.some((severity) => counts[severity] > 0)) {
-      const blockingFindings = SECURITY_POLICY.vulnerabilityPolicy.npmBlockingSeverities
-        .map((severity) => `${counts[severity]} ${severity}`).join(' and ');
-      failures.push(`npm audit report contains blocking vulnerabilities (${blockingFindings}).`);
+    try {
+      const lockfile = JSON.parse(readFileSync(new URL('../../../analyst-console-ui/package-lock.json', import.meta.url), 'utf8'));
+      vulnerabilityReports.npm = evaluateNpmAuditReport(npmAudit, lockfile, { enforcementMode });
+      if (vulnerabilityReports.npm.policyDecision !== 'PASS') {
+        failures.push(`npm audit report contains blocking vulnerabilities (${vulnerabilityReports.npm.thresholdCount}).`);
+      }
+    } catch (error) {
+      failures.push(`npm audit report failed validation: ${error.message}`);
     }
   }
   const pythonAudit = readArtifactJson(artifactNameForCurrentRun('pip-audit'), contractFiles.pythonAudit, 'pip-audit report');
   if (pythonAudit) {
-    if (!Array.isArray(pythonAudit.dependencies) || pythonAudit.dependencies.length === 0 || !Array.isArray(pythonAudit.fixes)
-      || pythonAudit.dependencies.some((dependency) => !dependency || typeof dependency.name !== 'string'
-        || typeof dependency.version !== 'string' || !Array.isArray(dependency.vulns)
-        || Object.hasOwn(dependency, 'skip_reason'))) {
-      failures.push('pip-audit report has an unsupported or incomplete schema.');
-    } else {
-      const vulnerabilityCount = pythonAudit.dependencies.reduce((count, dependency) => count + dependency.vulns.length, 0);
-      if (vulnerabilityCount > 0) failures.push(`pip-audit report contains ${vulnerabilityCount} vulnerabilities.`);
+    try {
+      const packages = parseLockedPackages(readFileSync(defaultRequirementsPath, 'utf8'));
+      const audit = validateAuditReport(JSON.stringify(pythonAudit), packages);
+      vulnerabilityReports.pip = { ...audit, ...evaluatePipAuditFindings(audit, enforcementMode) };
+      if (vulnerabilityReports.pip.policyDecision !== 'PASS') {
+        failures.push(`pip-audit report contains ${audit.vulnerabilityCount} vulnerabilities.`);
+      }
+    } catch (error) {
+      failures.push(`pip-audit report has an unsupported or incomplete schema: ${error.message}`);
     }
   }
   const repositoryConfig = readArtifactJson(
@@ -160,6 +172,19 @@ export function buildPlatformSecurityEvidence({
   );
   if (repositoryConfig && (!Array.isArray(repositoryConfig.Results) || !Number.isInteger(repositoryConfig.SchemaVersion))) {
     failures.push('Repository configuration report has an unsupported Trivy JSON schema.');
+  } else if (repositoryConfig) {
+    for (const result of repositoryConfig.Results) {
+      const findings = result?.Misconfigurations ?? [];
+      if (!result || !Array.isArray(findings) || findings.some((finding) =>
+        !SECURITY_POLICY.vulnerabilityPolicy.visibleSeverities.includes(finding?.Severity)
+        || typeof finding.ID !== 'string' || finding.ID.length === 0)) {
+        failures.push('Repository configuration report contains malformed Trivy findings.');
+        continue;
+      }
+      if (findings.some((finding) => SECURITY_POLICY.misconfigurationPolicy.blockingSeverities.includes(finding.Severity))) {
+        failures.push('Repository configuration report contains blocking misconfigurations.');
+      }
+    }
   }
   const secretProof = readArtifactJson(artifactNameForCurrentRun('repository-secret-proof'), contractFiles.secretProof, 'safe secret proof summary');
   if (secretProof && (secretProof.testedGitSha !== testedGitSha
@@ -180,15 +205,56 @@ export function buildPlatformSecurityEvidence({
   const repositoryReport = readArtifactJson(vulnerabilityArtifact, contractFiles.vulnerabilityRepositoryReport, 'repository Trivy source report');
   const mavenReport = readArtifactJson(vulnerabilityArtifact, contractFiles.vulnerabilityMavenReport, 'resolved Maven Trivy source report');
   const sbomArtifact = artifactNameForCurrentRun('resolved-cyclonedx-sbom');
+  const sbomManifest = readArtifactJson(sbomArtifact, 'sbom-manifest.json', 'resolved SBOM inventory manifest');
+  for (const [toolchain, [file, requirements]] of Object.entries(toolchainAuditReports)) {
+    const rawPath = findFile(sbomArtifact, file);
+    if (!rawPath) {
+      failures.push(`Required SBOM toolchain audit is missing: ${file}.`);
+      continue;
+    }
+    try {
+      const raw = readFileSync(rawPath);
+      const contents = raw.toString('utf8').replace(/^\uFEFF/, '');
+      let verified;
+      if (requirements) {
+        const packages = parseLockedPackages(readFileSync(new URL(`../config/${requirements}`, import.meta.url), 'utf8'));
+        const audit = validateAuditReport(contents, packages);
+        verified = { ...audit, ...evaluatePipAuditFindings(audit, enforcementMode) };
+      } else {
+        const readToolchainFile = (name) => JSON.parse(readFileSync(new URL(`../sbom/npm-sbom-tools/${name}`, import.meta.url), 'utf8'));
+        verified = verifyNpmSbomToolchainEvidence(
+          readToolchainFile('package.json'), readToolchainFile('package-lock.json'), JSON.parse(contents), toolchain, enforcementMode,
+        );
+      }
+      const recorded = sbomManifest?.[toolchain]?.auditReport;
+      const counts = requirements ? verified.vulnerabilityCount : verified.vulnerabilities;
+      if (recorded?.path !== `target/sbom/${file}` || recorded.sha256 !== createHash('sha256').update(raw).digest('hex')
+        || recorded.enforcementMode !== verified.enforcementMode || recorded.policyDecision !== verified.policyDecision
+        || recorded.executionDecision !== verified.executionDecision || recorded.vulnerabilityStatus !== verified.vulnerabilityStatus
+        || JSON.stringify(recorded.vulnerabilities) !== JSON.stringify(counts)) {
+        throw new Error('Audit evidence does not match the SBOM manifest.');
+      }
+      vulnerabilityReports[toolchain] = verified;
+      if (verified.policyDecision !== 'PASS') failures.push(`${file} contains findings above the enforcement threshold.`);
+    } catch (error) {
+      failures.push(`${file} failed validation: ${error.message}`);
+    }
+  }
   let mavenPackageCoverage = null;
+  const initialRepositoryFailureCount = failures.length;
   let trivySourcesValid = false;
   if (repositoryReport && mavenReport && vulnerabilityCombined) {
     try {
-      validateTrivyVulnerabilityReport(repositoryReport, 'repository', { repository, testedGitSha });
-      validateTrivyVulnerabilityReport(mavenReport, 'resolved Maven artifact');
+      const recomputed = combineAndEvaluateTrivyReports(repositoryReport, mavenReport, { repository, testedGitSha }, enforcementMode);
+      recomputed.summary.databases = verifyRepositoryTrivyDatabases({ repository: repositoryReport, maven: mavenReport }, (file) => {
+        const filePath = findFile(vulnerabilityArtifact, file);
+        if (!filePath) throw new Error(`Required Trivy database metadata is missing: ${file}.`);
+        return readFileSync(filePath);
+      });
       validateTrivyVulnerabilityReport(vulnerabilityCombined, 'combined');
       trivySourcesValid = true;
-      const expectedResults = [...repositoryReport.Results, ...mavenReport.Results];
+      vulnerabilityReports.repository = recomputed.summary;
+      const expectedResults = recomputed.combinedReport.Results;
       if (JSON.stringify(vulnerabilityCombined.Results) !== JSON.stringify(expectedResults)) {
         failures.push('Combined Trivy vulnerability report does not contain the complete repository and Maven source results.');
       }
@@ -196,10 +262,17 @@ export function buildPlatformSecurityEvidence({
       failures.push(`Trivy vulnerability source report failed validation: ${error.message}.`);
     }
   }
-  if (vulnerabilitySummary && (vulnerabilitySummary.decision !== 'PASS'
-    || vulnerabilitySummary.trivyVersion !== SECURITY_POLICY.tools.trivy
-    || vulnerabilitySummary.blockingVulnerabilities !== 0)) {
-    failures.push('Repository vulnerability evidence does not record a clean blocking policy decision.');
+  if (vulnerabilitySummary && vulnerabilityReports.repository) {
+    const recomputed = vulnerabilityReports.repository;
+    for (const key of ['decision', 'enforcementMode', 'executionDecision', 'vulnerabilityStatus', 'trivyVersion']) {
+      if (vulnerabilitySummary[key] !== recomputed[key]) {
+        failures.push(`Repository vulnerability evidence has an incorrect ${key} for its raw reports and tested policy.`);
+      }
+    }
+    if (JSON.stringify(vulnerabilitySummary.databases) !== JSON.stringify(recomputed.databases)
+      || JSON.stringify(vulnerabilitySummary.policy) !== JSON.stringify(recomputed.policy)) {
+      failures.push('Repository vulnerability evidence does not match the scanner databases or policy thresholds.');
+    }
   }
   if (vulnerabilityCombined && (vulnerabilityCombined.Trivy?.Version !== SECURITY_POLICY.tools.trivy
     || !Array.isArray(vulnerabilityCombined.Results) || vulnerabilityCombined.Results.length === 0)) {
@@ -211,45 +284,34 @@ export function buildPlatformSecurityEvidence({
       failures.push('Trivy vulnerability summary hash does not match the combined report bytes.');
     }
     if (trivySourcesValid) {
-      const expectedSources = [
-        ['repository', repositoryReport],
-        ['resolved-maven-artifacts', mavenReport],
-      ];
+      const expectedSources = vulnerabilityReports.repository.sources;
       const sources = vulnerabilitySummary.sources;
       if (!Array.isArray(sources) || sources.length !== expectedSources.length) {
         failures.push('Trivy vulnerability summary does not describe both source reports.');
       } else {
-        for (const [index, [name, report]] of expectedSources.entries()) {
+        for (const [index, expected] of expectedSources.entries()) {
           const source = sources[index];
-          const expectedHash = createHash('sha256').update(JSON.stringify(report)).digest('hex');
-          const packageCount = report.Results.reduce((count, result) => count + result.Packages.length, 0);
-          const vulnerabilityCount = report.Results.reduce((count, result) => count + (result.Vulnerabilities?.length ?? 0), 0);
-          if (source?.name !== name || source.artifactName !== report.ArtifactName
-            || source.targetCount !== report.Results.length || source.packageCount !== packageCount
-            || source.vulnerabilityCount !== vulnerabilityCount || source.reportSha256 !== expectedHash) {
-            failures.push(`Trivy vulnerability summary does not match its ${name} source report.`);
+          if (!Object.entries(expected).every(([key, value]) => source?.[key] === value)) {
+            failures.push(`Trivy vulnerability summary does not match its ${expected.name} source report.`);
           }
         }
       }
-      if (Array.isArray(vulnerabilityCombined.Results)) {
-        const counts = Object.fromEntries(SECURITY_POLICY.vulnerabilityPolicy.visibleSeverities.map((severity) => [severity, 0]));
-        for (const result of [...repositoryReport.Results, ...mavenReport.Results]) {
-          for (const finding of result.Vulnerabilities ?? []) counts[finding.Severity] += 1;
-        }
-        const summarizedCounts = vulnerabilitySummary.countsBySeverity;
-        if (!summarizedCounts || JSON.stringify(summarizedCounts) !== JSON.stringify(counts)
-          || vulnerabilitySummary.totalVulnerabilities !== Object.values(counts).reduce((total, count) => total + count, 0)
-          || vulnerabilitySummary.blockingVulnerabilities !== SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities
-            .reduce((total, severity) => total + counts[severity], 0)) {
-          failures.push('Trivy vulnerability summary counts do not match the raw source reports.');
-        }
+      const recomputed = vulnerabilityReports.repository;
+      if (JSON.stringify(vulnerabilitySummary.countsBySeverity) !== JSON.stringify(recomputed.countsBySeverity)
+        || vulnerabilitySummary.totalVulnerabilities !== recomputed.totalVulnerabilities
+        || vulnerabilitySummary.blockingVulnerabilities !== recomputed.blockingVulnerabilities) {
+        failures.push('Trivy vulnerability summary counts do not match the raw source reports.');
       }
     }
+  }
+  const repositoryEvidenceValid = trivySourcesValid && Boolean(vulnerabilitySummary)
+    && initialRepositoryFailureCount === failures.length;
+  if (vulnerabilityReports.repository?.decision === 'FAIL') {
+    failures.push('Repository vulnerability evidence exceeds the configured threshold.');
   }
 
   if (trivySourcesValid) {
     const mavenSbom = readArtifactJson(sbomArtifact, 'maven-resolved.cdx.json', 'resolved Maven CycloneDX SBOM');
-    const sbomManifest = readArtifactJson(sbomArtifact, 'sbom-manifest.json', 'resolved SBOM inventory manifest');
     if (mavenSbom && sbomManifest) {
       try {
         const sbomPath = findFile(sbomArtifact, 'maven-resolved.cdx.json');
@@ -407,32 +469,62 @@ export function buildPlatformSecurityEvidence({
     if (!findFile(sbomArtifact, fileName)) failures.push(`Required resolved SBOM evidence is missing: ${fileName}.`);
   }
 
-  const expectedImageCounts = {
+  const expectedImages = {
     [artifactNameForCurrentRun('image-scan-validation')]: {
-      count: Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().length,
+      bases: Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => entry.artifactName),
       requiredJobs: SECURITY_POLICY.platformGate.imageValidationJobs.inventory,
     },
     [artifactNameForCurrentRun('fdp-image-scan-validation')]: {
-      count: SECURITY_POLICY.platformGate.historicalImageArtifacts.length,
+      bases: SECURITY_POLICY.platformGate.historicalImageArtifacts,
       requiredJobs: SECURITY_POLICY.platformGate.imageValidationJobs.historical,
     },
   };
   const imageSummaries = [];
-  for (const [artifactName, expected] of Object.entries(expectedImageCounts)) {
+  const imageVulnerabilityReports = [];
+  for (const [artifactName, expected] of Object.entries(expectedImages)) {
     const summary = readArtifactJson(artifactName, contractFiles.imageValidationSummary, `${artifactName} validation summary`);
     if (!summary) continue;
     const actualJobs = summary.requiredScanJobs && typeof summary.requiredScanJobs === 'object'
       && !Array.isArray(summary.requiredScanJobs) ? Object.keys(summary.requiredScanJobs).sort() : [];
     const expectedJobs = [...expected.requiredJobs].sort();
+    const expectedNames = expected.bases.map(artifactNameForCurrentRun).sort();
+    const reports = Array.isArray(summary.artifacts) ? summary.artifacts : [];
+    const reportedNames = reports.map((report) => report?.artifactName).sort();
     if (summary.schemaVersion !== 2 || summary.outcome !== 'success' || summary.testedGitSha !== testedGitSha
+      || summary.enforcementMode !== enforcementMode
       || String(summary.runId ?? '') !== String(runId)
       || String(summary.runAttempt ?? '') !== String(runAttempt)
-      || summary.expectedArtifactCount !== expected.count || summary.artifactCount !== expected.count
+      || summary.expectedArtifactCount !== expectedNames.length || summary.artifactCount !== expectedNames.length
+      || JSON.stringify(reportedNames) !== JSON.stringify(expectedNames)
       || JSON.stringify(actualJobs) !== JSON.stringify(expectedJobs)
       || expectedJobs.some((job) => summary.requiredScanJobs?.[job] !== 'success')) {
       failures.push(`${artifactName} does not prove complete successful image evidence for the tested revision.`);
+      continue;
     }
-    imageSummaries.push({ artifactName, expectedArtifactCount: expected.count, artifactCount: summary.artifactCount });
+    imageSummaries.push({ artifactName, expectedArtifactCount: expectedNames.length, artifactCount: summary.artifactCount });
+    for (const report of reports) {
+      const counts = SECURITY_POLICY.vulnerabilityPolicy.visibleSeverities.map((severity) => report.severityCounts?.[severity]);
+      const thresholdCounts = SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.map((severity) => report.severityCounts?.[severity]);
+      const producer = readArtifactJson(report.artifactName, EVIDENCE_FILES.policyDecision, 'Image producer policy decision');
+      if (counts.some((count) => !Number.isSafeInteger(count) || count < 0)
+        || !SECURITY_POLICY.vulnerabilityPolicy.visibleSeverities.every((severity) => producer?.severityCounts?.[severity] === report.severityCounts?.[severity])
+        || !SECURITY_POLICY.vulnerabilityPolicy.blockingSeverities.every((severity) => report.blockingCounts?.[severity] === report.severityCounts?.[severity])) {
+        failures.push(`${report.artifactName} has inconsistent image vulnerability counts.`);
+        continue;
+      }
+      const disposition = evaluateVulnerabilityPolicy({
+        findingCount: counts.reduce((total, count) => total + count, 0),
+        thresholdCount: thresholdCounts.reduce((total, count) => total + count, 0),
+        enforcementMode,
+      });
+      if (producer?.testedGitSha !== testedGitSha || report.testedGitSha !== testedGitSha
+        || disposition.policyDecision !== 'PASS'
+        || !Object.entries(disposition).every(([key, value]) => producer[key] === value && report[key] === value)) {
+        failures.push(`${report.artifactName} has an inconsistent image vulnerability policy decision.`);
+        continue;
+      }
+      imageVulnerabilityReports.push(report);
+    }
   }
 
   for (const artifactName of imageArtifactNames) {
@@ -464,6 +556,8 @@ export function buildPlatformSecurityEvidence({
     });
   }
 
+  const vulnerabilityReportsComplete = repositoryEvidenceValid && ['npm', 'pip', ...Object.keys(toolchainAuditReports)]
+    .every((key) => Object.hasOwn(vulnerabilityReports, key)) && imageVulnerabilityReports.length === imageArtifactNames.length;
   const evidence = {
     schemaVersion: 1,
     finalDecision: failures.length === 0 ? 'PASS' : 'FAIL',
@@ -483,12 +577,22 @@ export function buildPlatformSecurityEvidence({
       imageInventorySha256: hashFile(INVENTORY_PATH),
       tools: SECURITY_POLICY.tools,
       platforms: SECURITY_POLICY.platforms,
-      vulnerabilityPolicy: SECURITY_POLICY.vulnerabilityPolicy,
+      vulnerabilityPolicy: { ...SECURITY_POLICY.vulnerabilityPolicy, mode: enforcementMode },
+      misconfigurationPolicy: SECURITY_POLICY.misconfigurationPolicy,
       formats: SECURITY_POLICY.formats,
       imageArtifactCount: imageArtifactNames.length,
     },
     producerOutcomes: Object.fromEntries(requiredJobs.map((job) => [job, needs[job]?.result ?? 'missing'])),
     imageEvidence: imageSummaries,
+    vulnerabilityEvidence: {
+      enforcementMode,
+      executionDecision: vulnerabilityReportsComplete ? 'PASS' : 'FAIL',
+      vulnerabilityStatus: [...Object.values(vulnerabilityReports), ...imageVulnerabilityReports]
+        .some((report) => report?.vulnerabilityStatus === 'FINDINGS_PRESENT') ? 'FINDINGS_PRESENT'
+        : vulnerabilityReportsComplete ? 'CLEAN' : 'INVALID',
+      reports: vulnerabilityReports,
+      images: imageVulnerabilityReports,
+    },
     resolvedMavenPackageCoverage: mavenPackageCoverage,
     artifactReferences,
     failures,
@@ -579,6 +683,8 @@ function renderSummary(evidence) {
     '# Platform Security Gate',
     '',
     `**Combined readiness: ${evidence.combinedReadiness}**`,
+    `**${vulnerabilityStatusLabel(evidence.vulnerabilityEvidence)}**`,
+    `- Vulnerability mode: ${evidence.vulnerabilityEvidence.enforcementMode}`,
     `- Security evidence: ${evidence.securityEvidenceStatus}`,
     `- Functional proofs: ${evidence.functionalProofStatus}`,
     '',

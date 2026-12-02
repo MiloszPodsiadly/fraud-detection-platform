@@ -1,13 +1,46 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { validateSecurityPolicy } from "./policy.mjs";
+import { evaluateVulnerabilityPolicy, validateSecurityPolicy, vulnerabilityStatusLabel } from "./policy.mjs";
 
 const policyPath = new URL("./security-policy.json", import.meta.url);
 const baseline = JSON.parse(fs.readFileSync(policyPath, "utf8"));
 
 test("accepts the central security policy baseline", () => {
   assert.doesNotThrow(() => validateSecurityPolicy(structuredClone(baseline)));
+});
+
+test("requires a supported vulnerability mode and independent configuration thresholds", () => {
+  const policy = structuredClone(baseline);
+  assert.equal(policy.vulnerabilityPolicy.mode, "report-only");
+  policy.vulnerabilityPolicy.mode = "enforce";
+  assert.doesNotThrow(() => validateSecurityPolicy(structuredClone(policy)));
+  for (const mode of [undefined, "warn", 1]) {
+    policy.vulnerabilityPolicy.mode = mode;
+    assert.throws(() => validateSecurityPolicy(policy), /Central security policy is malformed/);
+  }
+  policy.vulnerabilityPolicy.mode = "report-only";
+  delete policy.misconfigurationPolicy;
+  assert.throws(() => validateSecurityPolicy(policy), /Central security policy is malformed/);
+});
+
+test("only assessed threshold findings change their gate decision by mode", () => {
+  for (const enforcementMode of ["report-only", "enforce"]) {
+    const evaluate = (findingCount, thresholdCount, evidenceValid = true) => evaluateVulnerabilityPolicy({
+      findingCount, thresholdCount, evidenceValid, enforcementMode,
+    });
+    assert.equal(evaluate(0, 0).vulnerabilityStatus, "CLEAN");
+    assert.equal(evaluate(0, 0).policyDecision, "PASS");
+    assert.equal(evaluate(1, 0).vulnerabilityStatus, "FINDINGS_PRESENT");
+    assert.equal(evaluate(1, 0).policyDecision, "PASS");
+    assert.equal(evaluate(2, 1).executionDecision, "PASS");
+    assert.equal(evaluate(2, 1).policyDecision, enforcementMode === "enforce" ? "FAIL" : "PASS");
+    assert.equal(evaluate(0, 0, false).executionDecision, "FAIL");
+    assert.equal(evaluate(0, 0, false).policyDecision, "FAIL");
+    assert.equal(evaluate(0, 0, false).vulnerabilityStatus, "INVALID");
+  }
+  assert.equal(vulnerabilityStatusLabel(evaluateVulnerabilityPolicy({ findingCount: 1, thresholdCount: 1 })),
+    "VULNERABILITY FINDINGS PRESENT — REPORT ONLY");
 });
 
 test("rejects malformed Kafka consumer job lists and artifact prefixes", () => {

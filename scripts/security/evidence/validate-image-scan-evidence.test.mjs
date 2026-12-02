@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import { createOciImageArchive } from './oci-image-archive.test-support.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 import { evaluateImagePolicyDecision } from './image-policy-decision.mjs';
 import { osPackageResults } from './trivy-package-identity.test-support.mjs';
+import { SECURITY_POLICY } from '../config/policy.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const validator = resolve(scriptDirectory, 'validate-image-scan-evidence.mjs');
@@ -350,7 +351,7 @@ function useContainerdSourceIndexId(fixture) {
   fixture.boundSbom.metadata.properties.push(...derivedIdentityProperties(fixture.evidence));
 }
 
-function runValidator(mutate = () => {}) {
+function runValidator(mutate = () => {}, enforcementMode = SECURITY_POLICY.vulnerabilityPolicy.mode) {
   const root = mkdtempSync(join(tmpdir(), 'fdp157-image-evidence-'));
   try {
     const inventoryPath = join(root, 'expected-inventory.json');
@@ -452,14 +453,26 @@ function runValidator(mutate = () => {}) {
           rawSbom: fileHash('image.cdx.raw.json'),
           boundSbom: fileHash('image.cdx.json'),
         },
-      });
+      }, enforcementMode);
       fixture.policyDecisionMutation?.(policyDecision);
       if (!fixture.omitPolicyDecision) {
         writeFileSync(join(artifactDirectory, 'image-policy-decision.json'), `${JSON.stringify(policyDecision)}\n`);
       }
     }
 
-    const result = spawnSync(process.execPath, [validator, inventoryPath, join(root, 'downloads')], {
+    let validatorPath = validator;
+    if (enforcementMode !== SECURITY_POLICY.vulnerabilityPolicy.mode) {
+      const fixtureSecurity = join(root, 'security');
+      cpSync(resolve(scriptDirectory, '..'), fixtureSecurity, {
+        recursive: true,
+        filter: (source) => !/(?:node_modules|\.test\.mjs)$/.test(source),
+      });
+      const policy = structuredClone(SECURITY_POLICY);
+      policy.vulnerabilityPolicy.mode = enforcementMode;
+      writeFileSync(join(fixtureSecurity, 'config', 'security-policy.json'), JSON.stringify(policy));
+      validatorPath = join(fixtureSecurity, 'evidence', 'validate-image-scan-evidence.mjs');
+    }
+    const result = spawnSync(process.execPath, [validatorPath, inventoryPath, join(root, 'downloads')], {
       encoding: 'utf8',
       env: {
         ...process.env,
@@ -749,25 +762,25 @@ test('rejects a failed scanner outcome', () => {
   assert.match(result.stderr, /Trivy did not complete/i);
 });
 
-test('rejects a HIGH vulnerability finding', () => {
-  const result = runValidator((fixture) => {
-    fixture.trivy.Results[1].Vulnerabilities = [{
-      Severity: 'HIGH', VulnerabilityID: 'TEST-HIGH', PkgName: 'alert-service-fixture', InstalledVersion: '1.0.0',
-    }];
+for (const severity of ['HIGH', 'CRITICAL']) {
+  test(`independently counts a ${severity} finding in either central policy mode`, () => {
+    const addFinding = (fixture) => {
+      fixture.trivy.Results[1].Vulnerabilities = [{
+        ...validImageFinding(), Severity: severity,
+      }];
+    };
+    const reporting = runValidator(addFinding);
+    const enforcing = runValidator(addFinding, 'enforce');
+    assert.equal(reporting.status, 0, reporting.stderr);
+    assert.equal(enforcing.status, 1, enforcing.stderr);
+    assert.match(enforcing.stderr, new RegExp(`reports ${severity}`, 'i'));
+    for (const result of [reporting, enforcing]) {
+      const [artifact] = JSON.parse(result.summary).artifacts;
+      assert.equal(artifact.vulnerabilityStatus, 'FINDINGS_PRESENT');
+      assert.equal(artifact.severityCounts[severity], 1);
+    }
   });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /reports HIGH/i);
-});
-
-test('rejects a CRITICAL vulnerability finding', () => {
-  const result = runValidator((fixture) => {
-    fixture.trivy.Results[1].Vulnerabilities = [{
-      Severity: 'CRITICAL', VulnerabilityID: 'TEST-CRITICAL', PkgName: 'alert-service-fixture', InstalledVersion: '1.0.0',
-    }];
-  });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /reports CRITICAL/i);
-});
+}
 
 test('retains LOW findings without changing the HIGH/CRITICAL blocking threshold', () => {
   const result = runValidator((fixture) => {
@@ -796,7 +809,7 @@ test('rejects missing or producer-forged image policy decisions', () => {
     fixture.trivy.Results[1].Vulnerabilities = [{
       Severity: 'HIGH', VulnerabilityID: 'TEST-HIGH', PkgName: 'alert-service-fixture', InstalledVersion: '1.0.0',
     }];
-    fixture.policyDecisionMutation = (decision) => { decision.policyDecision = 'PASS'; };
+    fixture.policyDecisionMutation = (decision) => { decision.vulnerabilityStatus = 'CLEAN'; };
   });
   assert.notEqual(forged.status, 0);
   assert.match(forged.stderr, /producer policy decision does not match/i);
@@ -1038,7 +1051,7 @@ test('independently counts Ryuk Go findings and rejects a replaced supplementary
   });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /Ryuk binary SHA-256 disagrees/i);
-  assert.match(result.stderr, /Trivy reports HIGH findings above the blocking threshold \(1\)/i);
+  assert.equal(JSON.parse(result.summary).artifacts[0].severityCounts.HIGH, 1);
 });
 
 test('rejects a result that drops an independently recorded evidence hash', () => {

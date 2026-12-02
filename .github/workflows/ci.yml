@@ -423,9 +423,7 @@ jobs:
         run: node ../scripts/security/run-security-gate.mjs pinned-npm-install
 
       - name: Audit production and development dependencies
-        run: |
-          mkdir -p ../target/security
-          npm audit --audit-level=high --json > ../target/security/npm-audit.json
+        run: node ../scripts/security/sbom/run-npm-application-audit.mjs
 
       - name: Resolve npm audit artifact name
         id: artifact_identity

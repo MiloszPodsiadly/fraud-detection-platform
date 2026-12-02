@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { SECURITY_POLICY } from "../config/policy.mjs";
+import { SECURITY_POLICY, evaluateVulnerabilityPolicy, vulnerabilityStatusLabel } from "../config/policy.mjs";
 
 export const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
 export const defaultRequirementsPath = path.join(repositoryRoot, "ml-inference-service", "requirements.txt");
@@ -127,7 +127,8 @@ export function runAudit({
   reportPath = defaultReportPath,
   diagnosticPath = defaultDiagnosticPath,
   cwd = repositoryRoot,
-  spawn = spawnSync
+  spawn = spawnSync,
+  enforcementMode,
 } = {}) {
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   fs.rmSync(reportPath, { force: true });
@@ -144,7 +145,7 @@ export function runAudit({
   if (versionResult.error) {
     return fail(diagnosticPath, `Unable to execute pip-audit (${versionResult.error.code ?? "spawn error"}).`, 127);
   }
-  if (versionResult.status !== 0 || !new RegExp(`^pip-audit\\s+${pinnedVersion.replaceAll(".", "\\.")}\\s*$`, "m")
+  if (versionResult.signal || versionResult.status !== 0 || !new RegExp(`^pip-audit\\s+${pinnedVersion.replaceAll(".", "\\.")}\\s*$`, "m")
     .test(versionResult.stdout ?? "")) {
     return fail(diagnosticPath, `Expected pip-audit ${pinnedVersion}; the installed CLI version was not verified.`, 1);
   }
@@ -155,8 +156,8 @@ export function runAudit({
     "--requirement", requirementsPath
   ];
   const result = spawn(executable, args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  if (result.error) {
-    return fail(diagnosticPath, `pip-audit execution failed (${result.error.code ?? "spawn error"}).`, 127);
+  if (result.error || result.signal) {
+    return fail(diagnosticPath, `pip-audit execution failed (${result.error?.code ?? result.signal ?? "spawn error"}).`, 127);
   }
   if (!fs.existsSync(reportPath)) {
     return fail(diagnosticPath, `pip-audit exited ${result.status ?? "without a status"} and produced no JSON report.`,
@@ -170,18 +171,24 @@ export function runAudit({
     return fail(diagnosticPath, `pip-audit report validation failed: ${error.message}`, 1);
   }
 
-  if (result.status === 0 && summary.vulnerabilityCount === 0) {
-    return { status: 0, ...summary };
-  }
-  if (result.status === 1 && summary.vulnerabilityCount > 0) {
+  if (result.status === (summary.vulnerabilityCount > 0 ? 1 : 0)) {
+    const outcome = evaluatePipAuditFindings(summary, enforcementMode);
+    if (outcome.policyDecision === "PASS") return { status: 0, ...summary, ...outcome };
     return fail(diagnosticPath,
       `pip-audit found ${summary.vulnerabilityCount} known vulnerability finding(s) in ${summary.packageCount} packages.`, 1,
-      summary);
+      { ...summary, ...outcome });
   }
   return fail(diagnosticPath,
     `pip-audit returned exit ${result.status} with ${summary.vulnerabilityCount} finding(s); expected exit 0 for clean or 1 for findings.`,
     Number.isInteger(result.status) && result.status !== 0 ? result.status : 1,
     summary);
+}
+
+export function evaluatePipAuditFindings({ vulnerabilityCount }, enforcementMode) {
+  return {
+    unclassifiedFindings: vulnerabilityCount,
+    ...evaluateVulnerabilityPolicy({ findingCount: vulnerabilityCount, thresholdCount: vulnerabilityCount, enforcementMode }),
+  };
 }
 
 function fail(diagnosticPath, message, status, summary = {}) {
@@ -198,8 +205,12 @@ function main(args = process.argv.slice(2)) {
   const reportPath = args[1] ? path.resolve(repositoryRoot, args[1]) : defaultReportPath;
   const diagnosticPath = args[2] ? path.resolve(repositoryRoot, args[2]) : defaultDiagnosticPath;
   const result = runAudit({ requirementsPath, reportPath, diagnosticPath });
+  if (result.vulnerabilityStatus && process.env.GITHUB_STEP_SUMMARY) {
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+      `## pip-audit\n\n**${vulnerabilityStatusLabel(result)}**\n\nUnclassified findings: ${result.unclassifiedFindings}\n\n`);
+  }
   if (result.status === 0) {
-    console.log(`pip-audit ${pinnedVersion}: ${result.packageCount} pinned packages audited in ${path.relative(repositoryRoot, requirementsPath)}; no known vulnerabilities.`);
+    console.log(`pip-audit ${pinnedVersion} ${result.vulnerabilityStatus} in ${result.enforcementMode}. Audited ${result.packageCount} pinned packages with ${result.unclassifiedFindings} unclassified findings.`);
     return;
   }
   console.error(result.message);
