@@ -1,0 +1,54 @@
+name: Use the verified shared BuildKit
+description: Verify and initialize the exact same-run hardened BuildKit artifact.
+inputs:
+  artifact-id:
+    description: Exact artifact ID from the BuildKit producer.
+    required: true
+  producer-attempt:
+    description: Workflow run attempt recorded by the producer.
+    required: true
+  evidence-sha256:
+    description: SHA-256 of the producer evidence from its job output.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Validate producer coordinates and tested revision
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        PRODUCER_ATTEMPT: ${{ inputs.producer-attempt }}
+        EVIDENCE_SHA256: ${{ inputs.evidence-sha256 }}
+        TESTED_SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+        [[ "$PRODUCER_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+        [[ "$EVIDENCE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+        test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+
+    - name: Download the exact same-run BuildKit artifact
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: target/buildkit-shared
+        merge-multiple: true
+
+    - name: Install pinned Buildx for the Docker context
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        version: v0.39.0
+        driver: docker
+        use: false
+
+    - name: Verify the artifact and running OCI worker
+      shell: bash
+      env:
+        FDP_BUILDKIT_ARTIFACT_DIRECTORY: target/buildkit-shared
+        FDP_BUILDKIT_PRODUCER_ATTEMPT: ${{ inputs.producer-attempt }}
+        FDP_BUILDKIT_EVIDENCE_SHA256: ${{ inputs.evidence-sha256 }}
+        FDP_BUILDKIT_TESTED_SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        builder="$(bash scripts/with-local-buildkit.sh printenv BUILDX_BUILDER)"
+        printf 'BUILDX_BUILDER=%s\n' "$builder" >> "$GITHUB_ENV"

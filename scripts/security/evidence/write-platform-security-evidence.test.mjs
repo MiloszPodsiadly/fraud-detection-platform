@@ -32,11 +32,10 @@ test('writes a pass decision only with every required producer and same-run evid
     assert.deepEqual(evidence.failures, []);
     assert.equal(evidence.producerOutcomes['compose-ci'], 'success');
     assert.equal(evidence.imageEvidence.reduce((total, summary) => total + summary.artifactCount, 0), 30);
-    assert.deepEqual(evidence.resolvedMavenPackageCoverage, {
-      resolvedJarPackageCount: 2,
-      scannedJarPackageCount: 2,
-      coveredJarPackageCount: 2,
-    });
+    assert.equal(evidence.resolvedMavenPackageCoverage.resolvedJarPackageCount, 2);
+    assert.equal(evidence.resolvedMavenPackageCoverage.scannedJarPackageCount, 2);
+    assert.equal(evidence.resolvedMavenPackageCoverage.coveredJarPackageCount, 2);
+    assert.deepEqual(evidence.resolvedMavenPackageCoverage.missingJarCoordinates, []);
     assert.ok(evidence.artifactReferences.every((artifact) => artifact.files.every((file) => /^[a-f0-9]{64}$/.test(file.sha256))));
   } finally {
     fixture.cleanup();
@@ -233,6 +232,26 @@ test('reports genuine dependency findings in report-only and blocks them in enfo
     }
   }
 });
+
+for (const withFindings of [false, true]) {
+  test(`marks incomplete vulnerability evidence invalid with findings=${withFindings}`, () => {
+    const findings = withFindings
+      ? [{ Severity: 'HIGH', VulnerabilityID: 'TEST-HIGH', PkgName: 'locked-package', InstalledVersion: '1.0.0' }]
+      : [];
+    const fixture = createEvidenceFixture('report-only', findings);
+    try {
+      const npmArtifact = path.join(fixture.root, artifactName('npm-audit'), 'npm-audit.json');
+      fs.unlinkSync(npmArtifact);
+      const evidence = buildPlatformSecurityEvidence(fixture.input, 'report-only');
+      assert.equal(evidence.vulnerabilityEvidence.executionDecision, 'FAIL');
+      assert.equal(evidence.vulnerabilityEvidence.vulnerabilityStatus, 'INVALID');
+      assert.equal(evidence.vulnerabilityEvidence.reports.repository.blockingVulnerabilities, findings.length);
+      assert.equal(evidence.securityEvidenceStatus, 'FAIL');
+    } finally {
+      fixture.cleanup();
+    }
+  });
+}
 
 function createEvidenceFixture(enforcementMode = SECURITY_POLICY.vulnerabilityPolicy.mode, repositoryFindings = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fdp157-platform-security-evidence-'));

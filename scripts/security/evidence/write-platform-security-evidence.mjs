@@ -7,6 +7,7 @@ import { SECURITY_POLICY, evaluateVulnerabilityPolicy, vulnerabilityStatusLabel 
 import { IMAGE_SECURITY_INVENTORY } from '../config/image-inventory.mjs';
 import { combineAndEvaluateTrivyReports, validateTrivyVulnerabilityReport, verifyRepositoryTrivyDatabases } from '../scanners/trivy-vulnerability-report.mjs';
 import { mavenCoordinateFromPurl, verifyMavenTrivyPackageCoverage } from '../sbom/maven-sbom-inventory.mjs';
+import { readExactMavenEvidence, verifyExactMavenEvidence } from '../sbom/resolved-maven-artifacts.mjs';
 import { evaluateNpmAuditReport } from '../sbom/npm-audit-evidence.mjs';
 import { defaultRequirementsPath, evaluatePipAuditFindings, parseLockedPackages, validateAuditReport } from '../sbom/run-pip-audit.mjs';
 import { verifyNpmSbomToolchainEvidence } from '../sbom/verify-npm-sbom-toolchain.mjs';
@@ -241,11 +242,20 @@ export function buildPlatformSecurityEvidence({
     }
   }
   let mavenPackageCoverage = null;
+  let exactMavenReport = null;
   const initialRepositoryFailureCount = failures.length;
   let trivySourcesValid = false;
   if (repositoryReport && mavenReport && vulnerabilityCombined) {
     try {
-      const recomputed = combineAndEvaluateTrivyReports(repositoryReport, mavenReport, { repository, testedGitSha }, enforcementMode);
+      const mavenPath = findFile(vulnerabilityArtifact, contractFiles.vulnerabilityMavenReport);
+      const supplement = readExactMavenEvidence(path.dirname(mavenPath));
+      if (supplement) {
+        const database = findFile(vulnerabilityArtifact, 'resolved-maven-db-metadata.json');
+        if (!database) throw new Error('Supplementary Maven scan requires the resolved Maven vulnerability database metadata.');
+        exactMavenReport = verifyExactMavenEvidence(supplement, mavenReport, readFileSync(database));
+      }
+      const recomputed = combineAndEvaluateTrivyReports(repositoryReport, mavenReport,
+        { repository, testedGitSha }, enforcementMode, exactMavenReport);
       recomputed.summary.databases = verifyRepositoryTrivyDatabases({ repository: repositoryReport, maven: mavenReport }, (file) => {
         const filePath = findFile(vulnerabilityArtifact, file);
         if (!filePath) throw new Error(`Required Trivy database metadata is missing: ${file}.`);
@@ -270,6 +280,7 @@ export function buildPlatformSecurityEvidence({
       }
     }
     if (JSON.stringify(vulnerabilitySummary.databases) !== JSON.stringify(recomputed.databases)
+      || JSON.stringify(vulnerabilitySummary.sources) !== JSON.stringify(recomputed.sources)
       || JSON.stringify(vulnerabilitySummary.policy) !== JSON.stringify(recomputed.policy)) {
       failures.push('Repository vulnerability evidence does not match the scanner databases or policy thresholds.');
     }
@@ -349,7 +360,7 @@ export function buildPlatformSecurityEvidence({
             throw new Error('Resolved Maven build-plugin inventory is incomplete.');
           }
         }
-        const scannedMavenPurls = mavenReport.Results.flatMap((result) => result.Packages)
+        const scannedMavenPurls = [...mavenReport.Results, ...(exactMavenReport?.Results ?? [])].flatMap((result) => result.Packages)
           .map((pkg) => pkg.Identifier?.PURL)
           .filter((purl) => typeof purl === 'string' && purl.startsWith('pkg:maven/'));
         mavenPackageCoverage = verifyMavenTrivyPackageCoverage(
@@ -358,6 +369,7 @@ export function buildPlatformSecurityEvidence({
           pluginResolutions,
         );
       } catch (error) {
+        mavenPackageCoverage = error.coverage ?? null;
         failures.push(`Resolved Maven Trivy coverage verification failed: ${error.message}.`);
       }
     }
@@ -587,9 +599,9 @@ export function buildPlatformSecurityEvidence({
     vulnerabilityEvidence: {
       enforcementMode,
       executionDecision: vulnerabilityReportsComplete ? 'PASS' : 'FAIL',
-      vulnerabilityStatus: [...Object.values(vulnerabilityReports), ...imageVulnerabilityReports]
-        .some((report) => report?.vulnerabilityStatus === 'FINDINGS_PRESENT') ? 'FINDINGS_PRESENT'
-        : vulnerabilityReportsComplete ? 'CLEAN' : 'INVALID',
+      vulnerabilityStatus: !vulnerabilityReportsComplete ? 'INVALID'
+        : [...Object.values(vulnerabilityReports), ...imageVulnerabilityReports]
+          .some((report) => report?.vulnerabilityStatus === 'FINDINGS_PRESENT') ? 'FINDINGS_PRESENT' : 'CLEAN',
       reports: vulnerabilityReports,
       images: imageVulnerabilityReports,
     },

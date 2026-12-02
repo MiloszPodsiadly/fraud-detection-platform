@@ -8,6 +8,7 @@ import {
   readJson,
   readText
 } from "./artifact-verification-helpers.mjs";
+import { verifyFdp37BuildWorkflow } from "./fdp37-workflow-contract.mjs";
 
 const summaryMd = "alert-service/target/fdp38-chaos/fdp38-proof-summary.md";
 const summaryJson = "alert-service/target/fdp38-chaos/fdp38-proof-summary.json";
@@ -164,9 +165,7 @@ for (let index = ci.indexOf("Dockerfile.alert-service-fdp38-fixture"); index >= 
 if (readText("deployment/docker-compose.yml").includes("Dockerfile.alert-service-fdp38-fixture")) {
   throw new Error("FDP-38 fixture Dockerfile must not be used by release compose");
 }
-if (!ci.includes("docker build -f deployment/Dockerfile.backend --build-arg MODULE_NAME=alert-service -t fdp37-alert-service")) {
-  throw new Error("FDP-37 production-image job must continue using deployment/Dockerfile.backend");
-}
+verifyFdp37BuildWorkflow(ci);
 
 for (const token of [
   "LIVE_IN_FLIGHT_REQUEST_KILL",

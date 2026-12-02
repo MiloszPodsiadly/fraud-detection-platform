@@ -26,6 +26,10 @@ inputs:
     description: OCI archive used to derive and verify Buildx manifest and config digests.
     required: false
     default: ''
+  preserve-oci-archive:
+    description: Preserve the shared producer archive after image verification.
+    required: false
+    default: 'false'
   build-metadata-path:
     description: File containing the preserved Buildx metadata JSON.
     required: false
@@ -94,7 +98,7 @@ runs:
         printf 'image-id-digest=%s\n' "$image_id_digest" >> "$GITHUB_OUTPUT"
 
     - name: Remove the temporary OCI archive after identity verification
-      if: inputs.oci-archive-path != '' && steps.image-evidence.outcome == 'success'
+      if: inputs.oci-archive-path != '' && inputs.preserve-oci-archive != 'true' && steps.image-evidence.outcome == 'success'
       shell: bash
       env:
         OCI_ARCHIVE_PATH: ${{ inputs.oci-archive-path }}
@@ -147,6 +151,22 @@ runs:
         OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
         TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
       run: node scripts/security/evidence/record-ryuk-go-scan.mjs
+
+    - name: Scan the vendor SBOM for the MongoDB Shell binary in the image
+      if: always() && inputs.logical-name == 'mongodb' && inputs.source == 'registry' && steps.trivy-scan.outcome == 'success' && steps.image-sbom-binding.outcome == 'success'
+      shell: bash
+      env:
+        OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+        TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
+      run: node scripts/security/evidence/record-mongosh-scan.mjs
+
+    - name: Verify local Go module identities from the exact image executables
+      if: always() && contains(fromJSON('["grafana","ollama-opt-in","testcontainers-ryuk","buildkit-builder"]'), inputs.logical-name) && steps.trivy-scan.outcome == 'success' && steps.image-sbom-binding.outcome == 'success'
+      shell: bash
+      env:
+        OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+        EXPECTED_LOGICAL_NAME: ${{ inputs.logical-name }}
+      run: node scripts/security/evidence/record-local-go-module-evidence.mjs
 
     - name: Verify the scanned image reference still resolves to the captured Engine identity
       id: image-identity-recheck

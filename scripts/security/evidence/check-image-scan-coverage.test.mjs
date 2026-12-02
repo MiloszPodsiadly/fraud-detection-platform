@@ -110,10 +110,8 @@ test('rejects a scan matrix that hides a failed image step', () => {
   const result = runCoverage((root) => {
     const workflowPath = join(root, '.github', 'workflows', 'docker-compose-ci.yml');
     const workflow = readFileSync(workflowPath, 'utf8');
-    const changedWorkflow = workflow.replace(
-      '        uses: ./.github/actions/build-and-scan-image\n        with:',
-      '        continue-on-error: true\n        uses: ./.github/actions/build-and-scan-image\n        with:',
-    );
+    const changedWorkflow = workflow.replace(/^(        uses: \.\/\.github\/actions\/build-and-scan-image)(\r?\n)(        with:)/m,
+      '$2        continue-on-error: true$2$1$2$3');
     assert.notEqual(changedWorkflow, workflow, 'expected to locate a matrix scan action');
     writeFileSync(workflowPath, changedWorkflow, 'utf8');
     return () => writeFileSync(workflowPath, workflow, 'utf8');

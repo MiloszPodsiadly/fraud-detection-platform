@@ -221,6 +221,8 @@
       "policyDecision": "image-policy-decision.json",
       "trivy": "trivy-image.json",
       "ryukGoScan": "ryuk-go-scan.json",
+      "mongoshScan": "mongosh-scan.json",
+      "localGoModules": "local-go-modules.json",
       "trivyDatabaseMetadata": "trivy-db-metadata.json",
       "trivyJavaDatabaseMetadata": "trivy-java-db-metadata.json",
       "rawSbom": "image.cdx.raw.json",

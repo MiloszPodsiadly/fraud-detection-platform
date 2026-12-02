@@ -225,6 +225,8 @@ for (const expected of inventory.expectedArtifacts) {
   const rawSbomPath = join(artifactDirectory, evidenceFiles.rawSbom);
   const boundSbomPath = join(artifactDirectory, evidenceFiles.boundSbom);
   const ryukGoScanPath = join(artifactDirectory, evidenceFiles.ryukGoScan);
+  const mongoshScanPath = join(artifactDirectory, evidenceFiles.mongoshScan);
+  const localGoModulesPath = join(artifactDirectory, evidenceFiles.localGoModules);
   const evidence = readJson(evidencePath, `${expected.artifactName}/${evidenceFiles.evidence}`);
   const scanContract = scanContracts.get(expected.artifactName) ?? null;
   const dockerInspect = readJson(dockerInspectPath, `${expected.artifactName}/${evidenceFiles.dockerInspect}`);
@@ -239,6 +241,11 @@ for (const expected of inventory.expectedArtifacts) {
   const rawSbom = readJson(rawSbomPath, `${expected.artifactName}/${evidenceFiles.rawSbom}`);
   const ryukGoScan = scanContract?.ryukImageRef
     ? readJson(ryukGoScanPath, `${expected.artifactName}/${evidenceFiles.ryukGoScan}`) : null;
+  const mongoshScan = scanContract?.mongoshImageRef
+    ? readJson(mongoshScanPath, `${expected.artifactName}/${evidenceFiles.mongoshScan}`) : null;
+  const hasLocalGoModules = existsSync(localGoModulesPath);
+  const localGoModules = hasLocalGoModules
+    ? readJson(localGoModulesPath, `${expected.artifactName}/${evidenceFiles.localGoModules}`) : null;
   const boundSbom = readJson(boundSbomPath, `${expected.artifactName}/${evidenceFiles.boundSbom}`);
   const buildxMetadata = expected.source === 'buildx-loaded-image'
     ? readJson(join(artifactDirectory, evidenceFiles.buildxMetadata), `${expected.artifactName}/${evidenceFiles.buildxMetadata}`)
@@ -282,6 +289,11 @@ for (const expected of inventory.expectedArtifacts) {
   if (expected.source === 'buildx-loaded-image') {
     const descriptor = buildxMetadata['containerimage.descriptor'];
     const buildxManifestDigest = buildxMetadata['containerimage.digest'];
+    if (expected.logicalName === 'buildkit-builder') {
+      const producerManifest = process.env.FDP_BUILDKIT_PRODUCER_MANIFEST_DIGEST;
+      failUnless(isDigest(producerManifest) && buildxManifestDigest === producerManifest,
+        `${expected.artifactName}: scanned BuildKit is not the verified shared producer image.`);
+    }
     const buildxConfigDigest = buildxMetadata['containerimage.config.digest'];
     const descriptorMediaType = descriptor?.mediaType;
     const descriptorConfig = descriptor?.annotations?.['config.digest'];
@@ -509,6 +521,9 @@ for (const expected of inventory.expectedArtifacts) {
     contract: scanContract,
     description: expected.artifactName,
     ryukGoScan, ryukGoScanSha256: ryukGoScan ? sha256File(ryukGoScanPath) : null,
+    mongoshScan, mongoshScanSha256: mongoshScan ? sha256File(mongoshScanPath) : null,
+    localGoModules, localGoModulesSha256: hasLocalGoModules ? sha256File(localGoModulesPath) : null,
+    imageId: evidence.imageIdDigest,
     evidenceSha256: expectedHashes.evidence, rawSbomSha256: expectedHashes.sbomRaw, scanResult: result,
   });
   failures.push(...trivyInspection.failures);
@@ -563,8 +578,8 @@ for (const expected of inventory.expectedArtifacts) {
   }
   const severityCounts = trivyInspection.severityCounts;
 
-  verifyCycloneDxDocument(rawSbom, `${expected.artifactName} raw`, failures);
-  verifyCycloneDxDocument(boundSbom, `${expected.artifactName} bound`, failures);
+  verifyCycloneDxDocument(rawSbom, `${expected.artifactName} raw`, failures, trivyInspection.permitsLocalGoComponent);
+  verifyCycloneDxDocument(boundSbom, `${expected.artifactName} bound`, failures, trivyInspection.permitsLocalGoComponent);
   verifyRawBoundImageSbom(rawSbom, boundSbom, {
     ...evidence,
     imageRef: expectedRef,

@@ -28,6 +28,15 @@ Candidate for consolidation:
 - No
 - Rationale: This is the broad backend regression baseline and should stay diagnosable.
 
+## Build and verify the shared BuildKit image
+
+Job ID:
+- `hardened-buildkit`
+
+Evidence:
+- The OCI archive, source lock, binary provenance, cold and warm build logs, Trivy report, and identity-bound Syft SBOM.
+- Consumers verify the producer's artifact ID, run, attempt, tested revision, archive hash, and running BuildKit worker.
+
 ## Build shared patched Kafka test image
 
 Job ID:

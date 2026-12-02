@@ -158,48 +158,144 @@ test("Make targets share one project identity and keep down non-destructive", (c
   }
 });
 
-test("the local BuildKit launcher rejects mismatched image and archive identities before Compose", (context) => {
+test("the local BuildKit launcher verifies the running worker before executing Compose", (context) => {
   if (!bashExecutable) {
     context.skip("Bash is unavailable");
     return;
   }
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "local-buildkit-"));
   try {
-    const archive = path.join(temporary, "unverified.tar");
-    fs.writeFileSync(archive, "unverified archive");
+    const manifest = `sha256:${"a".repeat(64)}`;
+    const config = `sha256:${"b".repeat(64)}`;
+    const builder = "fdp-buildkit-aaaaaaaaaaaa";
+    const ref = `127.0.0.1:1/fdp-local/buildkit:fdp-${"a".repeat(64)}`;
+    const trace = path.join(temporary, "trace");
+    fs.writeFileSync(path.join(temporary, "node"), `#!/usr/bin/env bash
+printf 'select %s\\n' "$#" >> "$TRACE"
+printf '%s %s %s fdp-local/buildkit:test\\n' "$MANIFEST" "$CONFIG" "$MANIFEST"
+`, { mode: 0o755 });
     fs.writeFileSync(path.join(temporary, "docker"), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$TRACE"
 case "$1/$2" in
-  version/--format) echo linux/amd64 ;;
+  version/--format) echo "${"$"}{PLATFORM:-linux/amd64}" ;;
   context/show) echo test-context ;;
   image/inspect)
-    if [[ -z "$FDP_TEST_IMAGE" ]]; then exit 1; fi
-    printf '%s\\n' "$FDP_TEST_IMAGE"
+    printf '%s linux/amd64\\n' "${"$"}{IMAGE_ID:-$MANIFEST}"
+    ;;
+  image/tag) ;;
+  buildx/create)
+    if [[ "$SCENARIO" == concurrent ]]; then touch "$TRACE.created"; exit 1; fi
+    touch "$TRACE.created"
+    ;;
+  buildx/inspect)
+    if [[ "${"$"}{4:-}" == --bootstrap && "$SCENARIO" == bootstrap-error ]]; then exit 63; fi
+    if [[ "$SCENARIO" =~ ^(concurrent|create)$ && ! -f "$TRACE.created" ]]; then exit 1; fi
+    printf 'Driver: docker-container\\nDriver Options: image="%s"\\nEndpoint: %s\\n' "$IMAGE_REF" "${"$"}{ENDPOINT:-test-context}"
+    ;;
+  container/inspect)
+    case "$4" in
+      *State.Running*) printf '%s true %s\\n' "${"$"}{RUNNING_ID:-$MANIFEST}" "$IMAGE_REF" ;;
+      *Config.User*) printf '%s\\n' "${"$"}{CONTAINER_USER:-1000:1000}" ;;
+      *) printf '%s %s\\n' "$MANIFEST" "$IMAGE_REF" ;;
+    esac
+    ;;
+  exec/*)
+    if [[ "$3" == id ]]; then printf '%s\\n' "${"$"}{EXEC_USER:-1000}"; else
+      printf ' buildkit.worker.executor: oci\\n buildkit.worker.network: %s\\n buildkit.worker.oci.process-mode: %s\\n' "${"$"}{NETWORK:-cni}" "${"$"}{PROCESS_MODE:-sandbox}"
+    fi
+    ;;
+  compose/*)
+    [[ "$BUILDX_BUILDER" == "$EXPECTED_BUILDER" ]]
+    if [[ "$*" == *"build --builder "* ]]; then exit "${"$"}{BUILD_EXIT:-0}"; fi
+    exit "${"$"}{CHILD_EXIT:-0}"
     ;;
   *) echo "Unexpected Docker command: $1/$2" >&2; exit 1 ;;
 esac
 `, { mode: 0o755 });
 
-    for (const [image, message] of [
-      [`sha256:${"f".repeat(64)} linux/amd64`, /local image does not match/i],
-      ["", /archive SHA-256 does not match/i],
+    for (const [scenario, overrides, status, message] of [
+      ["reuse", {}, 0, /FDP BuildKit/],
+      ["create", {}, 0, /FDP BuildKit/],
+      ["concurrent", {}, 0, /FDP BuildKit/],
+      ["incorrect-architecture", { PLATFORM: "linux/arm64" }, 1, /Linux\/amd64/],
+      ["incorrect-image", { IMAGE_ID: config }, 1, /local image does not match/i],
+      ["incorrect-context", { ENDPOINT: "other-context" }, 1, /different image, driver, or Docker context/i],
+      ["incorrect-running-image", { RUNNING_ID: config }, 1, /running builder image/i],
+      ["incorrect-container-user", { CONTAINER_USER: "root" }, 1, /reviewed rootless user/i],
+      ["incorrect-exec-user", { EXEC_USER: "0" }, 1, /reviewed rootless user/i],
+      ["incorrect-network", { NETWORK: "host" }, 1, /OCI worker with CNI/i],
+      ["incorrect-process-mode", { PROCESS_MODE: "no-sandbox" }, 1, /OCI process sandbox/i],
+      ["bootstrap-error", {}, 63, null],
+      ["build-error", { BUILD_EXIT: "42" }, 42, /FDP BuildKit/],
+      ["propagate-exit", { CHILD_EXIT: "37" }, 37, /FDP BuildKit/],
     ]) {
-      const result = spawnSync(bashExecutable, ["scripts/with-local-buildkit.sh", "bash", "-c", "echo COMPOSE_STARTED"], {
+      fs.writeFileSync(trace, "");
+      fs.rmSync(trace + ".created", { force: true });
+      const result = spawnSync(bashExecutable, ["scripts/with-local-buildkit.sh", "docker", "compose", "-f", "example.yml", "up", "--build", "-d"], {
         cwd: repositoryRoot,
         env: {
           ...process.env,
           PATH: temporary + path.delimiter + process.env.PATH,
-          FDP_TEST_IMAGE: image,
-          FDP_BUILDKIT_ARCHIVE: shellPath(archive),
+          FDP_BUILDKIT_ARTIFACT_DIRECTORY: "",
+          TRACE: shellPath(trace),
+          SCENARIO: scenario,
+          MANIFEST: manifest,
+          CONFIG: config,
+          EXPECTED_BUILDER: builder,
+          IMAGE_REF: ref,
+          ...overrides,
         },
         encoding: "utf8",
       });
-      assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, message);
-      assert.doesNotMatch(result.stdout, /COMPOSE_STARTED/);
+      assert.equal(result.status, status, scenario + ": " + result.stderr);
+      if (message) assert.match(result.stderr, message, scenario);
       assert.doesNotMatch(result.stderr, /Unexpected Docker command/);
+      const commands = fs.readFileSync(trace, "utf8");
+      if (status === 0 || scenario === "propagate-exit") {
+        assert.match(commands, /exec .* buildctl debug workers --verbose\ncompose -f example\.yml build --builder fdp-buildkit-aaaaaaaaaaaa\ncompose -f example\.yml up --no-build -d\n/);
+      } else {
+        assert.doesNotMatch(commands, /compose .* up /);
+        if (scenario !== "build-error") assert.doesNotMatch(commands, /compose /);
+      }
+      if (scenario === "create" || scenario === "concurrent") assert.match(commands, /buildx create --name/);
+      if (scenario === "reuse") assert.doesNotMatch(commands, /buildx create --name/);
     }
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("a downloaded BuildKit archive with a mismatched SHA-256 is rejected before Docker load", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "buildkit-archive-"));
+  const sha256 = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  try {
+    const workflow = { runId: "123", runAttempt: "2", testedGitSha: "c".repeat(40) };
+    const manifest = `sha256:${"a".repeat(64)}`;
+    const receipt = path.join(directory, "producer-evidence.json");
+    fs.writeFileSync(path.join(directory, "image.oci.tar"), "tampered archive");
+    fs.writeFileSync(receipt, JSON.stringify({
+      workflow,
+      sourceLockSha256: sha256(path.join(repositoryRoot, "scripts/security/toolchain/buildkit-sources.lock.json")),
+      dockerfileSha256: sha256(path.join(repositoryRoot, "deployment/Dockerfile.buildkit")),
+      imageIdDigest: manifest,
+      buildxManifestDigest: manifest,
+      archiveSha256: "0".repeat(64),
+    }));
+    const result = spawnSync(process.execPath, ["scripts/security/toolchain/build-hardened-buildkit.mjs", "select", directory], {
+      cwd: repositoryRoot,
+      env: {
+        ...process.env,
+        GITHUB_RUN_ID: workflow.runId,
+        FDP_BUILDKIT_PRODUCER_ATTEMPT: workflow.runAttempt,
+        FDP_BUILDKIT_TESTED_SHA: workflow.testedGitSha,
+        FDP_BUILDKIT_EVIDENCE_SHA256: sha256(receipt),
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /archive SHA-256 does not match/i);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 

@@ -19,7 +19,7 @@ export function trivyResultPackageType(result) {
   if (result.Class === 'lang-pkgs') return languageTypes.get(result.Type);
 }
 
-export function validateTrivyPackageIdentity(pkg, result, purlType) {
+export function validateTrivyPackageIdentity(pkg, result, purlType, verifiedLocalGoModule) {
   if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)
     || !isToken(pkg.Name)
     || (pkg.Release !== undefined && !isToken(pkg.Release))
@@ -27,7 +27,9 @@ export function validateTrivyPackageIdentity(pkg, result, purlType) {
     || (pkg.Arch !== undefined && !isToken(pkg.Arch))) {
     throw new Error('package inventory contains a malformed package identity');
   }
-  if (!isToken(pkg.Version)) throw new Error(`package ${pkg.Name} has a malformed package identity with no valid version`);
+  const localGo = purlType === 'golang' && result.Type === 'gobinary' && (pkg.Version === undefined || pkg.Version === '')
+    && verifiedLocalGoModule?.(pkg, result) === true;
+  if (!localGo && !isToken(pkg.Version)) throw new Error(`package ${pkg.Name} has a malformed package identity with no valid version`);
 
   const identifier = pkg.Identifier;
   if (!identifier || typeof identifier !== 'object' || Array.isArray(identifier)
@@ -41,7 +43,7 @@ export function validateTrivyPackageIdentity(pkg, result, purlType) {
   if (result.Class === 'os-pkgs') {
     validateOsPackage(pkg, result.Type, purl);
   } else {
-    validateLanguagePackage(pkg, purl);
+    validateLanguagePackage(pkg, purl, localGo);
   }
 
   // Trivy 0.76.2 keeps epoch out of the PURL version and emits a qualifier only for nonzero epochs.
@@ -70,7 +72,7 @@ function validateOsPackage(pkg, distro, purl) {
   verifyVersion(pkg, purl, version);
 }
 
-function validateLanguagePackage(pkg, purl) {
+function validateLanguagePackage(pkg, purl, localGo) {
   let matchesName;
   switch (purl.type) {
     case 'maven':
@@ -84,7 +86,7 @@ function validateLanguagePackage(pkg, purl) {
   }
   if (!matchesName) throw new Error(`package ${pkg.Name} name or namespace does not match its package URL`);
   if (pkg.Release !== undefined || pkg.Epoch) throw new Error(`package ${pkg.Name} has an invalid language package release or epoch`);
-  verifyVersion(pkg, purl, pkg.Version);
+  verifyVersion(pkg, purl, localGo ? null : pkg.Version);
 }
 
 function verifyVersion(pkg, purl, expected) {

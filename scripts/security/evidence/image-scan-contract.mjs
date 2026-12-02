@@ -1,4 +1,5 @@
 import { IMAGE_SECURITY_INVENTORY } from '../config/image-inventory.mjs';
+import { mongoshSource } from './mongosh-scan.mjs';
 
 const javaApplicationImages = new Set([
   'transaction-ingest-service',
@@ -16,6 +17,11 @@ const historicalApplicationImages = new Map([
   ['fdp39-release-image-security', 'alert-service'],
   ['fdp39-fixture-image-security', 'alert-service'],
 ]);
+const reviewedPrometheus = 'prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06';
+const hasStandalonePrometheus = IMAGE_SECURITY_INVENTORY.groups.infrastructure
+  .some(({ logicalName, imageRef }) => logicalName === 'prometheus' && imageRef === reviewedPrometheus);
+const hasReviewedMongoShell = IMAGE_SECURITY_INVENTORY.groups.infrastructure
+  .some(({ logicalName, imageRef }) => logicalName === 'mongodb' && imageRef === mongoshSource.imageRef);
 
 const languageEcosystems = new Map([
   ...[...javaApplicationImages, 'apache-kafka-runtime'].map((name) => [name, ['maven']]),
@@ -23,7 +29,7 @@ const languageEcosystems = new Map([
   ['node-builder', ['npm']],
   ['buildkit-builder', ['golang']],
   ['dockerfile-syntax', ['golang']],
-  ['mongodb', ['golang', 'npm']],
+  ['mongodb', hasReviewedMongoShell ? ['npm'] : ['golang', 'npm']],
   ['prometheus', ['golang']],
   ['grafana', ['golang', 'npm']],
   ['ollama-opt-in', ['golang']],
@@ -39,7 +45,9 @@ export function expectedScanCategories({ logicalName, source }) {
   const hasLanguageInventory = languageEcosystems.has(imagePurpose)
     || (source === 'buildx-loaded-image' && languageEcosystems.has(logicalName));
   // The pinned Dockerfile frontend and Ryuk are scratch images with no OS package database.
-  const categories = ['dockerfile-syntax', 'testcontainers-ryuk'].includes(logicalName) ? [] : ['os-pkgs'];
+  const noOsDatabase = ['dockerfile-syntax', 'testcontainers-ryuk'].includes(logicalName)
+    || (logicalName === 'prometheus' && hasStandalonePrometheus);
+  const categories = noOsDatabase ? [] : ['os-pkgs'];
   if (hasLanguageInventory) categories.push('lang-pkgs');
   return categories;
 }
@@ -65,6 +73,8 @@ export function resolveImageScanContract({ logicalName, source }) {
     source: normalizedSource,
     expectedScanCategories: expectedScanCategories({ logicalName, source: scanSource }),
     expectedPackageEcosystems: expectedPackageEcosystems({ logicalName }),
+    standalonePrometheus: logicalName === 'prometheus' && inventoryEntry?.imageRef === reviewedPrometheus ? reviewedPrometheus : null,
+    mongoshImageRef: logicalName === 'mongodb' && inventoryEntry?.imageRef === mongoshSource.imageRef ? mongoshSource.imageRef : null,
     ryukImageRef,
   });
 }

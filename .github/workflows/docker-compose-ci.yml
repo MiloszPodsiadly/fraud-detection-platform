@@ -3,6 +3,22 @@ name: Docker Compose CI
 on:
   workflow_call:
     inputs:
+      buildkit-producer-artifact-id:
+        description: Exact artifact ID of the shared BuildKit image.
+        required: true
+        type: string
+      buildkit-producer-attempt:
+        description: Workflow run attempt that produced the shared BuildKit image.
+        required: true
+        type: string
+      buildkit-producer-evidence-sha256:
+        description: SHA-256 of the trusted BuildKit producer evidence.
+        required: true
+        type: string
+      buildkit-producer-manifest-digest:
+        description: Manifest digest of the BuildKit image consumed by the workflows.
+        required: true
+        type: string
       kafka-producer-result:
         description: Outcome of the shared Kafka image producer job in the caller workflow.
         required: true
@@ -179,6 +195,12 @@ jobs:
             exit 1
           fi
 
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
+        with:
+          artifact-id: ${{ inputs.buildkit-producer-artifact-id }}
+          producer-attempt: ${{ inputs.buildkit-producer-attempt }}
+          evidence-sha256: ${{ inputs.buildkit-producer-evidence-sha256 }}
       - name: Start services and verify health endpoints
         id: runtime-smoke
         env:
@@ -228,6 +250,12 @@ jobs:
           cp deployment/.env.example deployment/.env
           test -f deployment/.env
 
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
+        with:
+          artifact-id: ${{ inputs.buildkit-producer-artifact-id }}
+          producer-attempt: ${{ inputs.buildkit-producer-attempt }}
+          evidence-sha256: ${{ inputs.buildkit-producer-evidence-sha256 }}
       - name: Start services and verify read-only application runtime
         id: runtime-smoke
         env:
@@ -283,6 +311,12 @@ jobs:
           node scripts/bootstrap-local-model-promotion-keys.mjs --ensure
           node scripts/bootstrap-local-audit-trust-key.mjs --ensure
 
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
+        with:
+          artifact-id: ${{ inputs.buildkit-producer-artifact-id }}
+          producer-attempt: ${{ inputs.buildkit-producer-attempt }}
+          evidence-sha256: ${{ inputs.buildkit-producer-evidence-sha256 }}
       - name: Start official complete local security demonstration stack
         id: runtime-smoke
         env:
@@ -528,6 +562,17 @@ jobs:
           cp "$TRIVY_CACHE_DIR/db/metadata.json" target/security/trivy/resolved-maven-db-metadata.json
           cp "$TRIVY_CACHE_DIR/java-db/metadata.json" target/security/trivy/resolved-maven-java-db-metadata.json
 
+      - name: Scan the verified Maven artifacts with ambiguous JAR fingerprints
+        env:
+          TRIVY_CACHE_DIR: ${{ runner.temp }}/fdp157-repository-trivy
+        run: |
+          set -euo pipefail
+          node scripts/security/sbom/resolved-maven-artifacts.mjs target/security/home/.m2/repository target/security/trivy
+          trivy sbom --cache-dir "$TRIVY_CACHE_DIR" --skip-db-update --skip-java-db-update --skip-version-check \
+            --scanners vuln --offline-scan --list-all-pkgs --format json --exit-code 0 \
+            --output target/security/trivy/resolved-maven-exact.trivy.json \
+            target/security/trivy/resolved-maven-exact.cdx.json
+
       - name: Evaluate the complete vulnerability evidence and configured policy
         if: always()
         run: |
@@ -567,6 +612,7 @@ jobs:
             target/security/trivy/summary.json
             target/security/trivy/repository.json
             target/security/trivy/resolved-maven.json
+            target/security/trivy/resolved-maven-exact.*.json
             target/security/trivy/*-db-metadata.json
             target/security/trivy/vulnerability.sarif
           if-no-files-found: error
@@ -596,15 +642,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Test bounded Maven retries
         run: bash scripts/security/scanners/run-maven-with-bounded-retries.test.sh
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
         with:
-          version: v0.39.0
-          driver-opts: |
-            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          artifact-id: ${{ inputs.buildkit-producer-artifact-id }}
+          producer-attempt: ${{ inputs.buildkit-producer-attempt }}
+          evidence-sha256: ${{ inputs.buildkit-producer-evidence-sha256 }}
       - name: Resolve the reactor once and export its verified Maven layer
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
+          builder: ${{ env.BUILDX_BUILDER }}
           context: .
           file: deployment/Dockerfile.backend
           target: maven-dependencies
@@ -626,12 +673,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
         with:
-          version: v0.39.0
-          driver-opts: |
-            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          artifact-id: ${{ inputs.buildkit-producer-artifact-id }}
+          producer-attempt: ${{ inputs.buildkit-producer-attempt }}
+          evidence-sha256: ${{ inputs.buildkit-producer-evidence-sha256 }}
       - name: Build and scan backend image
         uses: ./.github/actions/build-and-scan-image
         with:
@@ -660,12 +707,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
         with:
-          version: v0.39.0
-          driver-opts: |
-            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          artifact-id: ${{ inputs.buildkit-producer-artifact-id }}
+          producer-attempt: ${{ inputs.buildkit-producer-attempt }}
+          evidence-sha256: ${{ inputs.buildkit-producer-evidence-sha256 }}
       - name: Build and scan service image
         uses: ./.github/actions/build-and-scan-image
         with:
@@ -696,13 +743,13 @@ jobs:
         run: |
           echo "Shared Kafka producer completed with '${{ inputs.kafka-producer-result }}'; Kafka image scan cannot be skipped." >&2
           exit 1
-      - name: Set up Buildx
-        if: matrix.image.logicalName != 'apache-kafka-runtime'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Use the verified shared BuildKit
+        if: matrix.image.source == 'buildx' && matrix.image.logicalName != 'apache-kafka-runtime'
+        uses: ./.github/actions/use-hardened-buildkit
         with:
-          version: v0.39.0
-          driver-opts: |
-            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          artifact-id: ${{ inputs.buildkit-producer-artifact-id }}
+          producer-attempt: ${{ inputs.buildkit-producer-attempt }}
+          evidence-sha256: ${{ inputs.buildkit-producer-evidence-sha256 }}
       - name: Build and scan infrastructure image
         if: matrix.image.logicalName != 'apache-kafka-runtime'
         uses: ./.github/actions/build-and-scan-image
@@ -745,6 +792,7 @@ jobs:
     env:
       TESTED_GIT_SHA: ${{ github.sha }}
       IMAGE_SCAN_JOB_RESULTS: '{"backend-images":"${{ needs.backend-images.result }}","service-images":"${{ needs.service-images.result }}","infrastructure-images":"${{ needs.infrastructure-images.result }}"}'
+      FDP_BUILDKIT_PRODUCER_MANIFEST_DIGEST: ${{ inputs.buildkit-producer-manifest-digest }}
     steps:
       - name: Checkout
         if: ${{ always() }}

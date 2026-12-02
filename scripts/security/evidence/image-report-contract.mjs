@@ -3,6 +3,8 @@ import { imageSbomIdentityBindings, isImageSbomIdentityProperty } from './image-
 import { parsePackageUrl } from './package-url.mjs';
 import { inspectRyukGoScan } from './ryuk-go-scan.mjs';
 import { trivyResultPackageType, validateTrivyPackageIdentity } from './trivy-package-identity.mjs';
+import { verifyLocalGoModules } from './local-go-module-evidence.mjs';
+import { inspectMongoshScan } from './mongosh-scan.mjs';
 
 export function hasExpectedTrivyImageResults(report, contract) {
   if (contract?.ryukImageRef && report && report.Results === undefined) return true;
@@ -12,28 +14,51 @@ export function hasExpectedTrivyImageResults(report, contract) {
 export function inspectImageScanReports({
   imageReport, imageRef, rawSbom, contract, description,
   ryukGoScan, ryukGoScanSha256, evidenceSha256, rawSbomSha256, scanResult,
+  localGoModules, localGoModulesSha256, imageId,
+  mongoshScan, mongoshScanSha256,
 }) {
-  if (!contract?.ryukImageRef) {
-    return inspectTrivyImageEvidence({ results: imageReport?.Results, rawSbom, contract, description });
-  }
-  const supplementary = inspectRyukGoScan({
+  const supplementary = contract?.ryukImageRef ? inspectRyukGoScan({
     scan: ryukGoScan, scanSha256: ryukGoScanSha256, evidenceSha256, rawSbomSha256, rawSbom, scanResult,
     imageReport, label: description,
-  });
-  const original = Array.isArray(imageReport?.Results) ? imageReport.Results : [];
+  }) : null;
+  const shell = contract?.mongoshImageRef ? inspectMongoshScan({
+    imageRef, imageId, scan: mongoshScan, scanSha256: mongoshScanSha256, evidenceSha256, scanResult, imageReport, label: description,
+  }) : null;
+  const failures = [...(supplementary?.failures ?? []), ...(shell?.failures ?? [])];
+  let verifiedLocalGoModule;
+  if (localGoModules || scanResult?.artifactSha256?.localGoModules) {
+    try {
+      if (!localGoModulesSha256 || localGoModulesSha256 !== scanResult?.artifactSha256?.localGoModules) {
+        throw new Error('Go local-module evidence file hash does not match the scan result.');
+      }
+      verifiedLocalGoModule = verifyLocalGoModules({ evidence: localGoModules, logicalName: contract?.logicalName,
+        imageId, imageEvidenceSha256: evidenceSha256, rawSbomSha256, rawSbom });
+    } catch (error) {
+      failures.push(`${description}: ${error.message}`);
+    }
+  }
+  const results = supplementary || shell
+    ? [...(Array.isArray(imageReport?.Results) ? imageReport.Results : []), ...(supplementary?.results ?? []), ...(shell?.results ?? [])]
+    : imageReport?.Results;
   const inspected = inspectTrivyImageEvidence({
-    results: [...original, ...supplementary.results], rawSbom, contract, description,
+    results, rawSbom, contract, description, verifiedLocalGoModule, vendorSbom: shell?.vendorSbom,
     // Trivy leaves the target blank when reading the Go inventory from CycloneDX.
-    untargetedResult: supplementary.failures.length === 0 ? supplementary.results[0] : null,
+    untargetedResult: supplementary?.failures.length === 0 ? supplementary.results[0] : null,
   });
-  inspected.failures.push(...supplementary.failures);
-  if (imageRef !== contract.ryukImageRef || imageReport?.Metadata?.OS?.Family) {
+  inspected.permitsLocalGoComponent = verifiedLocalGoModule?.permitsComponent;
+  inspected.failures.push(...failures);
+  if (contract?.standalonePrometheus && (imageRef !== contract.standalonePrometheus
+    || imageReport?.Results?.some(({ Class, Packages }) => Class === 'os-pkgs' && Packages?.length)
+    || rawSbom?.components?.some(({ purl }) => ['apk', 'deb', 'rpm'].includes(parsePackageUrl(purl)?.type)))) {
+    inspected.failures.push(`${description}: Prometheus evidence contradicts the independently reviewed standalone image inventory.`);
+  }
+  if (supplementary && (imageRef !== contract.ryukImageRef || imageReport?.Metadata?.OS?.Family)) {
     inspected.failures.push(`${description}: Ryuk supplemental coverage requires the reviewed scratch image.`);
   }
   return inspected;
 }
 
-export function inspectTrivyImageEvidence({ results, rawSbom, contract, description = 'image', untargetedResult }) {
+export function inspectTrivyImageEvidence({ results, rawSbom, contract, description = 'image', untargetedResult, verifiedLocalGoModule, vendorSbom }) {
   const failures = [];
   const severityCounts = Object.fromEntries(ALL_SEVERITIES.map((severity) => [severity, 0]));
   const blockingCounts = Object.fromEntries(BLOCKING_SEVERITIES.map((severity) => [severity, 0]));
@@ -68,7 +93,7 @@ export function inspectTrivyImageEvidence({ results, rawSbom, contract, descript
     if (purlType && validTarget) {
       for (const pkg of packages) {
         try {
-          const ecosystem = validateTrivyPackageIdentity(pkg, result, purlType);
+          const ecosystem = validateTrivyPackageIdentity(pkg, result, purlType, verifiedLocalGoModule);
           packageCount += 1;
           categories.add(result.Class);
           if (result.Class === 'lang-pkgs') ecosystemEvidence.add(ecosystem);
@@ -98,7 +123,8 @@ export function inspectTrivyImageEvidence({ results, rawSbom, contract, descript
       failures.push(`${description}: Trivy report has no complete ${category} package inventory.`);
     }
   }
-  const sbomEcosystems = new Set((Array.isArray(rawSbom?.components) ? rawSbom.components : [])
+  const sbomComponents = [rawSbom, vendorSbom].flatMap((doc) => Array.isArray(doc?.components) ? doc.components : []);
+  const sbomEcosystems = new Set(sbomComponents
     .map((component) => parsePackageUrl(component?.purl))
     .filter((purl) => purl?.version)
     .map((purl) => purl.type));

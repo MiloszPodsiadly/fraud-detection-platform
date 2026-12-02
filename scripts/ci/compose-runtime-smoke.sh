@@ -150,7 +150,9 @@ if [[ "${KAFKA_PRELOADED_IMAGE:-false}" == "true" ]]; then
     mapfile -t buildable_services <<< "$buildable_services_text"
   fi
   if [[ ${#buildable_services[@]} -gt 0 ]]; then
-    "${compose[@]}" --parallel "$compose_parallel_limit" build "${buildable_services[@]}"
+    builder_args=()
+    if [[ -n ${BUILDX_BUILDER:-} ]]; then builder_args=(--builder "$BUILDX_BUILDER"); fi
+    "${compose[@]}" --parallel "$compose_parallel_limit" build "${builder_args[@]}" "${buildable_services[@]}"
   fi
   actual_kafka_id="$(docker image inspect "$kafka_image" --format '{{.Id}}')"
   if [[ "$actual_kafka_id" != "$expected_kafka_id" ]]; then

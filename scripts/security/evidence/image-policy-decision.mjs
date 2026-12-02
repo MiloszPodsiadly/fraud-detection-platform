@@ -11,7 +11,7 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const HASH = /^[a-f0-9]{64}$/;
 
 export function evaluateImagePolicyDecision({
-  expected = {}, outcomes = {}, evidence, scanResult, trivyReport, ryukGoScan,
+  expected = {}, outcomes = {}, evidence, scanResult, trivyReport, ryukGoScan, localGoModules, mongoshScan,
   vulnerabilityDatabaseMetadata, javaDatabaseMetadata,
   dockerImageInspect, dockerImageInspectAfterScan, rawSbom, boundSbom,
   artifactHashes = {}, initialFailures = [],
@@ -95,6 +95,8 @@ export function evaluateImagePolicyDecision({
     contract: scanContract,
     description: 'image',
     ryukGoScan, ryukGoScanSha256: artifactHashes.ryukGoScan,
+    mongoshScan, mongoshScanSha256: artifactHashes.mongoshScan,
+    localGoModules, localGoModulesSha256: artifactHashes.localGoModules, imageId: evidence?.imageIdDigest,
     evidenceSha256: artifactHashes.evidence, rawSbomSha256: artifactHashes.rawSbom, scanResult,
   });
   for (const message of trivyInspection.failures) fail(message, true);
@@ -127,12 +129,12 @@ export function evaluateImagePolicyDecision({
   if (!rawSbom || typeof rawSbom !== 'object' || Array.isArray(rawSbom)) {
     fail('Raw CycloneDX SBOM is missing or malformed.', true);
   } else {
-    verifyCycloneDxDocument(rawSbom, 'Raw image', sbomFailures);
+    verifyCycloneDxDocument(rawSbom, 'Raw image', sbomFailures, trivyInspection.permitsLocalGoComponent);
   }
   if (!boundSbom || typeof boundSbom !== 'object' || Array.isArray(boundSbom)) {
     fail('Identity-bound CycloneDX SBOM is missing or malformed.', true);
   } else {
-    verifyCycloneDxDocument(boundSbom, 'Bound image', sbomFailures);
+    verifyCycloneDxDocument(boundSbom, 'Bound image', sbomFailures, trivyInspection.permitsLocalGoComponent);
   }
   verifyRawBoundImageSbom(rawSbom, boundSbom, evidence, 'Image', sbomFailures);
   for (const message of sbomFailures) fail(message, true);

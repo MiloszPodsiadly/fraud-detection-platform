@@ -11,6 +11,7 @@ import {
   imageEntry,
 } from "../config/image-inventory.mjs";
 import { buildWorkflowArtifactName, resolveTestedGitShaExpression } from "./workflow-artifact-name.mjs";
+import { buildkitImageRef, buildkitLock } from "../toolchain/build-hardened-buildkit.mjs";
 
 const digestPattern = /^[^\s@]+(?:\/[^\s@]+)*@sha256:[a-f0-9]{64}$/;
 const scanInventory = IMAGE_SECURITY_INVENTORY;
@@ -23,10 +24,10 @@ const nodeBuilderBaseImage = inventoryNodeBuilder?.baseImage;
 const nginxRuntimeBaseImage = scanInventory.recipes.nginxRuntime?.baseImage;
 const kafkaDockerAssetsImage = inventoryKafka?.dockerAssetsImage;
 const kafkaJavaBaseImage = inventoryKafka?.javaBaseImage;
-const buildkitBuilderImage = scanInventory.recipes.buildkitBuilderImage;
+const buildkitBootstrapImage = scanInventory.recipes.buildkitBootstrapImage;
 const kafkaDistributionSha512 = inventoryKafka?.distributionSha512;
 const kafkaCompressionJars = inventoryKafka?.compressionJars ?? [];
-if (![localKafkaImage, localNodeBuilderImage, nodeBuilderBaseImage, kafkaDockerAssetsImage, buildkitBuilderImage]
+if (![localKafkaImage, localNodeBuilderImage, nodeBuilderBaseImage, kafkaDockerAssetsImage, buildkitBootstrapImage]
   .every((value) => typeof value === "string" && value.length > 0)
   || !digestPattern.test(nginxRuntimeBaseImage ?? "")
   || !digestPattern.test(kafkaJavaBaseImage ?? "")
@@ -129,16 +130,16 @@ const workflowPath = ".github/workflows/docker-compose-ci.yml";
 const workflow = fs.readFileSync(workflowPath, "utf8");
 const ciWorkflowPath = ".github/workflows/ci.yml";
 const ciWorkflow = fs.readFileSync(ciWorkflowPath, "utf8");
-const buildkitReferences = [workflow, ciWorkflow].flatMap((source) =>
-  [...source.matchAll(/^\s+image=(moby\/buildkit:\S+)/gm)].map((match) => match[1])
-);
-const buildxSetupCount = [workflow, ciWorkflow].reduce((count, source) =>
-  count + [...source.matchAll(/^\s+uses:\s*docker\/setup-buildx-action@/gm)].length, 0);
-if (buildxSetupCount === 0 || buildkitReferences.length !== buildxSetupCount
-  || buildkitReferences.some((image) => image !== buildkitBuilderImage)) {
-  throw new Error(`Every Docker Buildx workflow must use the inventory-pinned BuildKit ${buildkitBuilderImage}`);
+const bootstrapJob = jobSection(ciWorkflow, "hardened-buildkit");
+const upstreamBuilders = [ciWorkflow, workflow,
+  fs.readFileSync(".github/actions/build-kafka-test-image/action.yml", "utf8"),
+  fs.readFileSync(".github/actions/use-hardened-buildkit/action.yml", "utf8"),
+].flatMap((source) => [...source.matchAll(/^\s+image=(moby\/buildkit:\S+)/gm)].map((match) => match[1]));
+if (upstreamBuilders.length !== 1 || upstreamBuilders[0] !== buildkitBootstrapImage
+  || !bootstrapJob.includes(`image=${buildkitBootstrapImage}`)
+  || buildkitBootstrapImage !== buildkitLock.baseImage) {
+  throw new Error("The shared BuildKit producer must be the sole consumer of the source-locked upstream bootstrap builder.");
 }
-addReference(workflowPath, buildkitBuilderImage);
 function jobSection(source, jobName) {
   const normalizedSource = source.replace(/\r\n/g, "\n");
   const header = "\n  " + jobName + ":\n";
@@ -167,8 +168,9 @@ if (dynamicMatrixImageReferences.length !== expectedMatrixImageReferences.length
 if (scanInventory.schemaVersion !== 1 || !scanInventory.groups || typeof scanInventory.groups !== "object") {
   failures.push(`${scanInventoryPath}: unsupported inventory schema or missing groups`);
 }
-if (scanInventory.recipes?.buildkitBuilderImage !== buildkitBuilderImage) {
-  failures.push(`${scanInventoryPath}: BuildKit builder pin differs from the workflow's reviewed digest`);
+if (!bootstrapJob.includes("artifact-name: external-image-buildkit-builder-security")
+  || !bootstrapJob.includes("oci-archive-path: target/buildkit-producer/image.oci.tar")) {
+  failures.push("The BuildKit producer must scan its shared OCI archive and upload the required evidence.");
 }
 if (!/^\d+\.\d+\.\d+$/.test(inventoryKafka?.version ?? "")
   || !inventoryKafka?.distributionUrl?.startsWith(`https://downloads.apache.org/kafka/${inventoryKafka.version}/`)
@@ -221,6 +223,7 @@ for (const { key, job, parallelism } of scanGroups) {
       "build-args": inventoryEntry.buildArgs,
       _group: key,
       _logicalName: inventoryEntry.logicalName,
+      delivery: inventoryEntry.delivery,
     });
   }
 
@@ -357,7 +360,14 @@ for (const entry of imageEntries) {
   } else {
     if (externalNames.has(logicalName)) failures.push("image-security has a duplicate external logical image name: " + logicalName);
     externalNames.add(logicalName);
-    if (imageRef === localKafkaImage) {
+    if (logicalName === "buildkit-builder") {
+      if (entry.source !== "buildx" || entry.delivery !== "workflow-artifact" || imageRef !== buildkitImageRef
+        || entry.dockerfile !== "deployment/Dockerfile.buildkit" || entry.target || entry["build-args"]) {
+        failures.push("BuildKit must be built and scanned from its shared workflow producer artifact.");
+      }
+      scannedImages.add(imageRef);
+      expectedSource = "buildx-loaded-image";
+    } else if (imageRef === localKafkaImage) {
       if (logicalName !== "apache-kafka-runtime" || entry.source !== "buildx"
         || entry.dockerfile !== "deployment/Dockerfile.kafka" || entry.target || entry["build-args"]) {
         failures.push("Apache Kafka custom image must be built from its dedicated Dockerfile and scanned as a Buildx-loaded image.");
@@ -527,6 +537,12 @@ if (!frontendDockerfile.includes(`FROM ${nodeBuilderBaseImage} AS node-builder`)
 }
 
 for (const [image, origins] of sourceImages) {
+  if ([buildkitBootstrapImage, buildkitLock.runtimeImage].includes(image)) {
+    if (origins.some((origin) => origin !== "deployment/Dockerfile.buildkit") || !scannedImages.has(buildkitImageRef)) {
+      failures.push("The upstream BuildKit image must only serve as the pinned source of the scanned hardened image.");
+    }
+    continue;
+  }
   if (image === kafkaDockerAssetsImage) {
     if (origins.some((origin) => origin !== "deployment/Dockerfile.kafka")) {
       failures.push(`${origins.join(", ")}: build-only Kafka source image escaped its isolated Dockerfile stage`);
@@ -618,7 +634,13 @@ const requiredCiImageScans = new Map([
   ['fdp39-release-image-security', 'fdp39-alert-service:${{ github.sha }}'],
   ['fdp39-fixture-image-security', 'fdp38-alert-service-test-fixture:${{ github.sha }}'],
 ]);
-const ciImageScanInvocations = collectBuiltImageScanInvocations(ciWorkflow);
+const allCiImageScanInvocations = collectBuiltImageScanInvocations(ciWorkflow);
+const buildkitScanInvocations = allCiImageScanInvocations.filter(({ jobName }) => jobName === "hardened-buildkit");
+if (buildkitScanInvocations.length !== 1
+  || buildkitScanInvocations[0]["artifact-name"] !== "external-image-buildkit-builder-security") {
+  failures.push("The hardened BuildKit producer must publish exactly one image scan.");
+}
+const ciImageScanInvocations = allCiImageScanInvocations.filter(({ jobName }) => jobName !== "hardened-buildkit");
 const ciImageArtifacts = [];
 if (ciImageScanInvocations.length !== requiredCiImageScans.size) {
   failures.push(`ci.yml must contain exactly ${requiredCiImageScans.size} reviewed image scan invocations; found ${ciImageScanInvocations.length}`);
@@ -706,7 +728,8 @@ for (const [argument, mode] of [[inventoryArgument, "compose"], [ciInventoryArgu
   }, null, 2)}\n`);
 }
 if (writeGitHubMatrices) {
-  const matrixOutputs = scanGroups.map(({ key }) => `${key}=${JSON.stringify(scanInventory.groups[key])}`).join("\n");
+  const matrixOutputs = scanGroups.map(({ key }) =>
+    `${key}=${JSON.stringify(scanInventory.groups[key].filter(({ logicalName }) => logicalName !== "buildkit-builder"))}`).join("\n");
   fs.appendFileSync(process.env.GITHUB_OUTPUT, `${matrixOutputs}\n`, "utf8");
 }
 

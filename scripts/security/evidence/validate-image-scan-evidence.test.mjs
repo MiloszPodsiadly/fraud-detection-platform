@@ -706,7 +706,7 @@ test('requires OS and language package categories for all historical alert-servi
 });
 
 test('requires image-specific language ecosystems in both Trivy and independent Syft inventories', () => {
-  assert.deepEqual(expectedPackageEcosystems({ logicalName: 'mongodb' }), ['golang', 'npm']);
+  assert.deepEqual(expectedPackageEcosystems({ logicalName: 'mongodb' }), ['npm']);
   assert.deepEqual(expectedPackageEcosystems({ logicalName: 'grafana' }), ['golang', 'npm']);
   assert.deepEqual(expectedPackageEcosystems({ logicalName: 'python-runtime' }), ['pypi']);
   assert.deepEqual(expectedPackageEcosystems({ logicalName: 'analyst-console-ui' }), []);

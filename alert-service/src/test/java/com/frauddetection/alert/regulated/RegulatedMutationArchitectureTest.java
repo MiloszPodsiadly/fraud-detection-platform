@@ -2146,6 +2146,7 @@ class RegulatedMutationArchitectureTest {
         assertThat(buildWith)
                 .containsEntry("context", ".")
                 .containsEntry("file", "deployment/Dockerfile.kafka")
+                .containsEntry("builder", "${{ env.BUILDX_BUILDER }}")
                 .containsEntry("platforms", "${{ steps.security-policy.outputs.image_platform }}")
                 .containsEntry("push", false)
                 .containsEntry("outputs", "type=oci,dest=target/kafka-test-image/image.oci.tar")
@@ -2153,13 +2154,46 @@ class RegulatedMutationArchitectureTest {
                 .containsEntry("no-cache", true)
                 .containsEntry("provenance", false)
                 .containsEntry("tags", "fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r4");
-        assertThat(actionSteps).anySatisfy(step -> {
-            assertThat(step.get("name")).isEqualTo("Set up pinned Buildx");
+        String buildKitLoader = "./.github/actions/use-hardened-buildkit";
+        assertThat(CiBuildxWorkflowPolicy.actionUseViolations(
+                CiBuildxWorkflowPolicy.actionUseCounts(ci, buildKitLoader),
+                List.of("kafka-test-image", "fdp37-production-image-chaos", "fdp38-live-runtime-checkpoint-chaos",
+                        "fdp39-release-governance", "docker"), "BuildKit consumer action")).isEmpty();
+        assertThat(CiBuildxWorkflowPolicy.actionUseViolations(
+                CiBuildxWorkflowPolicy.actionUseCounts(composeCi, buildKitLoader),
+                List.of("runtime-smoke", "app-hardening-runtime-smoke", "full-security-runtime-smoke",
+                        "maven-backend-dependency-cache", "backend-images", "service-images", "infrastructure-images"),
+                "reusable BuildKit consumer action")).isEmpty();
+
+        List<Map<String, Object>> kafkaJobSteps = CiBuildxWorkflowPolicy.steps(
+                CiBuildxWorkflowPolicy.job(ci, "kafka-test-image"));
+        Map<String, Object> loadBuildKit = kafkaJobSteps.stream()
+                .filter(step -> buildKitLoader.equals(step.get("uses")))
+                .findFirst().orElseThrow();
+        Map<String, Object> buildKafka = kafkaJobSteps.stream()
+                .filter(step -> "./.github/actions/build-kafka-test-image".equals(step.get("uses")))
+                .findFirst().orElseThrow();
+        assertThat(kafkaJobSteps.indexOf(loadBuildKit)).isLessThan(kafkaJobSteps.indexOf(buildKafka));
+        assertThat(CiBuildxWorkflowPolicy.nestedMap(loadBuildKit, "with"))
+                .containsEntry("artifact-id", "${{ needs.hardened-buildkit.outputs.artifact_id }}")
+                .containsEntry("producer-attempt", "${{ needs.hardened-buildkit.outputs.producer_attempt }}")
+                .containsEntry("evidence-sha256", "${{ needs.hardened-buildkit.outputs.evidence_sha256 }}");
+
+        Map<String, Object> buildKitAction = CiBuildxWorkflowPolicy.parse(
+                Files.readString(Path.of("../.github/actions/use-hardened-buildkit/action.yml")));
+        List<Map<String, Object>> buildKitSteps = CiBuildxWorkflowPolicy.steps(
+                CiBuildxWorkflowPolicy.nestedMap(buildKitAction, "runs"));
+        assertThat(buildKitSteps).anySatisfy(step -> {
             assertThat(step.get("uses")).isEqualTo(
                     "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069");
             assertThat(CiBuildxWorkflowPolicy.nestedMap(step, "with"))
                     .containsEntry("version", "v0.39.0")
-                    .containsKey("driver-opts");
+                    .containsEntry("driver", "docker")
+                    .containsEntry("use", false);
+        });
+        assertThat(buildKitSteps).anySatisfy(step -> {
+            assertThat(step.get("name")).isEqualTo("Verify the artifact and running OCI worker");
+            assertThat(step.get("run").toString()).contains("scripts/with-local-buildkit.sh", "BUILDX_BUILDER");
         });
         assertThat(actionSteps).anySatisfy(step -> {
             assertThat(step.get("name")).isEqualTo("Verify loaded Kafka identity and runtime");

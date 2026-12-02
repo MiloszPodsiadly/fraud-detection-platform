@@ -22,7 +22,7 @@
     ],
     "infrastructure": [
       { "logicalName": "dockerfile-syntax", "source": "registry", "imageRef": "docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183", "artifactName": "external-image-dockerfile-syntax-security" },
-      { "logicalName": "buildkit-builder", "source": "registry", "imageRef": "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c", "artifactName": "external-image-buildkit-builder-security" },
+      { "logicalName": "buildkit-builder", "source": "buildx", "delivery": "workflow-artifact", "imageRef": "fdp-local/buildkit:v0.35.1-fdp.1", "dockerfile": "deployment/Dockerfile.buildkit", "artifactName": "external-image-buildkit-builder-security" },
       { "logicalName": "maven-builder", "source": "registry", "imageRef": "maven:3.10.2-eclipse-temurin-21-noble@sha256:c8d5fcc6bbda32e415cd6a2f4d091c52f768e12594cfdb396dd2712c4b609369", "artifactName": "external-image-maven-builder-security" },
       { "logicalName": "temurin-runtime", "source": "registry", "imageRef": "eclipse-temurin:21.0.13.1_2-jre-noble@sha256:897ec01ae1350622de0d5393a48a4ffffee8fe1609f248f4389578b919eaf9f5", "artifactName": "external-image-temurin-runtime-security" },
       { "logicalName": "python-runtime", "source": "registry", "imageRef": "registry.access.redhat.com/ubi9/python-312-minimal@sha256:d6795af8644957417c1eb09834e0f89cd8d5f2031f81415c73d87002401c878a", "artifactName": "external-image-python-runtime-security" },
@@ -40,7 +40,7 @@
     ]
   },
   "recipes": {
-    "buildkitBuilderImage": "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c",
+    "buildkitBootstrapImage": "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c",
     "kafka": {
       "version": "4.4.0",
       "javaVersion": "25.0.5.1+2",

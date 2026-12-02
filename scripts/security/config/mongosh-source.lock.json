@@ -1,0 +1,12 @@
+{
+  "imageRef": "mongodb/mongodb-community-server:7.0.48-ubi9-slim@sha256:acce56e98bccad59c2a01570a6736965b7f8a5e2cb8531bc18246c005ea74417",
+  "platform": "linux/amd64",
+  "archive": "https://downloads.mongodb.com/compass/mongosh-2.6.0-linux-x64.tgz",
+  "archiveSha256": "7d4e9d96613fe6c2b88514114e8fba924fd6e0628def8693455281ca1c77bd45",
+  "archivePrefix": "mongosh-2.6.0-linux-x64",
+  "binaryPath": "/usr/bin/mongosh",
+  "binarySha256": "04212e95232db35664f7948f7e5418c0bf78b6a4febc3e67839ee0b532add725",
+  "vendorSbomSha256": "b7ab1702d4b0bebe4ec9478c40354a3e987f0d43da2fee7ce14b85814f308068",
+  "npmComponents": 509,
+  "goInventory": { "elfFilesExamined": 84, "goBuildMarkers": [] }
+}

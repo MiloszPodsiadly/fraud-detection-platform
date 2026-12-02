@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readSync } from 'node:fs';
+import { join } from 'node:path';
 import { IMAGE_MANIFEST_MEDIA_TYPES, isSha256Digest } from './image-identity.mjs';
 
 const OCI_REF_NAME = 'org.opencontainers.image.ref.name';
@@ -11,6 +12,10 @@ const OCI_INDEX_MEDIA_TYPE = 'application/vnd.oci.image.index.v1+json';
 const MAX_INDEX_BYTES = 8 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 32 * 1024 * 1024;
 const MAX_CONFIG_BYTES = 64 * 1024 * 1024;
+const windowsTar = process.platform === 'win32' && process.env.SystemRoot
+  ? join(process.env.SystemRoot, 'System32', 'tar.exe')
+  : null;
+const systemTar = windowsTar && existsSync(windowsTar) ? windowsTar : 'tar';
 
 export function normalizeOciImageReference(reference) {
   if (typeof reference !== 'string' || reference.length === 0 || reference.includes('@')) {
@@ -241,7 +246,7 @@ function verifyReferenceAnnotations(descriptor, expectedCanonicalRef) {
 function readArchiveEntries(archivePath) {
   let listing;
   try {
-    listing = execFileSync('tar', ['-tf', archivePath], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+    listing = execFileSync(systemTar, ['-tf', archivePath], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
   } catch (error) {
     throw new Error(`Unable to list OCI image archive entries: ${error.message}`);
   }
@@ -260,7 +265,7 @@ function readArchiveEntries(archivePath) {
 function readArchiveEntry(archivePath, entries, member, maxBytes) {
   if (!entries.has(member)) throw new Error(`OCI image archive is missing required entry ${member}.`);
   try {
-    return execFileSync('tar', ['-xOf', archivePath, '--', member], { maxBuffer: maxBytes + 1 });
+    return execFileSync(systemTar, ['-xOf', archivePath, '--', member], { maxBuffer: maxBytes + 1 });
   } catch (error) {
     throw new Error(`Unable to read ${member} from the OCI image archive: ${error.message}`);
   }

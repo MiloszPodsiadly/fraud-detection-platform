@@ -15,10 +15,79 @@ permissions:
   contents: read
 
 jobs:
+  hardened-buildkit:
+    name: Build and verify the shared BuildKit image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      evidence_sha256: ${{ steps.producer.outputs.evidence_sha256 }}
+      producer_attempt: ${{ github.run_attempt }}
+      manifest_digest: ${{ steps.producer.outputs.manifest_digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+      - name: Set up the upstream bootstrap builder
+        id: bootstrap
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.0
+          use: false
+          driver-opts: |
+            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Build and verify the hardened OCI archive
+        id: producer
+        env:
+          BOOTSTRAP_BUILDER: ${{ steps.bootstrap.outputs.name }}
+          FDP_BUILDKIT_TESTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FDP_BUILDKIT_TESTED_SHA"
+          node scripts/security/toolchain/build-hardened-buildkit.mjs build target/buildkit-producer "$BOOTSTRAP_BUILDER"
+          node scripts/security/toolchain/build-hardened-buildkit.mjs seal target/buildkit-producer
+      - name: Verify the hardened builder and run cold and warm builds
+        env:
+          FDP_BUILDKIT_ARTIFACT_DIRECTORY: target/buildkit-producer
+          FDP_BUILDKIT_PRODUCER_ATTEMPT: ${{ github.run_attempt }}
+          FDP_BUILDKIT_TESTED_SHA: ${{ github.sha }}
+          FDP_BUILDKIT_EVIDENCE_SHA256: ${{ steps.producer.outputs.evidence_sha256 }}
+        run: bash scripts/with-local-buildkit.sh bash scripts/security/toolchain/smoke-hardened-buildkit.sh target/buildkit-producer/smoke
+      - name: Scan the exact shared BuildKit image
+        uses: ./.github/actions/scan-built-image
+        with:
+          logical-name: buildkit-builder
+          source: buildx
+          image-ref: ${{ steps.producer.outputs.image_ref }}
+          build-digest-path: target/buildkit-producer/buildx-digest.txt
+          build-metadata-path: target/buildkit-producer/buildx-metadata.json
+          oci-archive-path: target/buildkit-producer/image.oci.tar
+          preserve-oci-archive: 'true'
+          artifact-name: external-image-buildkit-builder-security
+          output-directory: target/buildkit-producer/scan
+      - name: Resolve the BuildKit producer artifact name
+        id: artifact
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: hardened-buildkit
+          tested-git-sha: ${{ github.sha }}
+      - name: Upload the verified BuildKit image and producer evidence
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.artifact.outputs.artifact_name }}
+          path: target/buildkit-producer
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}
+
   kafka-test-image:
     name: Build shared patched Kafka test image
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    needs: hardened-buildkit
     outputs:
       kafka_artifact_id: ${{ steps.kafka-image.outputs.kafka_artifact_id }}
       producer_attempt: ${{ github.run_attempt }}
@@ -44,6 +113,13 @@ jobs:
       - name: Validate workflow YAML, actions, and CI contracts before image build
         run: bash scripts/ci/workflow-preflight.sh
 
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
+        with:
+          artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+          producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+          evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
+
       - name: Build and preserve the verified Kafka OCI artifact
         id: kafka-image
         uses: ./.github/actions/build-kafka-test-image
@@ -51,7 +127,7 @@ jobs:
   backend:
     name: Backend Maven Build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     needs: kafka-test-image
 
     steps:
@@ -980,6 +1056,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     needs:
+      - hardened-buildkit
       - kafka-test-image
       - fdp36-real-chaos
       - regulated-mutation-regression
@@ -1006,17 +1083,18 @@ jobs:
       - name: Verify Docker is available for production-image chaos
         run: docker version
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
         with:
-          version: v0.39.0
-          driver-opts: |
-            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+          producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+          evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
 
       - name: Build alert-service production-like image
         id: build-fdp37-image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
+          builder: ${{ env.BUILDX_BUILDER }}
           context: .
           file: deployment/Dockerfile.backend
           platforms: ${{ steps.security-policy.outputs.image_platform }}
@@ -1163,6 +1241,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     needs:
+      - hardened-buildkit
       - kafka-test-image
       - fdp37-production-image-chaos
       - regulated-mutation-regression
@@ -1188,17 +1267,18 @@ jobs:
       - name: Verify Docker is available for FDP-38 fixture chaos
         run: docker version
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
         with:
-          version: v0.39.0
-          driver-opts: |
-            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+          producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+          evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
 
       - name: Build FDP-38 alert-service test-fixture image
         id: build-fdp38-fixture
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
+          builder: ${{ env.BUILDX_BUILDER }}
           context: .
           file: deployment/Dockerfile.alert-service-fdp38-fixture
           platforms: ${{ steps.security-policy.outputs.image_platform }}
@@ -1282,6 +1362,7 @@ jobs:
       FDP39_DIFF_BASE_SHA: ${{ github.event.before || '' }}
       FDP39_DIFF_HEAD_SHA: ${{ github.sha }}
     needs:
+      - hardened-buildkit
       - backend
       - regulated-mutation-regression
       - fdp35-production-readiness
@@ -1312,17 +1393,18 @@ jobs:
       - name: Verify Docker is available for FDP-39 release governance
         run: docker version
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
         with:
-          version: v0.39.0
-          driver-opts: |
-            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+          producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+          evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
 
       - name: Build and export release image filesystem
         id: build-fdp39-release-image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
+          builder: ${{ env.BUILDX_BUILDER }}
           context: .
           file: deployment/Dockerfile.backend
           platforms: ${{ steps.security-policy.outputs.image_platform }}
@@ -1381,6 +1463,7 @@ jobs:
         id: build-fdp39-fixture-image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
+          builder: ${{ env.BUILDX_BUILDER }}
           context: .
           file: deployment/Dockerfile.alert-service-fdp38-fixture
           platforms: ${{ steps.security-policy.outputs.image_platform }}
@@ -1698,6 +1781,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     needs:
+      - hardened-buildkit
       - kafka-test-image
       - backend
       - ml
@@ -1740,6 +1824,13 @@ jobs:
             -f deployment/docker-compose.shadow-performance-generated.yml \
             config --quiet
 
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
+        with:
+          artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+          producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+          evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
+
       - name: Build compose images
         run: |
           compose=(docker compose --env-file deployment/.env.example \
@@ -1758,17 +1849,21 @@ jobs:
             echo "Compose has no buildable services after excluding the shared Kafka image." >&2
             exit 1
           fi
-          "${compose[@]}" build "${buildable_services[@]}"
+          "${compose[@]}" build --builder "$BUILDX_BUILDER" "${buildable_services[@]}"
 
   compose-ci:
     name: Docker Compose CI
     uses: ./.github/workflows/docker-compose-ci.yml
     if: ${{ always() && !cancelled() }}
-    needs: kafka-test-image
+    needs: [hardened-buildkit, kafka-test-image]
     permissions:
       contents: read
       security-events: write
     with:
+      buildkit-producer-artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+      buildkit-producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+      buildkit-producer-evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
+      buildkit-producer-manifest-digest: ${{ needs.hardened-buildkit.outputs.manifest_digest }}
       kafka-producer-result: ${{ needs.kafka-test-image.result }}
       kafka-producer-artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
       kafka-producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}

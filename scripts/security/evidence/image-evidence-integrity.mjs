@@ -27,7 +27,7 @@ export function decodeHashedManifest(encoded, description, expectedDigest, failu
   }
 }
 
-export function verifyCycloneDxDocument(sbom, description, failures) {
+export function verifyCycloneDxDocument(sbom, description, failures, permitsLocalGoComponent) {
   const failUnless = (condition, message) => {
     if (!condition) failures.push(message);
   };
@@ -69,7 +69,8 @@ export function verifyCycloneDxDocument(sbom, description, failures) {
       && typeof component['bom-ref'] === 'string' && component['bom-ref'].length > 0;
     failUnless(hasComponentIdentity, `${description}: image SBOM has an incomplete component identity.`);
     if (component?.type === 'library') {
-      failUnless(typeof component.version === 'string' && component.version.length > 0,
+      failUnless((typeof component.version === 'string' && component.version.length > 0)
+        || permitsLocalGoComponent?.(component) === true,
       `${description}: image SBOM has an incomplete package component identity.`);
       failUnless(typeof component.purl === 'string' && component.purl.length > 0,
         `${description}: image SBOM has an incomplete package component identity.`);

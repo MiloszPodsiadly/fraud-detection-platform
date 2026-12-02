@@ -18,7 +18,9 @@ export function parseMavenPluginResolutionReport(report, source = 'Maven build-p
       || parts.some((part) => !part || /\s/.test(part))) {
       throw new Error(`${source} contains a malformed resolved Maven plugin coordinate.`);
     }
-    const [groupId, artifactId, type, version, classifier = ''] = parts;
+    const [groupId, artifactId, type, fourth, fifth] = parts;
+    const version = fifth ?? fourth;
+    const classifier = fifth ? fourth : '';
     const coordinate = { groupId, artifactId, type, version, classifier };
     if (indentation === 3) {
       currentPlugin = { ...coordinate, dependencies: [] };
@@ -162,14 +164,25 @@ export function verifyMavenTrivyPackageCoverage(scannedPurls, resolvedSbomPurls,
     throw new Error('Resolved Maven dependency and plugin inventories contain no JAR coordinates.');
   }
   const missing = [...expectedJarCoordinates].filter((coordinate) => !scannedJarCoordinates.has(coordinate));
-  if (missing.length > 0) {
-    throw new Error(`${source} is missing ${missing.length} independently resolved Maven JAR package(s).`);
-  }
-  return {
+  const resolvedCoverage = {
     resolvedJarPackageCount: expectedJarCoordinates.size,
     scannedJarPackageCount: scannedJarCoordinates.size,
-    coveredJarPackageCount: expectedJarCoordinates.size,
+    coveredJarPackageCount: expectedJarCoordinates.size - missing.length,
+    expectedJarCoordinates: [...expectedJarCoordinates].sort().map(formatMavenCoordinate),
+    scannedJarCoordinates: [...scannedJarCoordinates].sort().map(formatMavenCoordinate),
+    missingJarCoordinates: missing.sort().map(formatMavenCoordinate),
   };
+  if (missing.length > 0) {
+    const error = new Error(`${source} is missing ${missing.length} independently resolved Maven JAR package(s): ${resolvedCoverage.missingJarCoordinates.join(', ')}.`);
+    error.coverage = resolvedCoverage;
+    throw error;
+  }
+  return resolvedCoverage;
+}
+
+function formatMavenCoordinate(key) {
+  const [groupId, artifactId, version, type, classifier] = JSON.parse(key);
+  return [groupId, artifactId, type, ...(classifier ? [classifier] : []), version].join(':');
 }
 
 function normalizeCoordinate(value, source) {

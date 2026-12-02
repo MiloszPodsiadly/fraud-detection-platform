@@ -50,10 +50,14 @@ test('Maven build-plugin inventory retains plugin roots and resolved dependencie
     '   org.apache.maven.plugins:maven-compiler-plugin:jar:3.15.0',
     '      org.apache.maven.plugins:maven-compiler-plugin:jar:3.15.0',
     '      org.codehaus.plexus:plexus-compiler-api:jar:2.16.2',
+    '      com.google.inject:guice:jar:classes:5.1.0',
   ].join('\n'));
   assert.equal(plugins.length, 1);
-  assert.equal(plugins[0].dependencies.length, 2);
+  assert.equal(plugins[0].dependencies.length, 3);
   assert.equal(plugins[0].dependencies[1].artifactId, 'plexus-compiler-api');
+  assert.deepEqual(plugins[0].dependencies[2], {
+    groupId: 'com.google.inject', artifactId: 'guice', type: 'jar', classifier: 'classes', version: '5.1.0',
+  });
   assert.throws(() => parseMavenPluginResolutionReport(''), /no Maven resolved-plugins header/);
   assert.throws(() => parseMavenPluginResolutionReport([
     'The following plugins have been resolved:',
@@ -100,10 +104,35 @@ test('Trivy Maven scan must cover resolved SBOM and build-plugin JAR coordinates
     resolvedJarPackageCount: 2,
     scannedJarPackageCount: 2,
     coveredJarPackageCount: 2,
+    expectedJarCoordinates: ['org.example:build-plugin:jar:3.1.0', 'org.example:library:jar:2.4.1'],
+    scannedJarCoordinates: ['org.example:build-plugin:jar:3.1.0', 'org.example:library:jar:2.4.1'],
+    missingJarCoordinates: [],
   });
   assert.throws(() => verifyMavenTrivyPackageCoverage(
     ['pkg:maven/org.example/library@2.4.1'],
     ['pkg:maven/org.example/library@2.4.1'],
     [{ plugins: [{ dependencies: [plugin] }] }],
   ), /missing 1 independently resolved Maven JAR package/);
+});
+
+test('Trivy Maven coverage diagnoses the four historical coordinates without dropping the Guice classifier', () => {
+  const plugins = parseMavenPluginResolutionReport([
+    'The following plugins have been resolved:',
+    '   org.apache.maven.plugins:maven-site-plugin:jar:3.22.0',
+    '      org.apache.maven.plugins:maven-site-plugin:jar:3.22.0',
+    '      com.google.inject:guice:jar:classes:5.1.0',
+    '      org.graalvm.buildtools:graalvm-reachability-metadata:jar:1.1.18',
+    '      org.jetbrains:annotations:jar:26.0.2-1',
+    '      org.jetbrains.kotlin:kotlin-tooling-core:jar:2.4.21',
+  ].join('\n'));
+  const purls = ['pkg:maven/org.apache.maven.plugins/maven-site-plugin@3.22.0', 'pkg:maven/com.google.inject/guice@5.1.0'];
+  assert.throws(() => verifyMavenTrivyPackageCoverage(purls, [], [{ plugins }]), (error) => {
+    assert.deepEqual(error.coverage.missingJarCoordinates, [
+      'com.google.inject:guice:jar:classes:5.1.0',
+      'org.graalvm.buildtools:graalvm-reachability-metadata:jar:1.1.18',
+      'org.jetbrains:annotations:jar:26.0.2-1',
+      'org.jetbrains.kotlin:kotlin-tooling-core:jar:2.4.21',
+    ]);
+    return true;
+  });
 });
