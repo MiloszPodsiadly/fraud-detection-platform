@@ -1,11 +1,22 @@
 package com.frauddetection.common.testsupport.container;
 
+import com.github.dockerjava.api.model.ExposedPort;
+import com.mongodb.MongoCommandException;
+import com.mongodb.MongoException;
+import com.mongodb.MongoSecurityException;
+import com.mongodb.MongoSocketException;
+import com.mongodb.MongoTimeoutException;
+import com.mongodb.client.MongoClient;
+import com.mongodb.client.MongoDatabase;
+import org.bson.Document;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MongoDBContainer;
 import org.testcontainers.utility.DockerImageName;
 
 import java.time.Duration;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /** Shared, immutable MongoDB image and deterministic MongoDB test-container setup. */
@@ -19,6 +30,11 @@ public final class MongoTestSupport {
     private static final Pattern SAFE_REPLICA_SET_NAME = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     private static final Pattern SAFE_USERNAME = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     private static final Pattern SAFE_PASSWORD = Pattern.compile("[A-Za-z0-9._~-]{16,128}");
+    private static final Pattern SAFE_DATABASE_NAME = Pattern.compile("[a-z][a-z0-9_]{0,63}");
+    private static final Duration RESTART_READINESS_BUDGET = Duration.ofSeconds(60);
+    private static final Duration RESTART_READINESS_PROBE_BUDGET = Duration.ofSeconds(1);
+    private static final Duration RESTART_READINESS_POLL_INTERVAL = Duration.ofMillis(100);
+    private static final Set<Integer> TRANSIENT_REPLICA_SET_CODES = Set.of(91, 94, 189, 10107, 11600, 11602, 13435, 13436);
 
     private MongoTestSupport() {
     }
@@ -29,6 +45,163 @@ public final class MongoTestSupport {
 
     public static MongoDBContainer newMongoDBContainer() {
         return new MongoDBContainer(MONGODB_IMAGE);
+    }
+
+    /**
+     * Waits for the existing restarted MongoDB container to elect its original replica-set primary and for
+     * the application client's non-mutating database metadata request to succeed. The factory receives a
+     * freshly inspected host and mapped port, so callers cannot accidentally reuse the pre-restart endpoint.
+     * The returned client is the same authenticated or unauthenticated client that passed both probes.
+     */
+    public static MongoClient awaitReplicaSetReadyAfterRestart(GenericContainer<?> container,
+            String originalContainerId, String expectedReplicaSetName, String databaseName,
+            MongoClientFactory clientFactory) throws InterruptedException {
+        Objects.requireNonNull(container, "container");
+        Objects.requireNonNull(clientFactory, "clientFactory");
+        requireMatch(SAFE_REPLICA_SET_NAME, expectedReplicaSetName, "replica set name");
+        requireMatch(SAFE_DATABASE_NAME, databaseName, "database name");
+        if (originalContainerId == null || originalContainerId.isBlank()) {
+            throw new IllegalArgumentException("Original MongoDB container ID is required");
+        }
+        if (!originalContainerId.equals(container.getContainerId())) {
+            throw new IllegalStateException("MongoDB container identity changed during restart");
+        }
+        long deadline = System.nanoTime() + RESTART_READINESS_BUDGET.toNanos();
+        MongoClient client = null;
+        MongoEndpoint endpoint = null;
+        String lastObservedState = "original container has not reached State.Running";
+        boolean ready = false;
+        try {
+            while (System.nanoTime() < deadline) {
+                if (!originalContainerId.equals(container.getContainerId())) {
+                    throw new IllegalStateException("MongoDB container identity changed during readiness polling");
+                }
+                if (!isOriginalContainerRunning(container, originalContainerId)) {
+                    lastObservedState = "original container has not reached State.Running";
+                    sleepBeforeNextProbe(deadline);
+                    continue;
+                }
+                if (client == null) {
+                    endpoint = currentEndpoint(container);
+                    client = Objects.requireNonNull(clientFactory.create(endpoint.host(), endpoint.port()),
+                            "MongoDB readiness client factory returned null");
+                }
+
+                long remainingMillis = Math.max(1,
+                        TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
+                long probeTimeoutMillis = Math.min(RESTART_READINESS_PROBE_BUDGET.toMillis(), remainingMillis);
+                try {
+                    MongoDatabase admin = client.getDatabase("admin")
+                            .withTimeout(probeTimeoutMillis, TimeUnit.MILLISECONDS);
+                    Document hello = admin.runCommand(new Document("hello", 1));
+                    if (!(hello.get("ok") instanceof Number ok) || ok.doubleValue() != 1.0d) {
+                        throw new IllegalStateException("MongoDB hello did not report ok=1");
+                    }
+                    String actualReplicaSetName = hello.getString("setName");
+                    if (actualReplicaSetName != null && !expectedReplicaSetName.equals(actualReplicaSetName)) {
+                        throw new IllegalStateException("MongoDB replica set mismatch: expected "
+                                + expectedReplicaSetName + " but received " + actualReplicaSetName);
+                    }
+                    boolean writablePrimary = Boolean.TRUE.equals(hello.getBoolean("isWritablePrimary"));
+                    if (actualReplicaSetName == null && writablePrimary) {
+                        throw new IllegalStateException("MongoDB endpoint is writable but is not a replica-set member");
+                    }
+                    if (!expectedReplicaSetName.equals(actualReplicaSetName) || !writablePrimary) {
+                        lastObservedState = "hello.ok=1, setName=" + actualReplicaSetName
+                                + ", isWritablePrimary=" + writablePrimary;
+                    } else {
+                        MongoDatabase applicationDatabase = client.getDatabase(databaseName)
+                                .withTimeout(probeTimeoutMillis, TimeUnit.MILLISECONDS);
+                        Document metadata = applicationDatabase.runCommand(new Document("listCollections", 1)
+                                .append("cursor", new Document("batchSize", 1)));
+                        if (!(metadata.get("ok") instanceof Number metadataOk) || metadataOk.doubleValue() != 1.0d) {
+                            throw new IllegalStateException("MongoDB application metadata probe did not report ok=1");
+                        }
+                        ready = true;
+                        return client;
+                    }
+                } catch (MongoException failure) {
+                    if (!isTransientRestartFailure(failure)) {
+                        throw readinessFailure("MongoDB post-restart readiness failed", failure);
+                    }
+                    lastObservedState = safeDiagnostic(failure);
+                }
+
+                long remainingNanos = deadline - System.nanoTime();
+                if (remainingNanos > 0) {
+                    long pollNanos = Math.min(RESTART_READINESS_POLL_INTERVAL.toNanos(), remainingNanos);
+                    try {
+                        TimeUnit.NANOSECONDS.sleep(pollNanos);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw interrupted;
+                    }
+                }
+            }
+            String endpointDescription = endpoint == null ? "unavailable" : endpoint.host() + ":" + endpoint.port();
+            throw new IllegalStateException("Timed out after " + RESTART_READINESS_BUDGET.toSeconds()
+                    + " seconds waiting for MongoDB PRIMARY and application metadata at " + endpointDescription
+                    + " for replica set " + expectedReplicaSetName
+                    + "; last observed state: " + lastObservedState);
+        } finally {
+            if (!ready && client != null) {
+                client.close();
+            }
+        }
+    }
+
+    @FunctionalInterface
+    public interface MongoClientFactory {
+        MongoClient create(String host, int mappedPort);
+    }
+
+    private static MongoEndpoint currentEndpoint(GenericContainer<?> container) {
+        var inspected = container.getDockerClient().inspectContainerCmd(container.getContainerId()).exec();
+        var bindings = inspected.getNetworkSettings().getPorts().getBindings().get(ExposedPort.tcp(27017));
+        if (bindings == null || bindings.length == 0 || bindings[0].getHostPortSpec() == null) {
+            throw new IllegalStateException("MongoDB container has no mapped TCP port 27017 after restart");
+        }
+        try {
+            return new MongoEndpoint(container.getHost(), Integer.parseInt(bindings[0].getHostPortSpec()));
+        } catch (NumberFormatException invalidPort) {
+            throw new IllegalStateException("MongoDB container reported an invalid mapped TCP port after restart");
+        }
+    }
+
+    private static boolean isOriginalContainerRunning(GenericContainer<?> container, String originalContainerId) {
+        var inspected = container.getDockerClient().inspectContainerCmd(originalContainerId).exec();
+        if (!originalContainerId.equals(inspected.getId())) {
+            throw new IllegalStateException("Docker returned a different MongoDB container during readiness polling");
+        }
+        return inspected.getState() != null && Boolean.TRUE.equals(inspected.getState().getRunning());
+    }
+
+    private static void sleepBeforeNextProbe(long deadline) throws InterruptedException {
+        long remainingNanos = deadline - System.nanoTime();
+        if (remainingNanos > 0) {
+            TimeUnit.NANOSECONDS.sleep(Math.min(RESTART_READINESS_POLL_INTERVAL.toNanos(), remainingNanos));
+        }
+    }
+
+    private static boolean isTransientRestartFailure(MongoException failure) {
+        if (failure instanceof MongoSecurityException) {
+            return false;
+        }
+        return failure instanceof MongoSocketException || failure instanceof MongoTimeoutException
+                || failure instanceof MongoCommandException command
+                && TRANSIENT_REPLICA_SET_CODES.contains(command.getErrorCode());
+    }
+
+    private static IllegalStateException readinessFailure(String context, MongoException failure) {
+        return new IllegalStateException(context + " (" + safeDiagnostic(failure) + ")");
+    }
+
+    private static String safeDiagnostic(MongoException failure) {
+        String code = failure.getCode() < 0 ? "" : ", code=" + failure.getCode();
+        return failure.getClass().getSimpleName() + code;
+    }
+
+    private record MongoEndpoint(String host, int port) {
     }
 
     /**

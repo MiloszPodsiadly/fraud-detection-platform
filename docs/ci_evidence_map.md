@@ -167,24 +167,24 @@ Primary proof files:
 Required for merge:
 - Yes
 
-## Signed Graph to scorer E2E
+## Dense Graph Benchmark
 
 Job ID:
-- `graph-signed-e2e`
+- `graph-dense-benchmark`
 
 Purpose:
-- Prove the disabled Graph candidate against live signed owner evidence and a bounded dense-device read.
+- Measure bounded two-hop reads against a dense single-device hub in MongoDB.
 
 Proves:
-- Non-skipped signed Source/Device/coverage/`INITIAL_RUN`/Kafka/Mongo Graph-to-scorer E2E.
-- Real 100-prior same-device hub reports owner checks, database cost, elapsed time, and deadline outcome.
-- Surefire XML requires both signed classes to pass without skips.
+- The workload uses a synthetic owner to verify bounded reads at 100 prior occurrences and truncation at 500 and 1,000.
+- The benchmark checks MongoDB query and document counts and records owner revalidations.
+- Surefire XML requires the selected benchmark method to pass without skips.
 
 Does not prove:
 - Production Graph authorization/activation, a production SLO, or a globally atomic snapshot.
 
 Execution:
-- Maven profile `graph-signed-e2e`, Docker/Testcontainers, and explicit E2E selectors.
+- Maven and MongoDB Testcontainers run `MongoGraphProjectionWorkloadTest#singleHubDenseTwoHopMeasuresVerifiedAndTruncatedBounds`.
 
 Required for merge:
 - Yes

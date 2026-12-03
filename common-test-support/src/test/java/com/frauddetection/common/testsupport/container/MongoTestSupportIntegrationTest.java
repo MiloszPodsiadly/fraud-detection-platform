@@ -1,5 +1,8 @@
 package com.frauddetection.common.testsupport.container;
 
+import com.mongodb.client.MongoClient;
+import com.mongodb.client.MongoClients;
+import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.testcontainers.containers.GenericContainer;
@@ -70,10 +73,55 @@ class MongoTestSupportIntegrationTest {
         }
     }
 
+    @Test
+    @Timeout(value = 3, unit = TimeUnit.MINUTES)
+    void replicaSetReadinessAuthenticatesAndRejectsWrongIdentityWithoutRebootstrap() throws Exception {
+        GenericContainer<?> mongo = MongoTestSupport.newAuthenticatedMongoContainer(
+                "support-rs", ROOT_USER, ROOT_PASSWORD, false);
+        try {
+            MongoTestSupport.startAuthenticatedReplicaSet(mongo, "support-rs", ROOT_USER, ROOT_PASSWORD);
+            runRootCommand(mongo, "db.getSiblingDB('fraud_alerts').getCollection('restart_probe')"
+                    + ".insertOne({_id:'preserved',value:1});");
+            String originalContainerId = mongo.getContainerId();
+
+            try (MongoClient applicationClient = MongoTestSupport.awaitReplicaSetReadyAfterRestart(
+                    mongo, originalContainerId, "support-rs", "fraud_alerts",
+                    (host, mappedPort) -> applicationClient(host, mappedPort, ROOT_PASSWORD))) {
+                Document preserved = applicationClient.getDatabase("fraud_alerts")
+                        .getCollection("restart_probe").find(new Document("_id", "preserved")).first();
+                assertThat(preserved).containsEntry("value", 1);
+            }
+
+            assertThatThrownBy(() -> MongoTestSupport.awaitReplicaSetReadyAfterRestart(
+                    mongo, originalContainerId, "wrong-rs", "fraud_alerts",
+                    (host, mappedPort) -> applicationClient(host, mappedPort, ROOT_PASSWORD)))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("MongoDB replica set mismatch");
+
+            assertThatThrownBy(() -> MongoTestSupport.awaitReplicaSetReadyAfterRestart(
+                    mongo, originalContainerId, "support-rs", "fraud_alerts",
+                    (host, mappedPort) -> applicationClient(host, mappedPort, "invalid-password")))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("MongoDB post-restart readiness failed")
+                    .satisfies(failure -> assertThat(failure.getMessage())
+                            .doesNotContain("invalid-password", ROOT_PASSWORD));
+        } finally {
+            if (mongo.isRunning()) {
+                mongo.stop();
+            }
+        }
+    }
+
     private static void runRootCommand(GenericContainer<?> mongo, String javascript) throws Exception {
         var result = mongo.execInContainer("mongosh", "--quiet", "--host", "127.0.0.1",
                 "--username", ROOT_USER, "--password", ROOT_PASSWORD,
                 "--authenticationDatabase", "admin", "--eval", javascript);
         assertThat(result.getExitCode()).as(result.getStderr()).isZero();
+    }
+
+    private static MongoClient applicationClient(String host, int mappedPort, String password) {
+        return MongoClients.create("mongodb://" + ROOT_USER + ":" + password + "@" + host + ":" + mappedPort
+                + "/?authSource=admin&directConnection=true&timeoutMS=5000&serverSelectionTimeoutMS=5000"
+                + "&connectTimeoutMS=1000&socketTimeoutMS=5000");
     }
 }

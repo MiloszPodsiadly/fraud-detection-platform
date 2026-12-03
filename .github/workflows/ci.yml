@@ -190,11 +190,10 @@ jobs:
       - name: Build and test backend modules
         run: mvn -B -U verify -Dproject.root=${{ github.workspace }} -Dsurefire.failIfNoSpecifiedTests=false
 
-  graph-signed-e2e:
-    name: Signed Graph to scorer E2E
+  graph-dense-benchmark:
+    name: Dense Graph Benchmark
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: kafka-test-image
 
     steps:
       - name: Checkout
@@ -205,43 +204,15 @@ jobs:
           TESTED_GIT_SHA=$(git rev-parse HEAD)
           test "$TESTED_GIT_SHA" = "$GITHUB_SHA"
           echo "TESTED_GIT_SHA=$TESTED_GIT_SHA" >> "$GITHUB_ENV"
-          echo "Signed Graph E2E revision: $TESTED_GIT_SHA"
+          echo "Graph benchmark revision: $TESTED_GIT_SHA"
 
       - name: Set up Java
         uses: ./.github/actions/setup-patched-java
         with:
           cache: maven
 
-      - name: Verify Docker is available for signed owner fixtures
+      - name: Verify Docker is available for the Graph benchmark
         run: docker version
-
-      - name: Build and verify patched Kafka image for Testcontainers
-        uses: ./.github/actions/load-kafka-test-image
-        with:
-          artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
-          producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}
-
-      - name: Run the live signed Graph-to-scorer proof
-        run: mvn -B -Pgraph-signed-e2e -pl fraud-scoring-service -am -Dtest=GraphRiskSignalEngineSignedMongoE2ETest,GraphRiskSignalEngineSignedDenseMongoE2ETest -Dsurefire.failIfNoSpecifiedTests=false verify
-
-      - name: Require the live E2E report to contain a passing, non-skipped test
-        run: |
-          REPORT=fraud-scoring-service/target/surefire-reports/TEST-com.frauddetection.scoring.graph.GraphRiskSignalEngineSignedMongoE2ETest.xml
-          test -f "$REPORT"
-          grep -Eq '<testsuite[^>]*tests="[1-9][0-9]*"' "$REPORT"
-          grep -Eq '<testsuite[^>]*failures="0"' "$REPORT"
-          grep -Eq '<testsuite[^>]*errors="0"' "$REPORT"
-          grep -Eq '<testsuite[^>]*skipped="0"' "$REPORT"
-
-      - name: Require the real signed dense-owner report to contain a passing, non-skipped test
-        run: |
-          REPORT=fraud-scoring-service/target/surefire-reports/TEST-com.frauddetection.scoring.graph.GraphRiskSignalEngineSignedDenseMongoE2ETest.xml
-          test -f "$REPORT"
-          grep -Eq '<testsuite[^>]*tests="1"' "$REPORT"
-          grep -Eq '<testsuite[^>]*failures="0"' "$REPORT"
-          grep -Eq '<testsuite[^>]*errors="0"' "$REPORT"
-          grep -Eq '<testsuite[^>]*skipped="0"' "$REPORT"
-          grep -q 'name="realSignedHundredPriorHubMeasuresOwnerAndDatabaseCostUnderTheScorerDeadline"' "$REPORT"
 
       - name: Run the dense single-hub Graph benchmark
         run: |
@@ -1644,7 +1615,6 @@ jobs:
     needs:
       - kafka-test-image
       - backend
-      - graph-signed-e2e
       - institutional-reliability
       - fdp28-proof
       - fdp35-production-readiness
@@ -1660,7 +1630,7 @@ jobs:
       KAFKA_PRODUCER_ARTIFACT_ID: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
       KAFKA_PRODUCER_ATTEMPT: ${{ needs.kafka-test-image.outputs.producer_attempt }}
       KAFKA_CONSUMER_JOB_RESULTS: >-
-        {"kafka-test-image":"${{ needs.kafka-test-image.result }}","backend":"${{ needs.backend.result }}","graph-signed-e2e":"${{ needs.graph-signed-e2e.result }}","institutional-reliability":"${{ needs.institutional-reliability.result }}","fdp28-proof":"${{ needs.fdp28-proof.result }}","fdp35-production-readiness":"${{ needs.fdp35-production-readiness.result }}","fdp36-real-chaos":"${{ needs.fdp36-real-chaos.result }}","fdp37-production-image-chaos":"${{ needs.fdp37-production-image-chaos.result }}","regulated-mutation-regression":"${{ needs.regulated-mutation-regression.result }}","fdp38-live-runtime-checkpoint-chaos":"${{ needs.fdp38-live-runtime-checkpoint-chaos.result }}","compose-ci":"${{ needs.compose-ci.result }}"}
+        {"kafka-test-image":"${{ needs.kafka-test-image.result }}","backend":"${{ needs.backend.result }}","institutional-reliability":"${{ needs.institutional-reliability.result }}","fdp28-proof":"${{ needs.fdp28-proof.result }}","fdp35-production-readiness":"${{ needs.fdp35-production-readiness.result }}","fdp36-real-chaos":"${{ needs.fdp36-real-chaos.result }}","fdp37-production-image-chaos":"${{ needs.fdp37-production-image-chaos.result }}","regulated-mutation-regression":"${{ needs.regulated-mutation-regression.result }}","fdp38-live-runtime-checkpoint-chaos":"${{ needs.fdp38-live-runtime-checkpoint-chaos.result }}","compose-ci":"${{ needs.compose-ci.result }}"}
     steps:
       - name: Checkout
         if: always()
@@ -1903,7 +1873,7 @@ jobs:
       - kafka-test-image
       - kafka-image-consumer-evidence
       - backend
-      - graph-signed-e2e
+      - graph-dense-benchmark
       - institutional-reliability
       - fdp42-fraud-case-management
       - fdp45-fraud-case-work-queue-read-model

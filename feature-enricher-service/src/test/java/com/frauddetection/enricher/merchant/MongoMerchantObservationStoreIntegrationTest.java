@@ -1,5 +1,6 @@
 package com.frauddetection.enricher.merchant;
 
+import com.frauddetection.common.testsupport.container.MongoTestSupport;
 import com.frauddetection.enricher.config.MerchantRiskAdmissionConfiguration;
 import com.frauddetection.enricher.merchant.MerchantObservationStore.*;
 import com.github.dockerjava.api.model.ExposedPort;
@@ -63,6 +64,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 class MongoMerchantObservationStoreIntegrationTest {
     @Container
     static final MongoDBContainer MONGO = com.frauddetection.common.testsupport.container.MongoTestSupport.newMongoDBContainer();
+    private static final String EXPECTED_REPLICA_SET_NAME = "docker-rs";
     // Keep fixtures beyond real TTL cleanup without a calendar date that eventually expires in CI.
     private static final Instant BASE = Instant.now().plus(Duration.ofDays(366)).truncatedTo(ChronoUnit.SECONDS);
     private static final Scope SCOPE = new Scope(token(1), token(2), token(3), token(4), 1);
@@ -1549,7 +1551,7 @@ class MongoMerchantObservationStoreIntegrationTest {
     }
 
     @Test
-    void mongoRestartPreservesStagedAndCommittedStateWithoutRecalculation() {
+    void mongoRestartPreservesStagedAndCommittedStateWithoutRecalculation() throws InterruptedException {
         Observation first = approved(SCOPE, 1, 1, BASE);
         Observation second = approved(SCOPE, 2, 2, BASE.plusSeconds(60));
         Scope rotatedScope = changeScope(SCOPE, "identityVersion");
@@ -1563,8 +1565,11 @@ class MongoMerchantObservationStoreIntegrationTest {
         seal(rotatedScope, 1, BASE.minusSeconds(7_200), rotated.eventTime());
         Snapshot original = store.commit(first).snapshot();
         Snapshot rotatedSnapshot = store.commit(rotated).snapshot();
-        MONGO.getDockerClient().restartContainerCmd(MONGO.getContainerId()).exec();
-        try (MongoClient restartedClient = MongoClients.create(mongoUri(databaseName))) {
+        String originalContainerId = MONGO.getContainerId();
+        MONGO.getDockerClient().restartContainerCmd(originalContainerId).exec();
+        try (MongoClient restartedClient = MongoTestSupport.awaitReplicaSetReadyAfterRestart(
+                MONGO, originalContainerId, EXPECTED_REPLICA_SET_NAME, databaseName,
+                (host, mappedPort) -> MongoClients.create(mongoUri(host, mappedPort, databaseName)))) {
             var restarted = new MongoMerchantObservationStore(restartedClient, databaseName, clock, LIMITS, verifier);
             assertThat(restarted.pending(SCOPE).pending()).isEqualTo(1);
             assertThat(restarted.pending(rotatedScope)).isEqualTo(new PendingCounts(0, 0));
@@ -2589,9 +2594,15 @@ class MongoMerchantObservationStoreIntegrationTest {
         Observation future = approved(SCOPE, 1, 1, clock.instant().plusSeconds(121));
         assertThatThrownBy(() -> store.stage(future)).hasMessage("MERCHANT_STORE_FUTURE_EVENT");
         assertThatThrownBy(() -> observation(SCOPE, 1, 1, BASE.plusNanos(1))).hasMessage("MERCHANT_STORE_TIME");
-        try (MongoClient missing = MongoClients.create("mongodb://127.0.0.1:1/?timeoutMS=100&serverSelectionTimeoutMS=100&connectTimeoutMS=100")) {
+        try (MongoClient missing = MongoClients.create("mongodb://diagnostic-user:diagnostic-only-secret@127.0.0.1:1/"
+                + "?authSource=admin&directConnection=true&timeoutMS=100&serverSelectionTimeoutMS=100&connectTimeoutMS=100")) {
             assertThatThrownBy(() -> new MongoMerchantObservationStore(missing, "merchant_missing", clock, LIMITS, verifier))
-                    .hasMessage("MERCHANT_STORE_SCHEMA_UNAVAILABLE");
+                    .satisfies(failure -> {
+                        assertThat(failure).hasMessage("MERCHANT_STORE_SCHEMA_UNAVAILABLE");
+                        assertThat(failure.getCause()).isInstanceOf(IllegalStateException.class);
+                        assertThat(failure.getCause().getMessage()).contains("Mongo")
+                                .doesNotContain("diagnostic-user", "diagnostic-only-secret");
+                    });
         }
     }
 
@@ -2744,7 +2755,11 @@ class MongoMerchantObservationStoreIntegrationTest {
         // Docker may assign a different ephemeral host port when the same container restarts.
         var current = MONGO.getDockerClient().inspectContainerCmd(MONGO.getContainerId()).exec();
         String port = current.getNetworkSettings().getPorts().getBindings().get(ExposedPort.tcp(27017))[0].getHostPortSpec();
-        return "mongodb://" + MONGO.getHost() + ':' + port + '/' + name
+        return mongoUri(MONGO.getHost(), Integer.parseInt(port), name);
+    }
+
+    private static String mongoUri(String host, int mappedPort, String name) {
+        return "mongodb://" + host + ':' + mappedPort + '/' + name
                 + "?directConnection=true&timeoutMS=5000&serverSelectionTimeoutMS=5000&connectTimeoutMS=1000&socketTimeoutMS=5000";
     }
 

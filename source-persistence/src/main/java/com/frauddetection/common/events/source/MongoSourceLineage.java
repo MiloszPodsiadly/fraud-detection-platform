@@ -1517,6 +1517,8 @@ public final class MongoSourceLineage implements SourceLineageAccess {
                         if (budget != null) { budget.check(); }
                         try { session.commitTransaction(); return result; }
                         catch (MongoException failure) {
+                            // The driver can attach unknown commit status to a proven operation deadline.
+                            if (budget != null && MongoOperationBudget.isDeadlineFailure(failure)) { throw failure; }
                             if (!failure.hasErrorLabel(MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL)
                                     || commitAttempt == 2 || budget != null && budget.expired()) {
                                 if (failure.hasErrorLabel(MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL)) { return unavailable; }

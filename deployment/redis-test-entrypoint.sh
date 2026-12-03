@@ -7,6 +7,6 @@ validate_redis_password REDIS_TEST_ADMIN_PASSWORD "${REDIS_TEST_ADMIN_PASSWORD:-
 
 prepare_redis_acl_file
 printf '%s\n' \
-  "user test-admin on >${REDIS_TEST_ADMIN_PASSWORD} ~* +ping +hello +select +client|setinfo +get +set +exists +del +keys +flushdb +flushall +info" \
+  "user test-admin on >${REDIS_TEST_ADMIN_PASSWORD} ~* +ping +hello +select +client|setinfo +get +set +exists +del +keys +flushdb +flushall +info (~feature:* +zadd +zrem +zscore +zcard +sadd +srem +smembers +hget +hdel +pttl +pexpire)" \
   >> "$REDIS_ACL_FILE"
 start_redis_with_acl

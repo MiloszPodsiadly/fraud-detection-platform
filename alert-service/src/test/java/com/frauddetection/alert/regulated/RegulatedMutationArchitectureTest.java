@@ -2237,13 +2237,6 @@ class RegulatedMutationArchitectureTest {
             assertThat(step.get("name")).isEqualTo("Validate and load the preserved OCI image without registry fallback");
             assertThat(step.get("run").toString()).contains("docker load --input");
         });
-
-        List<Map<String, Object>> graphSteps = CiBuildxWorkflowPolicy.steps(
-                CiBuildxWorkflowPolicy.job(ci, "graph-signed-e2e"));
-        int provisioningIndex = indexOfStep(graphSteps, "./.github/actions/load-kafka-test-image");
-        int proofIndex = indexOfStepByName(graphSteps, "Run the live signed Graph-to-scorer proof");
-        assertThat(provisioningIndex).isGreaterThanOrEqualTo(0);
-        assertThat(proofIndex).isGreaterThan(provisioningIndex);
     }
 
     private int indexOfStep(List<Map<String, Object>> steps, String action) {

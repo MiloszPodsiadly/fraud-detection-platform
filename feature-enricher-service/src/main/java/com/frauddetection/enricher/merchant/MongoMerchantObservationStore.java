@@ -70,7 +70,7 @@ final class MongoMerchantObservationStore implements MerchantObservationStore {
         if (timeout == null || timeout <= 0 || timeout > 5_000) { throw failure("OPERATION_TIMEOUT_REQUIRED"); }
         try {
             MongoMerchantObservationSchema.initialize(database);
-        } catch (MongoException exception) { throw failure("SCHEMA_UNAVAILABLE"); }
+        } catch (MongoException exception) { throw schemaUnavailable(exception); }
         candidates = database.getCollection(MongoMerchantObservationSchema.CANDIDATES);
         history = database.getCollection(MongoMerchantObservationSchema.HISTORY);
         manifest = database.getCollection(MongoMerchantObservationSchema.MANIFEST);
@@ -1618,6 +1618,13 @@ final class MongoMerchantObservationStore implements MerchantObservationStore {
     private static Instant instant(Document row, String field) { return row.getDate(field).toInstant(); }
     private static boolean invalidated(Document source) { return Boolean.TRUE.equals(source.getBoolean("invalidated")); }
     private static Instant later(Instant first, Instant second) { return first.isAfter(second) ? first : second; }
+    private static IllegalStateException schemaUnavailable(MongoException cause) {
+        IllegalStateException failure = failure("SCHEMA_UNAVAILABLE");
+        String code = cause.getCode() < 0 ? "" : ", code=" + cause.getCode();
+        failure.initCause(new IllegalStateException("MongoDB schema metadata initialization failed ("
+                + cause.getClass().getSimpleName() + code + ")"));
+        return failure;
+    }
     private static IllegalStateException failure(String code) { return new IllegalStateException("MERCHANT_STORE_" + code); }
     private static MongoException race() {
         MongoException exception = new MongoException(112, "MERCHANT_STORE_WRITE_RACE");

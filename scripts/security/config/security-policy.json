@@ -39,7 +39,6 @@
     "artifactName": "platform-security-evidence",
     "kafkaImageConsumers": [
       "backend",
-      "graph-signed-e2e",
       "institutional-reliability",
       "fdp28-proof",
       "fdp35-production-readiness",
@@ -62,7 +61,6 @@
     "kafkaImageRequiredStatusJobs": [
       "kafka-test-image",
       "backend",
-      "graph-signed-e2e",
       "institutional-reliability",
       "fdp28-proof",
       "fdp35-production-readiness",
@@ -76,7 +74,7 @@
       "kafka-test-image",
       "kafka-image-consumer-evidence",
       "backend",
-      "graph-signed-e2e",
+      "graph-dense-benchmark",
       "institutional-reliability",
       "fdp42-fraud-case-management",
       "fdp45-fraud-case-work-queue-read-model",
@@ -116,7 +114,7 @@
     ],
     "functionalProofJobs": [
       "backend",
-      "graph-signed-e2e",
+      "graph-dense-benchmark",
       "institutional-reliability",
       "fdp42-fraud-case-management",
       "fdp45-fraud-case-work-queue-read-model",

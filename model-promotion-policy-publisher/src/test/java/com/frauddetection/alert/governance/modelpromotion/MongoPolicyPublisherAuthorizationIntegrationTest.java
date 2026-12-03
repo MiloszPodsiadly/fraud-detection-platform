@@ -16,7 +16,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.BindMode;
-import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.startupcheck.OneShotStartupCheckStrategy;
 import org.testcontainers.utility.DockerImageName;
@@ -77,18 +76,17 @@ class MongoPolicyPublisherAuthorizationIntegrationTest {
 
     @Test
     void migrationPreservesOneVolumeAcrossPreAuthMigrationSecuredRestartAndRejectsWrongRootPassword() throws Exception {
-        String volumeName = createMigrationTestVolume();
-        Network network = null;
-        GenericContainer<?> legacy = null;
-        GenericContainer<?> secured = null;
-        try {
-            network = Network.newNetwork();
-            legacy = new GenericContainer<>(IMAGE)
+        try (MigrationResources resources = MigrationResources.create()) {
+            Network network = resources.createNetwork();
+            GenericContainer<?> legacy = resources.register(new GenericContainer<>(IMAGE)
                     .withNetwork(network)
                     .withNetworkAliases("mongodb")
-                    .withCreateContainerCmdModifier(command -> addNamedVolumeMount(command, volumeName))
-                    .withCommand("mongod", "--replSet", "rs0", "--bind_ip_all")
-                    .waitingFor(Wait.forListeningPort());
+                    .withCreateContainerCmdModifier(command -> {
+                        addNamedVolumeMount(command, resources.volumeName());
+                        resources.addLabels(command, "legacy-pre-auth");
+                    })
+                    .withCommand("mongod", "--replSet", "rs0")
+                    .waitingFor(Wait.forLogMessage(".*Waiting for connections.*", 1)));
             legacy.start();
             runLegacyMongosh(legacy, "rs.initiate({_id:'rs0',members:[{_id:0,host:'mongodb:27017'}]});"
                     + "let n=0; while(!db.hello().isWritablePrimary && n++<150){sleep(100)};"
@@ -100,35 +98,38 @@ class MongoPolicyPublisherAuthorizationIntegrationTest {
                     + "alerts.getCollection('alerts').insertOne({_id:'legacy-record',status:'OPEN'});"
                     + "alerts.getCollection('model_policy_publication_jobs').insertOne({_id:'legacy-job',state:'CLAIMED'});"
                     + "alerts.getCollection('alerts').createIndex({status:1},{name:'legacy_status_idx'});");
-            runMigrationService(network, ROOT_PASSWORD, false);
-            runMigrationService(network, ROOT_PASSWORD, false);
+            runMigrationService(resources, network, ROOT_PASSWORD, false, "pre-auth-migration-1");
+            runMigrationService(resources, network, ROOT_PASSWORD, false, "pre-auth-migration-2");
 
             legacy.stop();
-            secured = securedMongo(network, volumeName);
+            GenericContainer<?> secured = resources.register(
+                    securedMongo(network, resources, "secured-migration-restart"));
             secured.start();
-            runMigrationService(network, ROOT_PASSWORD, true);
+            runMigrationService(resources, network, ROOT_PASSWORD, true, "authenticated-migration");
             runPublisherTransaction(secured);
             assertSecuredMongoPreservesMigrationState(secured);
-            assertMigrationRejectsWrongRootPassword(network, secured);
+            assertMigrationRejectsWrongRootPassword(resources, network, secured);
             secured.stop();
 
-            secured = securedMongo(network, volumeName);
-            secured.start();
-            assertSecuredMongoPreservesMigrationState(secured);
-        } finally {
-            try {
-                if (secured != null && secured.isRunning()) secured.stop();
-            } finally {
-                try {
-                    if (legacy != null && legacy.isRunning()) legacy.stop();
-                } finally {
-                    try {
-                        if (network != null) network.close();
-                    } finally {
-                        removeMigrationTestVolume(volumeName);
-                    }
-                }
-            }
+            GenericContainer<?> securedRestart = resources.register(
+                    securedMongo(network, resources, "secured-persistence-restart"));
+            securedRestart.start();
+            assertSecuredMongoPreservesMigrationState(securedRestart);
+        }
+    }
+
+    @Test
+    void failedMongoStartupIsRemovedBeforeItsMigrationVolume() throws Exception {
+        try (MigrationResources resources = MigrationResources.create()) {
+            GenericContainer<?> failedStart = resources.register(new GenericContainer<>(IMAGE)
+                    .withCreateContainerCmdModifier(command -> {
+                        addNamedVolumeMount(command, resources.volumeName());
+                        resources.addLabels(command, "failed-start");
+                    })
+                    .withCommand("mongod", "--fdp157-invalid-startup-option")
+                    .withStartupCheckStrategy(new OneShotStartupCheckStrategy().withTimeout(Duration.ofSeconds(30))));
+
+            assertThatThrownBy(failedStart::start).isInstanceOf(RuntimeException.class);
         }
     }
 
@@ -261,16 +262,19 @@ class MongoPolicyPublisherAuthorizationIntegrationTest {
         }
     }
 
-    private static void assertMigrationRejectsWrongRootPassword(Network network, GenericContainer<?> secured) throws Exception {
-        assertThatThrownBy(() -> runMigrationService(network, "WrongMongoRootPassword_0123456789abcdef", true))
+    private static void assertMigrationRejectsWrongRootPassword(MigrationResources resources, Network network,
+            GenericContainer<?> secured) throws Exception {
+        assertThatThrownBy(() -> runMigrationService(resources, network,
+                "WrongMongoRootPassword_0123456789abcdef", true, "wrong-root-password"))
                 .as("auth migration must reject invalid existing root credentials")
                 .isInstanceOf(RuntimeException.class);
         runRootMongosh(secured, "let alerts=db.getSiblingDB('fraud_alerts');"
                 + "if(alerts.getCollection('alerts').findOne({_id:'legacy-record'}).status!=='OPEN') throw Error('wrong-password migration changed existing data');");
     }
 
-    private static void runMigrationService(Network network, String rootPassword, boolean authenticate) throws Exception {
-        try (GenericContainer<?> migration = new GenericContainer<>(IMAGE)
+    private static void runMigrationService(MigrationResources resources, Network network, String rootPassword,
+            boolean authenticate, String phase) throws Exception {
+        try (GenericContainer<?> migration = resources.register(new GenericContainer<>(IMAGE)
                 .withNetwork(network)
                 .withCopyFileToContainer(MountableFile.forHostPath(bootstrapScript()),
                         "/docker-entrypoint-initdb.d/10-create-app-users.js")
@@ -281,8 +285,9 @@ class MongoPolicyPublisherAuthorizationIntegrationTest {
                 .withEnv("MONGODB_ALERTS_PASSWORD", ALERTS_PASSWORD)
                 .withEnv("MONGODB_POLICY_PUBLISHER_PASSWORD", PUBLISHER_PASSWORD)
                 .withEnv("MONGODB_AUTH_MIGRATION", "true")
+                .withCreateContainerCmdModifier(command -> resources.addLabels(command, phase))
                 .withCommand(migrationCommand(rootPassword, authenticate))
-                .withStartupCheckStrategy(new OneShotStartupCheckStrategy().withTimeout(Duration.ofSeconds(90)))) {
+                .withStartupCheckStrategy(new OneShotStartupCheckStrategy().withTimeout(Duration.ofSeconds(90))))) {
             migration.start();
         }
     }
@@ -306,7 +311,8 @@ class MongoPolicyPublisherAuthorizationIntegrationTest {
         }
     }
 
-    private static GenericContainer<?> securedMongo(Network network, String volumeName) throws Exception {
+    private static GenericContainer<?> securedMongo(Network network, MigrationResources resources, String phase)
+            throws Exception {
         return new GenericContainer<>(IMAGE)
                 .withNetwork(network)
                 .withNetworkAliases("mongodb")
@@ -314,7 +320,8 @@ class MongoPolicyPublisherAuthorizationIntegrationTest {
                 .withFileSystemBind(bootstrapScript().toString(), "/docker-entrypoint-initdb.d/10-create-app-users.js", BindMode.READ_ONLY)
                 .withCreateContainerCmdModifier(command -> {
                     command.withEntrypoint("/bin/bash", "/opt/mongodb-entrypoint.sh");
-                    addNamedVolumeMount(command, volumeName);
+                    addNamedVolumeMount(command, resources.volumeName());
+                    resources.addLabels(command, phase);
                 })
                 .withEnv("MONGO_INITDB_ROOT_USERNAME", ROOT_USER)
                 .withEnv("MONGO_INITDB_ROOT_PASSWORD", ROOT_PASSWORD)
@@ -403,9 +410,83 @@ class MongoPolicyPublisherAuthorizationIntegrationTest {
         if (name == null || !name.matches("fdp157-mongo-auth-upgrade-[0-9a-f]{32}")) {
             throw new IllegalArgumentException("Refusing to remove a volume not created by this Mongo migration test");
         }
+        List<DockerContainerReference> references = listContainers("volume=" + name);
+        if (!references.isEmpty()) {
+            throw new IllegalStateException("Refusing to remove isolated Mongo migration volume while containers "
+                    + "still reference it: " + references.stream().map(DockerContainerReference::diagnostic).toList());
+        }
         var result = docker("volume", "rm", name);
         if (result.exitCode() != 0) {
             throw new IllegalStateException("Could not remove isolated Mongo migration test volume: " + result.output());
+        }
+        var remaining = docker("volume", "ls", "--filter", "name=" + name, "--format", "{{.Name}}");
+        if (remaining.exitCode() != 0 || remaining.output().lines().anyMatch(name::equals)) {
+            throw new IllegalStateException("Isolated Mongo migration test volume still exists after removal: "
+                    + remaining.output());
+        }
+    }
+
+    private static List<DockerContainerReference> listContainers(String filter) throws Exception {
+        var result = docker("ps", "-a", "--filter", filter, "--format",
+                "{{.ID}}|{{.Names}}|{{.State}}|{{.Labels}}|{{.Mounts}}");
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("Could not inspect Mongo migration Docker containers: " + result.output());
+        }
+        return result.output().lines().filter(line -> !line.isBlank())
+                .map(line -> DockerContainerReference.parse(line, filter)).toList();
+    }
+
+    private static void removeOwnedMigrationContainers(String ownerId) throws Exception {
+        String filter = "label=" + MIGRATION_OWNER_LABEL + "=" + ownerId;
+        Throwable failure = null;
+        for (DockerContainerReference container : listContainers(filter)) {
+            if (!container.labels().contains(MIGRATION_OWNER_LABEL + "=" + ownerId)) {
+                failure = appendFailure(failure, new IllegalStateException(
+                        "Docker returned a container outside this migration test owner: " + container.diagnostic()));
+                continue;
+            }
+            if ("running".equals(container.state())) {
+                try {
+                    requireDockerSuccess("stop test-owned migration container " + container.id(),
+                            docker("stop", container.id()), ownerId, container.id());
+                } catch (Throwable cleanupFailure) {
+                    failure = appendFailure(failure, cleanupFailure);
+                }
+            }
+            try {
+                requireDockerSuccess("remove test-owned migration container " + container.id(),
+                        docker("rm", container.id()), ownerId, container.id());
+            } catch (Throwable cleanupFailure) {
+                failure = appendFailure(failure, cleanupFailure);
+            }
+        }
+        List<DockerContainerReference> remaining = listContainers(filter);
+        if (!remaining.isEmpty()) {
+            failure = appendFailure(failure, new IllegalStateException(
+                    "Test-owned Mongo migration containers remain after cleanup: "
+                            + remaining.stream().map(DockerContainerReference::diagnostic).toList()));
+        }
+        if (failure instanceof Exception exception) {
+            throw exception;
+        }
+        if (failure instanceof Error error) {
+            throw error;
+        }
+    }
+
+    private static Throwable appendFailure(Throwable primary, Throwable additional) {
+        if (primary == null) {
+            return additional;
+        }
+        primary.addSuppressed(additional);
+        return primary;
+    }
+
+    private static void requireDockerSuccess(String operation, DockerResult result, String ownerId,
+            String containerId) throws Exception {
+        if (result.exitCode() != 0 && listContainers("label=" + MIGRATION_OWNER_LABEL + "=" + ownerId).stream()
+                .anyMatch(container -> container.id().equals(containerId))) {
+            throw new IllegalStateException("Could not " + operation + ": " + result.output());
         }
     }
 
@@ -419,6 +500,110 @@ class MongoPolicyPublisherAuthorizationIntegrationTest {
     }
 
     private record DockerResult(int exitCode, String output) {
+    }
+
+    private record DockerContainerReference(String id, String name, String state, String labels, String mounts) {
+        private static DockerContainerReference parse(String line, String filter) {
+            String[] fields = line.split("\\|", 5);
+            if (fields.length != 5) {
+                throw new IllegalStateException("Unexpected Docker container reference for " + filter + ": " + line);
+            }
+            return new DockerContainerReference(fields[0], fields[1], fields[2], fields[3], fields[4]);
+        }
+
+        private String diagnostic() {
+            return "id=" + id + ", name=" + name + ", state=" + state + ", labels=" + labels + ", mounts=" + mounts;
+        }
+    }
+
+    private static final String MIGRATION_OWNER_LABEL = "com.frauddetection.fdp157.mongo-migration-owner";
+    private static final String MIGRATION_PHASE_LABEL = "com.frauddetection.fdp157.mongo-migration-phase";
+
+    private static final class MigrationResources implements AutoCloseable {
+        private final String volumeName;
+        private final List<GenericContainer<?>> containers = new ArrayList<>();
+        private Network network;
+
+        private MigrationResources(String volumeName) {
+            this.volumeName = volumeName;
+        }
+
+        private static MigrationResources create() throws Exception {
+            return new MigrationResources(createMigrationTestVolume());
+        }
+
+        private String volumeName() {
+            return volumeName;
+        }
+
+        private Network createNetwork() {
+            network = Network.newNetwork();
+            return network;
+        }
+
+        private GenericContainer<?> register(GenericContainer<?> container) {
+            containers.add(container);
+            return container;
+        }
+
+        private void addLabels(CreateContainerCmd command, String phase) {
+            command.getLabels().put(MIGRATION_OWNER_LABEL, volumeName);
+            command.getLabels().put(MIGRATION_PHASE_LABEL, phase);
+        }
+
+        @Override
+        public void close() throws Exception {
+            Throwable failure = null;
+            for (int index = containers.size() - 1; index >= 0; index--) {
+                try {
+                    containers.get(index).stop();
+                } catch (Throwable cleanupFailure) {
+                    failure = appendFailure(failure, cleanupFailure);
+                }
+            }
+
+            boolean ownedContainersRemoved = false;
+            try {
+                removeOwnedMigrationContainers(volumeName);
+                ownedContainersRemoved = true;
+            } catch (Throwable cleanupFailure) {
+                failure = appendFailure(failure, cleanupFailure);
+                try {
+                    List<DockerContainerReference> references = listContainers("volume=" + volumeName);
+                    if (!references.isEmpty()) {
+                        failure = appendFailure(failure, new IllegalStateException(
+                                "Mongo migration volume remains attached to containers: "
+                                        + references.stream().map(DockerContainerReference::diagnostic).toList()));
+                    }
+                } catch (Throwable inspectionFailure) {
+                    failure = appendFailure(failure, inspectionFailure);
+                }
+            }
+
+            if (network != null) {
+                try {
+                    network.close();
+                } catch (Throwable cleanupFailure) {
+                    failure = appendFailure(failure, cleanupFailure);
+                }
+            }
+
+            if (ownedContainersRemoved) {
+                try {
+                    removeMigrationTestVolume(volumeName);
+                } catch (Throwable cleanupFailure) {
+                    failure = appendFailure(failure, cleanupFailure);
+                }
+            }
+
+            if (failure instanceof Exception exception) {
+                throw exception;
+            }
+            if (failure instanceof Error error) {
+                throw error;
+            }
+        }
+
     }
 
     private static Path bootstrapScript() throws Exception {

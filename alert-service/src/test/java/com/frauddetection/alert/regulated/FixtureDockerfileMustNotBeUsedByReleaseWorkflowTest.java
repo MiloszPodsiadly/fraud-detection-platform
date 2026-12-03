@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -20,6 +21,11 @@ class FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest {
 
     private static final String FIXTURE_DOCKERFILE = "Dockerfile.alert-service-fdp38-fixture";
     private static final Path OUTPUT_DIR = Path.of("target", "fdp39-governance");
+    private static final Set<String> TEXT_FILE_EXTENSIONS = Set.of(
+            ".bat", ".cmd", ".conf", ".css", ".env", ".example", ".html", ".java", ".js", ".json",
+            ".md", ".mjs", ".properties", ".ps1", ".py", ".sh", ".sql", ".svg", ".toml", ".ts",
+            ".tsx", ".txt", ".xml", ".yaml", ".yml"
+    );
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
@@ -29,7 +35,10 @@ class FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest {
         ));
         assertFilesDoNotContain(Path.of("../scripts"), List.of(
                 "fdp39-generate-governance-artifacts.sh",
-                "verify-fdp38-artifacts.mjs"
+                "verify-fdp38-artifacts.mjs",
+                "validate-github-workflows.py",
+                "fdp37-workflow-contract.test.mjs",
+                "test_validate_github_workflows.py"
         ));
         assertThat(Files.readString(Path.of("../README.md"))).doesNotContain(FIXTURE_DOCKERFILE);
 
@@ -55,6 +64,7 @@ class FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest {
         }
         try (Stream<Path> stream = Files.walk(root)) {
             List<Path> files = stream.filter(Files::isRegularFile)
+                    .filter(this::isTextFile)
                     .filter(path -> excludedFileNames.stream().noneMatch(name -> path.getFileName().toString().equals(name)))
                     .toList();
             for (Path file : files) {
@@ -84,7 +94,7 @@ class FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest {
                 continue;
             }
             try (Stream<Path> stream = Files.walk(root)) {
-                for (Path file : stream.filter(Files::isRegularFile).toList()) {
+                for (Path file : stream.filter(Files::isRegularFile).filter(this::isTextFile).toList()) {
                     String normalized = normalize(file);
                     if (normalized.contains("/target/")) {
                         continue;
@@ -126,11 +136,23 @@ class FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest {
         }
         return path.equals("scripts/fdp39-generate-governance-artifacts.sh")
                 || path.equals("scripts/ci/verify-fdp38-artifacts.mjs")
+                || path.equals("scripts/ci/validate-github-workflows.py")
+                || path.equals("scripts/ci/fdp37-workflow-contract.test.mjs")
+                || path.equals("scripts/ci/test_validate_github_workflows.py")
                 || path.equals("deployment/Dockerfile.alert-service-fdp38-fixture")
                 || path.matches("docs/fdp/fdp_38_.*\\.md")
                 || path.matches("docs/adr/fdp_39_.*\\.md")
                 || path.matches("docs/release/fdp_39_.*\\.(md|json)")
                 || path.startsWith("alert-service/src/test/");
+    }
+
+    private boolean isTextFile(Path path) {
+        String fileName = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+        if (fileName.equals("makefile") || fileName.startsWith("dockerfile")) {
+            return true;
+        }
+        int extensionSeparator = fileName.lastIndexOf('.');
+        return extensionSeparator >= 0 && TEXT_FILE_EXTENSIONS.contains(fileName.substring(extensionSeparator));
     }
 
     private void writeUsageArtifact(List<Occurrence> occurrences) throws IOException {

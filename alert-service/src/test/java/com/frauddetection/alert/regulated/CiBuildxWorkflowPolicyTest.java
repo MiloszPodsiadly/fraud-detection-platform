@@ -70,11 +70,15 @@ class CiBuildxWorkflowPolicyTest {
 
     @Test
     void rejectsProvenanceIndexForLocalScanImage() {
-        String yaml = WORKFLOW_TEMPLATE.formatted("deployment/Dockerfile.backend",
+        Map<String, Object> workflow = releaseWorkflow("deployment/Dockerfile.backend",
                 "${{ steps." + BUILD_ID + ".outputs.digest }}",
-                "${{ steps." + BUILD_ID + ".outputs.metadata }}")
-                .replace("                      provenance: false\n", "");
-        Map<String, Object> workflow = CiBuildxWorkflowPolicy.parse(yaml);
+                "${{ steps." + BUILD_ID + ".outputs.metadata }}");
+        Map<String, Object> buildStep = CiBuildxWorkflowPolicy.steps(CiBuildxWorkflowPolicy.job(
+                        workflow, "fdp39-release-governance")).stream()
+                .filter(step -> BUILD_ID.equals(step.get("id")))
+                .findFirst()
+                .orElseThrow();
+        CiBuildxWorkflowPolicy.nestedMap(buildStep, "with").remove("provenance");
 
         assertThat(violations(workflow))
                 .anySatisfy(message -> assertThat(message).contains("disable attached provenance indexes"));
@@ -111,16 +115,16 @@ class CiBuildxWorkflowPolicyTest {
         String valid = WORKFLOW_TEMPLATE.formatted("deployment/Dockerfile.backend",
                 "${{ steps." + BUILD_ID + ".outputs.digest }}",
                 "${{ steps." + BUILD_ID + ".outputs.metadata }}");
-        String duplicateLoad = valid.replace("                  - name: Scan release image\n",
-                "                  - name: Duplicate archive load\n"
-                        + "                    run: docker load --input release-image.oci.tar\n"
-                        + "                  - name: Scan release image\n");
+        String duplicateLoad = valid.replace("      - name: Scan release image\n",
+                "      - name: Duplicate archive load\n"
+                        + "        run: docker load --input release-image.oci.tar\n"
+                        + "      - name: Scan release image\n");
         String lateLoad = valid
-                .replace("                    run: docker load --input release-image.oci.tar\n", "")
-                .replace("                      oci-archive-path: release-image.oci.tar\n",
-                        "                      oci-archive-path: release-image.oci.tar\n"
-                                + "                  - name: Late archive load\n"
-                                + "                    run: docker load --input release-image.oci.tar\n");
+                .replace("        run: docker load --input release-image.oci.tar\n", "")
+                .replace("          oci-archive-path: release-image.oci.tar\n",
+                        "          oci-archive-path: release-image.oci.tar\n"
+                                + "      - name: Late archive load\n"
+                                + "        run: docker load --input release-image.oci.tar\n");
 
         assertThat(violations(CiBuildxWorkflowPolicy.parse(duplicateLoad)))
                 .anySatisfy(message -> assertThat(message).contains("loaded more than once before scanning"));
@@ -133,10 +137,10 @@ class CiBuildxWorkflowPolicyTest {
         String yaml = WORKFLOW_TEMPLATE.formatted("deployment/Dockerfile.backend",
                 "${{ steps." + BUILD_ID + ".outputs.digest }}",
                 "${{ steps." + BUILD_ID + ".outputs.metadata }}")
-                .replace("                  - name: Scan release image\n",
-                        "                  - name: Pull mutable registry image\n"
-                                + "                    run: docker pull fdp39-alert-service:${{ github.sha }}\n"
-                                + "                  - name: Scan release image\n");
+                .replace("      - name: Scan release image\n",
+                        "      - name: Pull mutable registry image\n"
+                                + "        run: docker pull fdp39-alert-service:${{ github.sha }}\n"
+                                + "      - name: Scan release image\n");
         Map<String, Object> workflow = CiBuildxWorkflowPolicy.parse(yaml);
 
         assertThat(violations(workflow))
@@ -148,7 +152,8 @@ class CiBuildxWorkflowPolicyTest {
         String yaml = WORKFLOW_TEMPLATE.formatted("deployment/Dockerfile.backend",
                 "${{ steps." + BUILD_ID + ".outputs.digest }}",
                 "${{ steps." + BUILD_ID + ".outputs.metadata }}")
-                .replace(BUILD_TAG, "unverified-alert-service:${{ github.sha }}");
+                .replace("tags: " + BUILD_TAG,
+                        "tags: unverified-alert-service:${{ github.sha }}");
         Map<String, Object> workflow = CiBuildxWorkflowPolicy.parse(yaml);
 
         assertThat(violations(workflow))

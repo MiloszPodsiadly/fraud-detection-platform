@@ -947,6 +947,7 @@ class SourceLineagePipelineIntegrationTest {
                 RedisTestSupport.featureUsername(), RedisTestSupport.featurePassword());
         StringRedisTemplate realRedis = new StringRedisTemplate(redisFactory);
         realRedis.afterPropertiesSet();
+        StringRedisTemplate observerRedis = RedisTestSupport.newAdminTemplate(FraudPlatformContainers.redis());
         RedisTestSupport.flushAll(FraudPlatformContainers.redis());
 
         Map<String, Object> producerProperties = new HashMap<>();
@@ -1062,14 +1063,16 @@ class SourceLineagePipelineIntegrationTest {
             FeatureNamespace namespace = FeatureNamespace.attested(enricher.raw(raw));
             Set<String> historyKeys = RedisTestSupport.keys(FraudPlatformContainers.redis(), "feature:v3:attested:*");
             assertThat(historyKeys).hasSize(6);
-            assertThat(realRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":customer:transactions")).findFirst().orElseThrow()))
+            assertThat(observerRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":customer:transactions")).findFirst().orElseThrow()))
                     .isEqualTo(1L);
-            assertThat(realRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":transactions") && k.contains(":merchant:")).findFirst().orElseThrow()))
+            assertThat(observerRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":transactions") && k.contains(":merchant:")).findFirst().orElseThrow()))
                     .isEqualTo(1L);
-            assertThat(realRedis.opsForHash().size(historyKeys.stream().filter(k -> k.endsWith(":customer:processed-transactions")).findFirst().orElseThrow()))
-                    .isEqualTo(1L);
-            assertThat(realRedis.opsForSet().size(historyKeys.stream().filter(k -> k.endsWith(":customer:transaction-ids")).findFirst().orElseThrow()))
-                    .isEqualTo(1L);
+            assertThat(observerRedis.opsForHash().get(historyKeys.stream()
+                    .filter(k -> k.endsWith(":customer:processed-transactions")).findFirst().orElseThrow(), raw.transactionId()))
+                    .isNotNull();
+            assertThat(observerRedis.opsForSet().members(historyKeys.stream()
+                    .filter(k -> k.endsWith(":customer:transaction-ids")).findFirst().orElseThrow()))
+                    .containsExactlyInAnyOrder(raw.transactionId());
 
             // Advance the customer's one-minute velocity window with a distinct, authenticated observation.
             byte[] laterPayload = payload(raw.transactionId() + "-later", raw.transactionTimestamp().plus(Duration.ofMinutes(2)));
@@ -1089,14 +1092,18 @@ class SourceLineagePipelineIntegrationTest {
             assertThat(laterOutbox.historyApplied()).isTrue();
             assertThat(laterOutbox.published()).isTrue();
             historyKeys = RedisTestSupport.keys(FraudPlatformContainers.redis(), "feature:v3:attested:*");
-            assertThat(realRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":customer:transactions")).findFirst().orElseThrow()))
+            assertThat(observerRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":customer:transactions")).findFirst().orElseThrow()))
                     .isEqualTo(1L);
-            assertThat(realRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":transactions") && k.contains(":merchant:")).findFirst().orElseThrow()))
+            assertThat(observerRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":transactions") && k.contains(":merchant:")).findFirst().orElseThrow()))
                     .isEqualTo(2L);
-            assertThat(realRedis.opsForHash().size(historyKeys.stream().filter(k -> k.endsWith(":customer:processed-transactions")).findFirst().orElseThrow()))
-                    .isEqualTo(2L);
-            assertThat(realRedis.opsForSet().size(historyKeys.stream().filter(k -> k.endsWith(":customer:transaction-ids")).findFirst().orElseThrow()))
-                    .isEqualTo(2L);
+            String processedTransactionsKey = historyKeys.stream()
+                    .filter(k -> k.endsWith(":customer:processed-transactions")).findFirst().orElseThrow();
+            assertThat(observerRedis.opsForHash().get(processedTransactionsKey, raw.transactionId())).isNotNull();
+            assertThat(observerRedis.opsForHash().get(processedTransactionsKey, laterRaw.transactionId())).isNotNull();
+            String transactionIdsKey = historyKeys.stream()
+                    .filter(k -> k.endsWith(":customer:transaction-ids")).findFirst().orElseThrow();
+            assertThat(observerRedis.opsForSet().members(transactionIdsKey))
+                    .containsExactlyInAnyOrder(raw.transactionId(), laterRaw.transactionId());
 
             int callsAtDlt = serviceCalls.get();
             Document pendingRecovery = ownerClient.getDatabase(db).getCollection("source_enriched_publications")
@@ -1193,6 +1200,7 @@ class SourceLineagePipelineIntegrationTest {
         } finally {
             container.stop();
             RedisTestSupport.flushAll(FraudPlatformContainers.redis());
+            RedisTestSupport.close(observerRedis);
             redisFactory.destroy();
             rawFactory.destroy();
             enrichedFactory.destroy();
@@ -1206,6 +1214,7 @@ class SourceLineagePipelineIntegrationTest {
                 RedisTestSupport.featureUsername(), RedisTestSupport.featurePassword());
         StringRedisTemplate realRedis = new StringRedisTemplate(redisFactory);
         realRedis.afterPropertiesSet();
+        StringRedisTemplate observerRedis = RedisTestSupport.newAdminTemplate(FraudPlatformContainers.redis());
         RedisTestSupport.flushAll(FraudPlatformContainers.redis());
         try {
             FeatureStore realFeatureStore = new RedisFeatureStore(realRedis,
@@ -1279,13 +1288,14 @@ class SourceLineagePipelineIntegrationTest {
             // The published canonical A is recognized durably even though both Redis identity markers are gone.
             assertThatCode(() -> institutionAwareEnricher.enrich(a, proofA)).doesNotThrowAnyException();
             assertThat(published).hasSize(2);
-            assertThat(realRedis.opsForZSet().zCard(keys.stream().filter(key -> key.endsWith(":customer:transactions"))
+            assertThat(observerRedis.opsForZSet().zCard(keys.stream().filter(key -> key.endsWith(":customer:transactions"))
                     .findFirst().orElseThrow())).isEqualTo(1L);
             List<String> merchantHistory = keys.stream().filter(key -> key.endsWith(":transactions") && key.contains(":merchant:")).toList();
             assertThat(merchantHistory).hasSize(1);
-            assertThat(realRedis.opsForZSet().zCard(merchantHistory.getFirst())).isEqualTo(1L);
+            assertThat(observerRedis.opsForZSet().zCard(merchantHistory.getFirst())).isEqualTo(1L);
         } finally {
             RedisTestSupport.flushAll(FraudPlatformContainers.redis());
+            RedisTestSupport.close(observerRedis);
             redisFactory.destroy();
         }
     }

@@ -1,8 +1,13 @@
 package com.frauddetection.enricher.graph;
 
 import com.mongodb.MongoException;
+import com.mongodb.MongoExecutionTimeoutException;
+import com.mongodb.MongoOperationTimeoutException;
+import com.mongodb.MongoSocketReadTimeoutException;
+import com.mongodb.ServerAddress;
 import org.junit.jupiter.api.Test;
 
+import java.net.SocketTimeoutException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -271,16 +276,33 @@ class GraphProjectionReaderTwoHopTest {
 
     @Test
     void serverEnforcedMongoReadDeadlineRemainsTypedWhenLocalTickerHasNotExpired() {
+        assertRootReadFailure(new MongoException(50, "server execution time limit exceeded"),
+                GraphReadReason.DEADLINE_EXCEEDED);
+    }
+
+    @Test
+    void driverEnforcedMongoReadDeadlineRemainsTypedWhenLocalTickerHasNotExpired() {
+        assertRootReadFailure(new MongoOperationTimeoutException("operation deadline"),
+                GraphReadReason.DEADLINE_EXCEEDED);
+    }
+
+    @Test
+    void mongoSocketReadTimeoutRemainsSourceUnavailableDuringALiveBudget() {
+        assertRootReadFailure(new MongoSocketReadTimeoutException("socket timed out", new ServerAddress("localhost"),
+                new SocketTimeoutException()), GraphReadReason.SOURCE_UNAVAILABLE);
+    }
+
+    private static void assertRootReadFailure(MongoException failure, GraphReadReason expected) {
         GraphIdentityScope scope = scope("epoch-a");
         GraphStoredEdge root = stored(scope, "root-B", "device-D", 7, ROOT_TIME);
         FakeStore store = new FakeStore(List.of(root));
-        store.rootReadFailure = new MongoException(50, "server execution time limit exceeded");
+        store.rootReadFailure = failure;
 
         GraphDeviceWitnessOutcome outcome = read(store, new RecordingAuthority(), scope,
                 root.edge().evidence().occurrence(), grant(scope), Clock.fixed(READ_AT, ZoneOffset.UTC), () -> 0L);
 
         assertThat(outcome.state()).isEqualTo(GraphProjectionState.UNAVAILABLE);
-        assertThat(outcome.reason()).isEqualTo(GraphReadReason.DEADLINE_EXCEEDED);
+        assertThat(outcome.reason()).isEqualTo(expected);
         assertThat(outcome.witness()).isEmpty();
         assertThat(store.rootReads).hasValue(1);
         assertThat(store.deviceReads).hasValue(0);
@@ -1007,6 +1029,39 @@ class GraphProjectionReaderTwoHopTest {
         assertThat(outcome.witness()).isEmpty();
         assertThat(store.rootReads).hasValue(1);
         assertThat(store.deviceReads).hasValue(0);
+    }
+
+
+    @Test
+    void terminalOwnerExceptionPreservesOnlyProvenDeadlineBeforeTheGraphBudgetExpires() {
+        var cases = java.util.Map.of(
+                new MongoExecutionTimeoutException(50, "operation deadline"), GraphReadReason.DEADLINE_EXCEEDED,
+                new MongoException(91, "dependency unavailable"), GraphReadReason.OWNER_UNAVAILABLE);
+        for (var entry : cases.entrySet()) {
+            GraphIdentityScope scope = scope("epoch-a");
+            GraphStoredEdge root = stored(scope, "root-B", "device-D", 7, ROOT_TIME);
+            GraphStoredEdge prior = stored(scope, "prior-A", "device-D", 7, ROOT_TIME.minusSeconds(60));
+            FakeStore store = new FakeStore(List.of(root, prior));
+            AtomicLong ticker = new AtomicLong();
+            RecordingAuthority owner = new RecordingAuthority() {
+                @Override public GraphRelationResolution revalidate(GraphEvidenceRef expected, String principal) {
+                    var verified = super.revalidate(expected, principal);
+                    if (expected.equals(prior.edge().evidence())) {
+                        ticker.set(GraphQueryLimits.DEFAULT.maxQueryTime().toNanos() - 1);
+                        throw new IllegalStateException("owner operation failed", entry.getKey());
+                    }
+                    return verified;
+                }
+            };
+
+            GraphDeviceWitnessOutcome read = read(store, owner, scope, root.edge().evidence().occurrence(),
+                    grant(scope), Clock.fixed(READ_AT, ZoneOffset.UTC), ticker::get);
+
+            assertThat(read.state()).isEqualTo(GraphProjectionState.UNAVAILABLE);
+            assertThat(read.reason()).isEqualTo(entry.getValue());
+            assertThat(read.witness()).isEmpty();
+            assertThat(owner.revalidations).hasValue(2);
+        }
     }
 
     private static GraphDeviceWitnessOutcome read(FakeStore store, GraphRelationAuthority owner,

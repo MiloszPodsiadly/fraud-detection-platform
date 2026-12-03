@@ -36,6 +36,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -451,12 +452,7 @@ class RedisFeatureStoreIntegrationTest {
                 "device-v3-interleaved");
         String v3CustomerKey = privateKey("customerTransactionsKey", new Class<?>[] {FeatureNamespace.class, String.class},
                 namespace, CUSTOMER_ID);
-        var v3Paused = new CountDownLatch(1);
-        var v3Release = new CountDownLatch(1);
-        RedisFeatureStore v3Reader = pauseAfterZSetRange(v3CustomerKey, v3Paused, v3Release);
-        try (var executor = Executors.newSingleThreadExecutor()) {
-            var snapshotFuture = executor.submit(() -> v3Reader.loadSnapshot(v3Current, namespace));
-            assertThat(v3Paused.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        FeatureStoreSnapshot mixedV3 = readAcrossWrite(v3CustomerKey, v3Current, namespace, () -> {
             TransactionEnrichedEvent v3Writer = enriched(v3WriterRaw);
             featureStore.recordAttestedTransaction(v3Writer, namespace,
                     SourceEventCommitment.attestedHistory("a".repeat(64), v3Writer));
@@ -467,17 +463,13 @@ class RedisFeatureStoreIntegrationTest {
                     v3WriterRaw.transactionId(), score(v3WriterRaw.transactionTimestamp()));
             testAdminRedisTemplate.opsForSet().add(v2Prefix + ":devices", v3WriterRaw.deviceInfo().deviceId());
             testAdminRedisTemplate.opsForValue().set(v2Prefix + ":last-transaction", v3WriterRaw.transactionTimestamp().toString());
-            v3Release.countDown();
-            FeatureStoreSnapshot mixedV3 = snapshotFuture.get();
-            assertThat(mixedV3.recentTransactionCount()).isEqualTo(2);
-            assertThat(mixedV3.recentTransactions()).extracting("transactionId")
-                    .containsExactly(original.transactionId(), v3WriterRaw.transactionId());
-            assertThat(mixedV3.merchantFrequency7d()).isEqualTo(2);
-            assertThat(mixedV3.knownDevice()).isTrue();
-            assertThat(mixedV3.lastTransactionTimestamp()).isEqualTo(v3WriterRaw.transactionTimestamp());
-        } finally {
-            v3Release.countDown();
-        }
+        });
+        assertThat(mixedV3.recentTransactionCount()).isEqualTo(2);
+        assertThat(mixedV3.recentTransactions()).extracting("transactionId")
+                .containsExactly(original.transactionId(), v3WriterRaw.transactionId());
+        assertThat(mixedV3.merchantFrequency7d()).isEqualTo(2);
+        assertThat(mixedV3.knownDevice()).isTrue();
+        assertThat(mixedV3.lastTransactionTimestamp()).isEqualTo(v3WriterRaw.transactionTimestamp());
 
         testAdminRedisTemplate.getConnectionFactory().getConnection().serverCommands().flushAll();
         var v2WriterRaw = withDevice(event("snapshot-v2-write", CURRENT_TIMESTAMP.minusSeconds(5),
@@ -486,27 +478,18 @@ class RedisFeatureStoreIntegrationTest {
                 "device-v2-interleaved");
         String v2Prefix = "feature:v2:attested:" + namespace.keySegment() + ":customer:" + CUSTOMER_ID;
         String v2CustomerKey = v2Prefix + ":transactions";
-        var v2Paused = new CountDownLatch(1);
-        var v2Release = new CountDownLatch(1);
-        RedisFeatureStore v2Reader = pauseAfterZSetRange(v2CustomerKey, v2Paused, v2Release);
-        try (var executor = Executors.newSingleThreadExecutor()) {
-            var snapshotFuture = executor.submit(() -> v2Reader.loadSnapshot(v2Current, namespace));
-            assertThat(v2Paused.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        FeatureStoreSnapshot mixedV2 = readAcrossWrite(v2CustomerKey, v2Current, namespace, () -> {
             String member = v2WriterRaw.transactionId() + "|2.00|PLN|2.00";
             testAdminRedisTemplate.opsForZSet().add(v2CustomerKey, member, score(v2WriterRaw.transactionTimestamp()));
             testAdminRedisTemplate.opsForZSet().add(v2Prefix + ":merchant:" + v2WriterRaw.merchantInfo().merchantId() + ":transactions",
                     v2WriterRaw.transactionId(), score(v2WriterRaw.transactionTimestamp()));
             testAdminRedisTemplate.opsForSet().add(v2Prefix + ":devices", v2WriterRaw.deviceInfo().deviceId());
             testAdminRedisTemplate.opsForValue().set(v2Prefix + ":last-transaction", v2WriterRaw.transactionTimestamp().toString());
-            v2Release.countDown();
-            FeatureStoreSnapshot mixedV2 = snapshotFuture.get();
-            assertThat(mixedV2.recentTransactionCount()).isZero();
-            assertThat(mixedV2.merchantFrequency7d()).isEqualTo(1);
-            assertThat(mixedV2.knownDevice()).isTrue();
-            assertThat(mixedV2.lastTransactionTimestamp()).isEqualTo(v2WriterRaw.transactionTimestamp());
-        } finally {
-            v2Release.countDown();
-        }
+        });
+        assertThat(mixedV2.recentTransactionCount()).isZero();
+        assertThat(mixedV2.merchantFrequency7d()).isEqualTo(1);
+        assertThat(mixedV2.knownDevice()).isTrue();
+        assertThat(mixedV2.lastTransactionTimestamp()).isEqualTo(v2WriterRaw.transactionTimestamp());
     }
 
     @Test
@@ -629,6 +612,23 @@ class RedisFeatureStoreIntegrationTest {
         return new TransactionEnrichedEventMapper().toAttestedEvent(raw, features);
     }
 
+    private FeatureStoreSnapshot readAcrossWrite(String key, TransactionRawEvent current,
+                                                 FeatureNamespace namespace, Runnable write) throws Exception {
+        var paused = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        RedisFeatureStore reader = pauseAfterZSetRange(key, paused, release);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var snapshot = executor.submit(() -> reader.loadSnapshot(current, namespace));
+            try {
+                assertThat(paused.await(10, TimeUnit.SECONDS)).isTrue();
+                write.run();
+            } finally {
+                release.countDown();
+            }
+            return snapshot.get(10, TimeUnit.SECONDS);
+        }
+    }
+
     private RedisFeatureStore pauseAfterZSetRange(String key, CountDownLatch paused, CountDownLatch release) {
         StringRedisTemplate readerTemplate = spy(redisTemplate);
         ZSetOperations<String, String> zSetOperations = spy(redisTemplate.opsForZSet());
@@ -636,7 +636,7 @@ class RedisFeatureStoreIntegrationTest {
         doAnswer(invocation -> {
             Object result = invocation.callRealMethod();
             paused.countDown();
-            await(release);
+            assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
             return result;
         }).when(zSetOperations).rangeByScoreWithScores(eq(key), anyDouble(), anyDouble(), anyLong(), anyLong());
         return new RedisFeatureStore(readerTemplate,
