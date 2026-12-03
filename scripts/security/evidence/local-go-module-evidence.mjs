@@ -1,10 +1,13 @@
+import { readFileSync } from 'node:fs';
 import { parsePackageUrl } from './package-url.mjs';
+import { RYUK_BINARY_PATH } from './ryuk-go-scan.mjs';
 
 const digest = /^[a-f0-9]{64}$/;
+export const ryukBuildInfoLock = JSON.parse(readFileSync(new URL('../config/ryuk-build-info.lock.json', import.meta.url), 'utf8'));
 const reviewedModules = new Map([
   ['grafana', { main: 'github.com/grafana/grafana', paths: ['/usr/share/grafana/bin/grafana'] }],
   ['ollama-opt-in', { main: 'github.com/ollama/ollama', paths: ['/bin/ollama', '/usr/bin/ollama', '/usr/local/bin/ollama'] }],
-  ['testcontainers-ryuk', { main: 'github.com/testcontainers/moby-ryuk', paths: ['/bin/ryuk'] }],
+  ['testcontainers-ryuk', { main: ryukBuildInfoLock.mainModule, paths: [RYUK_BINARY_PATH] }],
   ['buildkit-builder', { main: 'github.com/moby/buildkit', paths: ['/usr/bin/buildkitd', '/usr/bin/buildctl'] }],
 ]);
 
@@ -54,7 +57,35 @@ export function parseLocalGoBuildInfo(info, expectedMain) {
   return modules;
 }
 
-export function verifyLocalGoModules({ evidence, logicalName, imageId, imageEvidenceSha256, rawSbomSha256, rawSbom }) {
+function verifyRyukTransformation({ path, sha256, buildInfo, transformation }, modules, rawSbom, imageRef, ryukGoScan) {
+  const lock = ryukBuildInfoLock;
+  if (imageRef !== lock.imageRef || path !== RYUK_BINARY_PATH || sha256 !== lock.packedSha256
+    || ryukGoScan?.binaryPath !== path || ryukGoScan.binarySha256 !== sha256) {
+    throw new Error('Ryuk Go build info requires the reviewed image, binary SHA-256, and verified supplementary scan.');
+  }
+  if (transformation?.kind !== 'upx' || transformation.decoderVersion !== lock.upx.version
+    || transformation.decoderSha256 !== lock.upx.binarySha256 || transformation.decodedSha256 !== lock.decodedSha256
+    || transformation.upstreamReleaseRevision !== lock.upstreamReleaseRevision) {
+    throw new Error('Ryuk Go build info has missing or unverified UPX transformation evidence.');
+  }
+  const main = (rawSbom.components ?? []).filter((component) => component?.purl === `pkg:golang/${lock.mainModule}`);
+  const provenance = {
+    'syft:package:foundBy': 'go-module-binary-cataloger',
+    'syft:metadata:mainModule': lock.mainModule,
+    'syft:metadata:goCompiledVersion': lock.compiler,
+    'syft:location:0:path': RYUK_BINARY_PATH,
+  };
+  if (main.length !== 1 || main[0].type !== 'library' || main[0].version !== 'UNKNOWN'
+    || !Array.isArray(main[0].properties) || Object.entries(provenance).some(([name, value]) => {
+      const entries = main[0].properties.filter((property) => property?.name === name);
+      return entries.length !== 1 || entries[0].value !== value;
+    }) || !buildInfo.split(/\r?\n/, 1)[0].endsWith(`: ${lock.compiler}`)
+    || modules.size !== 1 || !modules.has(lock.mainModule)) {
+    throw new Error('Ryuk decoded Go main module does not match the reviewed Syft identity and compiler.');
+  }
+}
+
+export function verifyLocalGoModules({ evidence, logicalName, imageId, imageRef, imageEvidenceSha256, rawSbomSha256, rawSbom, ryukGoScan }) {
   const scope = localGoModuleScope(logicalName);
   if (!scope || !evidence || evidence.schemaVersion !== 1 || evidence.logicalName !== logicalName
     || !/^sha256:[a-f0-9]{64}$/.test(imageId ?? '') || evidence.imageIdDigest !== imageId
@@ -74,7 +105,13 @@ export function verifyLocalGoModules({ evidence, logicalName, imageId, imageEvid
     if (matches.length !== 1 || hashes.length !== 1 || hashes[0].content !== sha256) {
       throw new Error('Go executable SHA-256 disagrees with the independent Syft file record.');
     }
-    byPath.set(path, parseLocalGoBuildInfo(buildInfo, scope.main));
+    const modules = parseLocalGoBuildInfo(buildInfo, scope.main);
+    if (logicalName === 'testcontainers-ryuk') {
+      verifyRyukTransformation(binary, modules, rawSbom, imageRef, ryukGoScan);
+    } else if (binary.transformation !== undefined) {
+      throw new Error('Unexpected Go binary transformation outside the reviewed Ryuk image.');
+    }
+    byPath.set(path, modules);
   }
   const componentModule = (entry, path) => {
     const purl = parsePackageUrl(entry?.purl);

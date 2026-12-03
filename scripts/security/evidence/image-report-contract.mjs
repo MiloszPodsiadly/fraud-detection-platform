@@ -32,7 +32,8 @@ export function inspectImageScanReports({
         throw new Error('Go local-module evidence file hash does not match the scan result.');
       }
       verifiedLocalGoModule = verifyLocalGoModules({ evidence: localGoModules, logicalName: contract?.logicalName,
-        imageId, imageEvidenceSha256: evidenceSha256, rawSbomSha256, rawSbom });
+        imageId, imageRef, imageEvidenceSha256: evidenceSha256, rawSbomSha256, rawSbom,
+        ryukGoScan: supplementary?.failures.length === 0 ? ryukGoScan : null });
     } catch (error) {
       failures.push(`${description}: ${error.message}`);
     }

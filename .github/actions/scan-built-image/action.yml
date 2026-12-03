@@ -45,6 +45,10 @@ inputs:
   artifact-name:
     description: Unique suffix for the uploaded evidence artifact.
     required: true
+  upload-evidence:
+    description: Publish the canonical scan artifact. Disable for a diagnostic scan of an unapproved image.
+    required: false
+    default: 'true'
   output-directory:
     description: Directory for image scan and SBOM files.
     required: false
@@ -227,7 +231,7 @@ runs:
 
     - name: Upload image security evidence
       id: upload-image-security-evidence
-      if: always()
+      if: always() && inputs.upload-evidence == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ steps.artifact-identity.outputs.artifact_name }}

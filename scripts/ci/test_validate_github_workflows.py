@@ -49,6 +49,29 @@ class WorkflowYamlValidationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "must declare a shell"):
                 validate_composite_action(path, document)
 
+    def test_buildkit_failed_smoke_only_exposes_diagnostics(self) -> None:
+        root = validator_module.ROOT
+        job = load_unique_yaml(root / ".github/workflows/ci.yml")["jobs"]["hardened-buildkit"]
+        scan_action = load_unique_yaml(root / ".github/actions/scan-built-image/action.yml")
+        smoke, scan, upload = (
+            next(step for step in job["steps"] if step.get("id") == name)
+            for name in ("smoke", "scan", "upload")
+        )
+        self.assertIn("set -euo pipefail", smoke["run"])
+        self.assertEqual(scan["if"], "${{ !cancelled() && steps.producer.outcome == 'success' }}")
+        self.assertEqual(scan["with"]["upload-evidence"], "${{ steps.smoke.outcome == 'success' && 'true' || 'false' }}")
+        self.assertEqual(
+            upload["if"],
+            "success() && steps.producer.outcome == 'success' && steps.smoke.outcome == 'success' && steps.scan.outcome == 'success'",
+        )
+        self.assertEqual(job["outputs"]["artifact_id"], "${{ steps.upload.outputs.artifact-id }}")
+        diagnostics = next(step for step in job["steps"] if step["name"] == "Preserve BuildKit failure diagnostics")
+        self.assertEqual(diagnostics["if"], "${{ failure() && !cancelled() }}")
+        self.assertTrue(diagnostics["with"]["name"].startswith("buildkit-diagnostics-"))
+        self.assertNotIn(".oci.tar", diagnostics["with"]["path"])
+        scan_upload = next(step for step in scan_action["runs"]["steps"] if step.get("id") == "upload-image-security-evidence")
+        self.assertEqual(scan_upload["if"], "always() && inputs.upload-evidence == 'true'")
+
 
 class KafkaArtifactContractTest(unittest.TestCase):
     def setUp(self) -> None:

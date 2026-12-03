@@ -176,9 +176,12 @@ printf '%s %s %s fdp-local/buildkit:test\\n' "$MANIFEST" "$CONFIG" "$MANIFEST"
 `, { mode: 0o755 });
     fs.writeFileSync(path.join(temporary, "docker"), `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$TRACE"
+docker_context=${"$"}{CONTEXT:-desktop-linux}
+docker_host=${"$"}{CONTEXT_HOST:-npipe:////./pipe/dockerDesktopLinuxEngine}
 case "$1/$2" in
   version/--format) echo "${"$"}{PLATFORM:-linux/amd64}" ;;
-  context/show) echo test-context ;;
+  context/show) echo "$docker_context" ;;
+  context/inspect) printf '%s|%s|%s\\n' "$docker_context" "$docker_host" "${"$"}{CONTEXT_TLS:-false}" ;;
   image/inspect)
     printf '%s linux/amd64\\n' "${"$"}{IMAGE_ID:-$MANIFEST}"
     ;;
@@ -190,13 +193,24 @@ case "$1/$2" in
   buildx/inspect)
     if [[ "${"$"}{4:-}" == --bootstrap && "$SCENARIO" == bootstrap-error ]]; then exit 63; fi
     if [[ "$SCENARIO" =~ ^(concurrent|create)$ && ! -f "$TRACE.created" ]]; then exit 1; fi
-    printf 'Driver: docker-container\\nDriver Options: image="%s"\\nEndpoint: %s\\n' "$IMAGE_REF" "${"$"}{ENDPOINT:-test-context}"
+    printf 'Name:          %s\\nDriver:        %s\\nLast Activity: 2026-12-02 21:57:19 +0000 UTC\\n\\n' "$EXPECTED_BUILDER" "${"$"}{DRIVER:-docker-container}"
+    [[ "$SCENARIO" == malformed-inspect ]] || printf 'Nodes:\\n'
+    printf 'Name:                  %s\\nEndpoint:              %s\\n' "${"$"}{NODE_NAME:-${"$"}{EXPECTED_BUILDER}0}" "${"$"}{ENDPOINT:-$docker_context}"
+    if [[ -n ${"$"}{DRIVER_OPTIONS:-} ]]; then
+      printf 'Driver Options:        %s\\n' "$DRIVER_OPTIONS"
+    else
+      printf 'Driver Options:        image="%s"\\n' "$IMAGE_REF"
+    fi
+    printf 'Status:                inactive\\n'
+    if [[ "$SCENARIO" == extra-node ]]; then
+      printf '\\nName: %s1\\nEndpoint: %s\\nDriver Options: image="%s"\\n' "$EXPECTED_BUILDER" "$docker_context" "$IMAGE_REF"
+    fi
     ;;
   container/inspect)
     case "$4" in
       *State.Running*) printf '%s true %s\\n' "${"$"}{RUNNING_ID:-$MANIFEST}" "$IMAGE_REF" ;;
       *Config.User*) printf '%s\\n' "${"$"}{CONTAINER_USER:-1000:1000}" ;;
-      *) printf '%s %s\\n' "$MANIFEST" "$IMAGE_REF" ;;
+      *) printf '%s %s\\n' "${"$"}{EXISTING_ID:-$MANIFEST}" "$IMAGE_REF" ;;
     esac
     ;;
   exec/*)
@@ -217,9 +231,28 @@ esac
       ["reuse", {}, 0, /FDP BuildKit/],
       ["create", {}, 0, /FDP BuildKit/],
       ["concurrent", {}, 0, /FDP BuildKit/],
+      ["linux-default-socket", { CONTEXT: "default", CONTEXT_HOST: "unix:///var/run/docker.sock",
+        ENDPOINT: "unix:///var/run/docker.sock" }, 0, /FDP BuildKit/],
+      ["explicit-host", { CONTEXT: "default", CONTEXT_HOST: "unix:///run/user/1000/docker.sock",
+        ENDPOINT: "unix:///run/user/1000/docker.sock", DOCKER_HOST: "unix:///run/user/1000/docker.sock" }, 0, /FDP BuildKit/],
+      ["context-over-host", { DOCKER_CONTEXT: "desktop-linux", DOCKER_HOST: "unix:///var/run/docker.sock" }, 0, /FDP BuildKit/],
       ["incorrect-architecture", { PLATFORM: "linux/arm64" }, 1, /Linux\/amd64/],
       ["incorrect-image", { IMAGE_ID: config }, 1, /local image does not match/i],
-      ["incorrect-context", { ENDPOINT: "other-context" }, 1, /different image, driver, or Docker context/i],
+      ["incorrect-context", { ENDPOINT: "other-context" }, 1, /Unexpected Buildx endpoint/],
+      ["incorrect-socket", { ENDPOINT: "npipe:////./pipe/otherEngine" }, 1, /Unexpected Buildx endpoint/],
+      ["incorrect-host", { DOCKER_HOST: "unix:///var/run/other.sock" }, 1, /DOCKER_HOST does not match/],
+      ["incorrect-context-override", { DOCKER_CONTEXT: "other-context" }, 1, /did not select DOCKER_CONTEXT/],
+      ["unsupported-context", { CONTEXT_HOST: "tcp://example.test:2376" }, 1, /must identify a local/],
+      ["ambiguous-context", { CONTEXT_TLS: "true" }, 1, /with verified metadata/],
+      ["incorrect-driver", { DRIVER: "docker" }, 1, /Unexpected Buildx driver/],
+      ["incorrect-node", { NODE_NAME: "unreviewed0" }, 1, /Unexpected Buildx node/],
+      ["incorrect-node-image", { DRIVER_OPTIONS: 'image="other:latest"' }, 1, /Unexpected Buildx image option/],
+      ["lookalike-image", { DRIVER_OPTIONS: `image="${ref}-other"` }, 1, /Unexpected Buildx image option/],
+      ["lookalike-option", { DRIVER_OPTIONS: `notimage="${ref}"` }, 1, /exactly one complete quoted image option/],
+      ["duplicate-option", { DRIVER_OPTIONS: `image="${ref}" image="other:latest"` }, 1, /exactly one complete quoted image option/],
+      ["malformed-inspect", {}, 1, /exactly one builder, one node/],
+      ["extra-node", {}, 1, /exactly one builder, one node/],
+      ["incorrect-existing-image", { EXISTING_ID: config }, 1, /existing builder container/i],
       ["incorrect-running-image", { RUNNING_ID: config }, 1, /running builder image/i],
       ["incorrect-container-user", { CONTAINER_USER: "root" }, 1, /reviewed rootless user/i],
       ["incorrect-exec-user", { EXEC_USER: "0" }, 1, /reviewed rootless user/i],
@@ -236,6 +269,8 @@ esac
         env: {
           ...process.env,
           PATH: temporary + path.delimiter + process.env.PATH,
+          DOCKER_CONTEXT: "",
+          DOCKER_HOST: "",
           FDP_BUILDKIT_ARTIFACT_DIRECTORY: "",
           TRACE: shellPath(trace),
           SCENARIO: scenario,
@@ -256,6 +291,9 @@ esac
       } else {
         assert.doesNotMatch(commands, /compose .* up /);
         if (scenario !== "build-error") assert.doesNotMatch(commands, /compose /);
+        if (message?.source.startsWith("Unexpected Buildx") || ["malformed-inspect", "extra-node", "duplicate-option", "lookalike-option"].includes(scenario)) {
+          assert.doesNotMatch(commands, /--bootstrap/);
+        }
       }
       if (scenario === "create" || scenario === "concurrent") assert.match(commands, /buildx create --name/);
       if (scenario === "reuse") assert.doesNotMatch(commands, /buildx create --name/);

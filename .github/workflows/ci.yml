@@ -46,16 +46,23 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$FDP_BUILDKIT_TESTED_SHA"
-          node scripts/security/toolchain/build-hardened-buildkit.mjs build target/buildkit-producer "$BOOTSTRAP_BUILDER"
+          mkdir -p target/buildkit-producer
+          node scripts/security/toolchain/build-hardened-buildkit.mjs build target/buildkit-producer "$BOOTSTRAP_BUILDER" 2>&1 | tee target/buildkit-producer/build.log
           node scripts/security/toolchain/build-hardened-buildkit.mjs seal target/buildkit-producer
       - name: Verify the hardened builder and run cold and warm builds
+        id: smoke
         env:
           FDP_BUILDKIT_ARTIFACT_DIRECTORY: target/buildkit-producer
           FDP_BUILDKIT_PRODUCER_ATTEMPT: ${{ github.run_attempt }}
           FDP_BUILDKIT_TESTED_SHA: ${{ github.sha }}
           FDP_BUILDKIT_EVIDENCE_SHA256: ${{ steps.producer.outputs.evidence_sha256 }}
-        run: bash scripts/with-local-buildkit.sh bash scripts/security/toolchain/smoke-hardened-buildkit.sh target/buildkit-producer/smoke
+          FDP_BUILDKIT_DIAGNOSTICS: '1'
+        run: |
+          set -euo pipefail
+          bash scripts/with-local-buildkit.sh bash scripts/security/toolchain/smoke-hardened-buildkit.sh target/buildkit-producer/smoke 2>&1 | tee target/buildkit-producer/builder-verification.log
       - name: Scan the exact shared BuildKit image
+        id: scan
+        if: ${{ !cancelled() && steps.producer.outcome == 'success' }}
         uses: ./.github/actions/scan-built-image
         with:
           logical-name: buildkit-builder
@@ -66,6 +73,7 @@ jobs:
           oci-archive-path: target/buildkit-producer/image.oci.tar
           preserve-oci-archive: 'true'
           artifact-name: external-image-buildkit-builder-security
+          upload-evidence: ${{ steps.smoke.outcome == 'success' && 'true' || 'false' }}
           output-directory: target/buildkit-producer/scan
       - name: Resolve the BuildKit producer artifact name
         id: artifact
@@ -75,12 +83,26 @@ jobs:
           tested-git-sha: ${{ github.sha }}
       - name: Upload the verified BuildKit image and producer evidence
         id: upload
+        if: success() && steps.producer.outcome == 'success' && steps.smoke.outcome == 'success' && steps.scan.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.artifact.outputs.artifact_name }}
           path: target/buildkit-producer
           compression-level: 0
           if-no-files-found: error
+          retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}
+      - name: Preserve BuildKit failure diagnostics
+        if: ${{ failure() && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildkit-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: |
+            target/buildkit-producer/*.log
+            target/buildkit-producer/*.txt
+            target/buildkit-producer/*.json
+            target/buildkit-producer/smoke/*.log
+            target/buildkit-producer/scan/*.json
+          if-no-files-found: warn
           retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}
 
   kafka-test-image:
