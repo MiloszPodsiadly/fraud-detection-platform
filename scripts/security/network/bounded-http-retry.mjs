@@ -27,6 +27,33 @@ function transientTransportError(error) {
     || (error?.name === 'TypeError' && /fetch failed|network|socket|terminated/i.test(error?.message ?? ''));
 }
 
+async function releaseResponseBody(response) {
+  try { await response?.body?.cancel?.(); } catch { /* The body may already be consumed or locked. */ }
+}
+
+function safeTransientSummary(error) {
+  if (/^HTTP \d+$/.test(error?.message ?? '')) return error.message;
+  if (error?.name === 'TimeoutError') return 'request timed out';
+  if (typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code)) return error.code;
+  if (['TypeError', 'AbortError'].includes(error?.name)) return error.name;
+  return 'transient transport failure';
+}
+
+async function sleepWithinBudget({ waitMs, totalBudgetMs, started, now, sleep, onRetry, details, operation }) {
+  const remainingMs = Math.floor(totalBudgetMs - (now() - started));
+  if (remainingMs <= 0 || waitMs >= remainingMs) {
+    const status = details.status === null ? 'transport' : `HTTP ${details.status}`;
+    throw new Error(`${operation} retry budget exhausted before waiting (${status}, retry=${details.attempt}, waitMs=${waitMs}, remainingMs=${remainingMs}).`);
+  }
+  onRetry({ operation, ...details, waitMs, remainingMs });
+  const remainingBeforeSleepMs = Math.floor(totalBudgetMs - (now() - started));
+  if (remainingBeforeSleepMs <= 0 || waitMs >= remainingBeforeSleepMs) {
+    const status = details.status === null ? 'transport' : `HTTP ${details.status}`;
+    throw new Error(`${operation} retry budget exhausted before waiting (${status}, retry=${details.attempt}, waitMs=${waitMs}, remainingMs=${remainingBeforeSleepMs}).`);
+  }
+  await sleep(waitMs);
+}
+
 export async function fetchWithBoundedRetry(url, {
   token,
   headers = {},
@@ -40,33 +67,54 @@ export async function fetchWithBoundedRetry(url, {
   timeoutMs = 20_000,
   totalBudgetMs = 300_000,
 } = {}) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('HTTP request timeout must be a positive finite number.');
+  if (!Number.isFinite(totalBudgetMs) || totalBudgetMs < 0) throw new Error('HTTP retry budget must be a non-negative finite number.');
   const started = now();
   let lastError;
   for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const requestBudgetMs = Math.floor(totalBudgetMs - (now() - started));
+    if (requestBudgetMs <= 0) {
+      throw new Error(`${operation} retry budget exhausted before request ${attempt}.`);
+    }
+    const requestTimeoutMs = Math.max(1, Math.floor(Math.min(timeoutMs, requestBudgetMs)));
+    let response;
     try {
       const requestHeaders = {
         Accept: '*/*',
         ...headers,
       };
       if (typeof token === 'string' && token.length > 0) requestHeaders.Authorization = `Bearer ${token}`;
-      const response = await fetchImpl(url, {
+      response = await fetchImpl(url, {
         headers: requestHeaders,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(requestTimeoutMs),
       });
-      if (response.ok) return typeof consumeResponse === 'function' ? await consumeResponse(response) : response;
-      if (!RETRYABLE_STATUSES.has(response.status) && !retryableForbidden(response)) {
-        throw new Error(`${operation} failed with HTTP ${response.status}.`);
+      if (!response.ok) {
+        const status = response.status;
+        const retryable = RETRYABLE_STATUSES.has(status) || retryableForbidden(response);
+        const retryAfter = retryable ? parseRetryAfter(response.headers.get('retry-after'), now()) : null;
+        await releaseResponseBody(response);
+        response = undefined;
+        if (!retryable) throw new Error(`${operation} failed with HTTP ${status}.`);
+        lastError = new Error(`HTTP ${status}`);
+        if (attempt === 5) break;
+        const delay = retryAfter ?? BACKOFF_MS[attempt - 1];
+        const waitMs = Math.floor(delay + random() * Math.min(1_000, delay * 0.1));
+        await sleepWithinBudget({
+          waitMs, totalBudgetMs, started, now, sleep, onRetry,
+          details: { status, attempt }, operation,
+        });
+        continue;
       }
-      lastError = new Error(`HTTP ${response.status}`);
-      if (attempt === 5) break;
-      const retryAfter = parseRetryAfter(response.headers.get('retry-after'), now());
-      const delay = retryAfter ?? BACKOFF_MS[attempt - 1];
-      const waitMs = Math.floor(delay + random() * Math.min(1_000, delay * 0.1));
-      const remaining = totalBudgetMs - (now() - started);
-      if (waitMs > remaining) throw new Error(`${operation} retry budget exhausted after HTTP ${response.status}.`);
-      onRetry({ status: response.status, attempt, waitMs, remainingMs: remaining });
-      await sleep(waitMs);
+
+      const result = typeof consumeResponse === 'function' ? await consumeResponse(response) : response;
+      if (totalBudgetMs - (now() - started) <= 0) {
+        await releaseResponseBody(response);
+        response = undefined;
+        throw new Error(`${operation} retry budget exhausted while consuming a response.`);
+      }
+      return result;
     } catch (error) {
+      await releaseResponseBody(response);
       if (error?.message?.startsWith(`${operation} failed with HTTP `)
         || error?.message?.startsWith(`${operation} retry budget exhausted`)) throw error;
       if (!transientTransportError(error)) throw error;
@@ -74,11 +122,11 @@ export async function fetchWithBoundedRetry(url, {
       if (attempt === 5) break;
       const delay = BACKOFF_MS[attempt - 1];
       const waitMs = Math.floor(delay + random() * Math.min(1_000, delay * 0.1));
-      const remaining = totalBudgetMs - (now() - started);
-      if (waitMs > remaining) throw new Error(`${operation} retry budget exhausted during a transient transport failure.`);
-      onRetry({ status: null, attempt, waitMs, remainingMs: remaining });
-      await sleep(waitMs);
+      await sleepWithinBudget({
+        waitMs, totalBudgetMs, started, now, sleep, onRetry,
+        details: { status: null, attempt }, operation,
+      });
     }
   }
-  throw new Error(`${operation} exhausted 5 bounded attempts (${lastError?.message ?? 'unknown transient failure'}).`);
+  throw new Error(`${operation} exhausted 5 bounded attempts (${safeTransientSummary(lastError)}).`);
 }

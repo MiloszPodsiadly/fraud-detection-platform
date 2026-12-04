@@ -2,17 +2,190 @@ import { buildWorkflowArtifactName, parseWorkflowArtifactName } from './workflow
 
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
+const ID_PATTERN = /^[1-9][0-9]*$/;
+const WORKFLOW_STATUSES = new Set(['queued', 'in_progress', 'completed', 'requested', 'waiting', 'pending']);
 
-export function selectEffectiveWorkflowArtifacts({ selectors, artifacts, jobsByAttempt, identity }) {
+function parseTime(value) {
+  const parsed = Date.parse(value ?? '');
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function validateWorkflowAttempts(workflowAttempts, identity) {
+  const { runId, aggregationAttempt, workflowHeadSha, eventName } = identity;
+  if (!Array.isArray(workflowAttempts) || workflowAttempts.length !== aggregationAttempt) {
+    throw new Error('Authenticated workflow attempt metadata is incomplete.');
+  }
+  const normalized = [];
+  for (let index = 0; index < workflowAttempts.length; index += 1) {
+    const attempt = workflowAttempts[index];
+    const expectedAttempt = index + 1;
+    const startedAtMs = parseTime(attempt?.startedAt);
+    const updatedAtMs = parseTime(attempt?.updatedAt);
+    if (attempt?.attempt !== expectedAttempt || String(attempt.id) !== String(runId)
+      || !ID_PATTERN.test(String(attempt.workflowId ?? ''))
+      || typeof attempt.workflowName !== 'string' || attempt.workflowName.length === 0
+      || typeof attempt.headBranch !== 'string' || attempt.headBranch.length === 0
+      || attempt.headSha !== workflowHeadSha || attempt.event !== eventName
+      || startedAtMs === null || updatedAtMs === null || updatedAtMs < startedAtMs
+      || !WORKFLOW_STATUSES.has(attempt.status)
+      || (attempt.status === 'completed' && (typeof attempt.conclusion !== 'string' || attempt.conclusion.length === 0))
+      || (attempt.status !== 'completed' && attempt.conclusion !== null)) {
+      throw new Error(`Authenticated workflow attempt metadata is invalid for attempt ${expectedAttempt}.`);
+    }
+    if (expectedAttempt > 1) {
+      const previous = normalized[expectedAttempt - 2];
+      if (startedAtMs <= previous.startedAtMs || previous.updatedAtMs > startedAtMs) {
+        throw new Error(`Authenticated workflow attempt boundaries overlap or are unordered at attempt ${expectedAttempt}.`);
+      }
+      if (previous.status !== 'completed') {
+        throw new Error(`Historical workflow attempt ${expectedAttempt - 1} is not completed.`);
+      }
+    }
+    normalized.push({ ...attempt, startedAtMs, updatedAtMs });
+  }
+  return normalized;
+}
+
+function stepSignature(job) {
+  if (!Array.isArray(job.steps) || job.steps.length === 0) return null;
+  const steps = [];
+  for (const step of job.steps) {
+    if (!Number.isSafeInteger(step?.number) || step.number <= 0
+      || typeof step.name !== 'string' || step.name.length === 0
+      || typeof step.status !== 'string' || step.status.length === 0
+      || typeof step.conclusion !== 'string' || step.conclusion.length === 0) return null;
+    steps.push([step.number, step.name, step.status, step.conclusion]);
+  }
+  return steps;
+}
+
+function normalizeJob(job, snapshot, attemptMetadata, { runId, workflowHeadSha }) {
+  const startedAtMs = parseTime(job?.started_at);
+  const completedAtMs = parseTime(job?.completed_at);
+  const steps = stepSignature(job);
+  if (!Number.isSafeInteger(job?.id) || job.id <= 0
+    || String(job.run_id ?? '') !== String(runId)
+    || job.run_attempt !== snapshot.attempt
+    || typeof job.name !== 'string' || job.name.length === 0
+    || job.workflow_name !== attemptMetadata.workflowName
+    || job.head_branch !== attemptMetadata.headBranch
+    || job.head_sha !== workflowHeadSha
+    || !Array.isArray(job.labels)
+    || typeof job.status !== 'string' || job.status.length === 0
+    || typeof job.conclusion !== 'string' || job.conclusion.length === 0
+    || startedAtMs === null || completedAtMs === null || completedAtMs < startedAtMs
+    || steps === null) {
+    throw new Error(`Authenticated job metadata is incomplete or inconsistent in workflow attempt ${snapshot.attempt}.`);
+  }
+  const labels = [...job.labels].sort();
+  if (labels.some((label) => typeof label !== 'string' || label.length === 0)) {
+    throw new Error(`Authenticated job metadata has invalid runner labels in workflow attempt ${snapshot.attempt}.`);
+  }
+  const fingerprint = JSON.stringify({
+    runId: String(job.run_id),
+    workflowId: attemptMetadata.workflowId,
+    workflowName: job.workflow_name,
+    headBranch: job.head_branch,
+    headSha: job.head_sha,
+    name: job.name,
+    startedAt: job.started_at,
+    completedAt: job.completed_at,
+    status: job.status,
+    conclusion: job.conclusion,
+    labels,
+    steps,
+  });
+  return { ...job, startedAtMs, completedAtMs, fingerprint, snapshotAttempt: snapshot.attempt };
+}
+
+function normalizeJobSnapshots(jobsByAttempt, workflowAttempts, identity, producerJobNames) {
+  const { aggregationAttempt } = identity;
+  if (!Array.isArray(jobsByAttempt) || jobsByAttempt.length !== aggregationAttempt) {
+    throw new Error('Authenticated job metadata does not contain every workflow attempt snapshot.');
+  }
+  const snapshots = new Map();
+  for (const snapshot of jobsByAttempt) {
+    if (!Number.isSafeInteger(snapshot?.attempt) || snapshot.attempt < 1 || snapshot.attempt > aggregationAttempt
+      || snapshots.has(snapshot.attempt) || !Array.isArray(snapshot.jobs)) {
+      throw new Error('Authenticated job metadata has an invalid or duplicate workflow attempt snapshot.');
+    }
+    snapshots.set(snapshot.attempt, snapshot);
+  }
+  const ordered = [];
+  for (let attempt = 1; attempt <= aggregationAttempt; attempt += 1) {
+    const snapshot = snapshots.get(attempt);
+    if (!snapshot) throw new Error(`Authenticated job metadata is missing workflow attempt ${attempt}.`);
+    const metadata = workflowAttempts[attempt - 1];
+    ordered.push({
+      attempt,
+      jobs: snapshot.jobs.filter((job) => producerJobNames.has(job?.name))
+        .map((job) => normalizeJob(job, snapshot, metadata, identity)),
+    });
+  }
+  return ordered;
+}
+
+function effectiveExecutions(producerJobName, snapshots, workflowAttempts, runId) {
+  const actualExecutions = [];
+  const allIds = new Set();
+  for (const snapshot of snapshots) {
+    const attemptMetadata = workflowAttempts[snapshot.attempt - 1];
+    const matches = snapshot.jobs.filter((job) => job.name === producerJobName);
+    if (matches.length > 1) throw new Error(`Producer ${producerJobName} is ambiguous in workflow attempt ${snapshot.attempt}.`);
+    if (matches.length === 0) {
+      if (actualExecutions.length > 0) {
+        throw new Error(`Authenticated metadata is missing preserved producer ${producerJobName} from workflow attempt ${snapshot.attempt}.`);
+      }
+      continue;
+    }
+    const job = matches[0];
+    if (allIds.has(String(job.id))) throw new Error(`Producer ${producerJobName} has a duplicate authenticated job identity.`);
+    allIds.add(String(job.id));
+
+    if (job.startedAtMs >= attemptMetadata.startedAtMs) {
+      const nextAttempt = workflowAttempts[snapshot.attempt];
+      if (job.completedAtMs > attemptMetadata.updatedAtMs
+        || (nextAttempt && job.completedAtMs > nextAttempt.startedAtMs)) {
+        throw new Error(`Producer ${producerJobName} execution crosses authenticated workflow attempt boundaries.`);
+      }
+      actualExecutions.push({
+        ...job,
+        attempt: snapshot.attempt,
+        id: job.id,
+        runId: String(runId),
+      });
+      continue;
+    }
+
+    if (job.completedAtMs > attemptMetadata.startedAtMs || job.status !== 'completed') {
+      throw new Error(`Preserved producer ${producerJobName} has execution times inconsistent with workflow attempt ${snapshot.attempt}.`);
+    }
+    const priorMatches = actualExecutions.filter((execution) => execution.attempt < snapshot.attempt
+      && execution.fingerprint === job.fingerprint);
+    if (priorMatches.length !== 1) {
+      throw new Error(`Preserved producer ${producerJobName} does not have one unambiguous authenticated historical execution in workflow attempt ${snapshot.attempt}.`);
+    }
+  }
+  if (actualExecutions.length === 0) throw new Error(`No authenticated job execution matches ${producerJobName}.`);
+  const latestAttempt = Math.max(...actualExecutions.map((job) => job.attempt));
+  const latest = actualExecutions.filter((job) => job.attempt === latestAttempt);
+  if (latest.length !== 1) throw new Error(`Latest actual execution for ${producerJobName} is ambiguous in attempt ${latestAttempt}.`);
+  return latest[0];
+}
+
+export function selectEffectiveWorkflowArtifacts({ selectors, artifacts, jobsByAttempt, workflowAttempts, identity }) {
   if (!Array.isArray(selectors) || selectors.length === 0 || !Array.isArray(artifacts) || !Array.isArray(jobsByAttempt)) {
     throw new Error('Trusted selectors or authenticated GitHub metadata are missing.');
   }
   const { runId, aggregationAttempt, testedGitSha, workflowHeadSha, eventName, repositoryId, pullRequest } = identity ?? {};
-  if (!/^[1-9][0-9]*$/.test(String(runId)) || !Number.isSafeInteger(aggregationAttempt) || aggregationAttempt <= 0
+  if (!ID_PATTERN.test(String(runId)) || !Number.isSafeInteger(aggregationAttempt) || aggregationAttempt <= 0
     || !SHA_PATTERN.test(testedGitSha ?? '') || !SHA_PATTERN.test(workflowHeadSha ?? '')
-    || !['pull_request', 'push'].includes(eventName) || !/^[1-9][0-9]*$/.test(String(repositoryId))) {
+    || !['pull_request', 'push'].includes(eventName) || !ID_PATTERN.test(String(repositoryId))) {
     throw new Error('Current event-aware workflow run identity is malformed.');
   }
+  const authenticatedAttempts = validateWorkflowAttempts(workflowAttempts, identity);
+  const producerJobNames = new Set(selectors.map((selector) => selector?.producerJobName).filter((name) => typeof name === 'string'));
+  const jobSnapshots = normalizeJobSnapshots(jobsByAttempt, authenticatedAttempts, identity, producerJobNames);
   const seenBases = new Set();
   const selected = [];
   for (const selector of selectors) {
@@ -30,32 +203,16 @@ export function selectEffectiveWorkflowArtifacts({ selectors, artifacts, jobsByA
     }
     if (seenBases.has(artifactBase)) throw new Error(`Trusted selector repeats artifact base ${artifactBase}.`);
     seenBases.add(artifactBase);
-    const executions = jobsByAttempt.flatMap(({ attempt, jobs }) => (jobs ?? [])
-      .filter((job) => job?.name === producerJobName)
-      .map((job) => {
-        if (job.run_id !== undefined && String(job.run_id) !== String(runId)) {
-          throw new Error(`Authenticated job ${producerJobId} reports run ID ${job.run_id}, expected ${runId}.`);
-        }
-        if (job.run_attempt !== undefined && String(job.run_attempt) !== String(attempt)) {
-          throw new Error(`Authenticated job ${producerJobId} reports attempt ${job.run_attempt}, but was returned for attempt ${attempt}.`);
-        }
-        return { ...job, attempt };
-      }));
-    if (executions.length === 0) throw new Error(`No authenticated job execution matches ${producerJobId} (${producerJobName}).`);
-    const latestAttempt = Math.max(...executions.map((job) => Number(job.attempt)));
-    if (!Number.isSafeInteger(latestAttempt) || latestAttempt > aggregationAttempt) {
-      throw new Error(`Latest execution for ${producerJobId} has an impossible workflow attempt.`);
-    }
-    const latest = executions.filter((job) => Number(job.attempt) === latestAttempt);
-    if (latest.length !== 1) throw new Error(`Latest execution for ${producerJobId} is ambiguous in attempt ${latestAttempt}.`);
-    const execution = latest[0];
+
+    const execution = effectiveExecutions(producerJobName, jobSnapshots, authenticatedAttempts, runId);
+    const executionAttempt = execution.attempt;
     if (execution.status !== 'completed' || execution.conclusion !== 'success') {
-      throw new Error(`Latest execution for ${producerJobId} in attempt ${latestAttempt} concluded ${execution.conclusion ?? execution.status ?? 'unknown'}; older evidence is rejected.`);
+      throw new Error(`Latest actual execution for ${producerJobId} in attempt ${executionAttempt} concluded ${execution.conclusion ?? execution.status ?? 'unknown'}; older evidence is rejected.`);
     }
     if (!Number.isSafeInteger(execution.id) || execution.id <= 0) {
-      throw new Error(`Latest execution for ${producerJobId} has no authenticated job run ID.`);
+      throw new Error(`Latest actual execution for ${producerJobId} has no authenticated job run ID.`);
     }
-    const artifactName = buildWorkflowArtifactName(artifactBase, { runId, runAttempt: latestAttempt, testedGitSha });
+    const artifactName = buildWorkflowArtifactName(artifactBase, { runId, runAttempt: executionAttempt, testedGitSha });
     const candidates = artifacts.filter((artifact) => artifact?.name === artifactName);
     if (candidates.length !== 1) throw new Error(`${artifactName}: expected exactly one artifact from the latest successful producer execution; found ${candidates.length}.`);
     const artifact = candidates[0];
@@ -71,15 +228,13 @@ export function selectEffectiveWorkflowArtifacts({ selectors, artifacts, jobsByA
     if (workflowRun.head_sha !== workflowHeadSha) {
       throw new Error(`${artifactName}: GitHub artifact workflow head SHA does not match authenticated ${eventName} head ${workflowHeadSha}.`);
     }
-    if (workflowRun.repository_id !== undefined && String(workflowRun.repository_id) !== String(repositoryId)) {
+    if (String(workflowRun.repository_id ?? '') !== String(repositoryId)) {
       throw new Error(`${artifactName}: GitHub artifact repository ID does not match ${repositoryId}.`);
     }
-    if (pullRequest && workflowRun.head_repository_id !== undefined
-      && String(workflowRun.head_repository_id) !== String(pullRequest.headRepositoryId)) {
+    if (pullRequest && String(workflowRun.head_repository_id ?? '') !== String(pullRequest.headRepositoryId)) {
       throw new Error(`${artifactName}: GitHub artifact head repository ID does not match the original pull request.`);
     }
-    if (!pullRequest && workflowRun.head_repository_id !== undefined
-      && String(workflowRun.head_repository_id) !== String(repositoryId)) {
+    if (!pullRequest && String(workflowRun.head_repository_id ?? '') !== String(repositoryId)) {
       throw new Error(`${artifactName}: GitHub artifact head repository ID does not match the push repository.`);
     }
     const created = Date.parse(artifact.created_at ?? '');
@@ -90,13 +245,13 @@ export function selectEffectiveWorkflowArtifacts({ selectors, artifacts, jobsByA
     }
     const parsed = parseWorkflowArtifactName(artifact.name);
     if (!parsed || parsed.base !== artifactBase || parsed.runId !== String(runId)
-      || parsed.runAttempt !== String(latestAttempt) || parsed.testedGitSha !== testedGitSha) {
+      || parsed.runAttempt !== String(executionAttempt) || parsed.testedGitSha !== testedGitSha) {
       throw new Error(`${artifactName}: physical artifact identity is malformed.`);
     }
     selected.push({
       artifactBase, artifactName, artifactId: String(artifact.id), archiveDigest: artifact.digest,
-      sizeInBytes: artifact.size_in_bytes, producerJobId, producerJobRunId: String(execution.id ?? ''),
-      producerJobName, matrixCell, producerAttempt: latestAttempt, conclusion: execution.conclusion,
+      sizeInBytes: artifact.size_in_bytes, producerJobId, producerJobRunId: String(execution.id),
+      producerJobName, matrixCell, producerAttempt: executionAttempt, conclusion: execution.conclusion,
       producerStatus: execution.status, producerConclusion: execution.conclusion,
       testedGitSha, workflowHeadSha, eventName, repositoryId: String(repositoryId),
       runId: String(runId), createdAt: artifact.created_at,

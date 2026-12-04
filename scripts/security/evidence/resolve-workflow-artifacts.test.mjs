@@ -15,6 +15,25 @@ function pushRun(identity, overrides = {}) {
   return {
     id: Number(identity.runId), run_attempt: Number(identity.runAttempt), event: 'push',
     head_sha: identity.workflowHeadSha,
+    workflow_id: 44, name: 'CI', head_branch: 'master',
+    run_started_at: '2026-12-01T11:00:00Z', updated_at: '2026-12-01T11:20:00Z',
+    status: 'in_progress', conclusion: null,
+    repository: { full_name: identity.repository, id: Number(identity.repositoryId) },
+    head_repository: { full_name: identity.repository, id: Number(identity.repositoryId) },
+    ...overrides,
+  };
+}
+
+function pushAttempt(identity, attempt, overrides = {}) {
+  const starts = ['2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z'];
+  const isCurrent = attempt === identity.aggregationAttempt;
+  return {
+    id: Number(identity.runId), workflow_id: 44, run_attempt: attempt,
+    event: 'push', name: 'CI', head_branch: 'master', head_sha: identity.workflowHeadSha,
+    run_started_at: starts[attempt - 1],
+    updated_at: isCurrent ? '2026-12-01T11:20:00Z' : '2026-12-01T10:30:00Z',
+    status: isCurrent ? 'in_progress' : 'completed',
+    conclusion: isCurrent ? null : 'failure',
     repository: { full_name: identity.repository, id: Number(identity.repositoryId) },
     head_repository: { full_name: identity.repository, id: Number(identity.repositoryId) },
     ...overrides,
@@ -72,6 +91,113 @@ test('fixture HTTP 503 is retried but repeated transient failures remain bounded
     }), /exhausted 5 bounded attempts/);
   });
   assert.equal(requests, 5);
+});
+
+test('fixture HTTP 502 retries with operation-specific bounded diagnostics and recovers', async () => {
+  let requests = 0;
+  const retries = [];
+  await withServer((_request, response) => {
+    requests += 1;
+    if (requests === 1) {
+      response.writeHead(502);
+      response.end('upstream unavailable');
+    } else {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end('{"jobs":[]}');
+    }
+  }, async (url) => {
+    const body = await fetchWithBoundedRetry(url, {
+      token: 'fixture-token',
+      operation: 'GitHub Actions job metadata: run=77 workflowAttempt=2 page=1 pageSize=30',
+      consumeResponse: (response) => response.text(),
+      sleep: async () => {}, random: () => 0, onRetry: (retry) => retries.push(retry),
+    });
+    assert.equal(body, '{"jobs":[]}');
+  });
+  assert.equal(requests, 2);
+  assert.deepEqual(retries.map(({ operation, status, attempt }) => [operation, status, attempt]), [[
+    'GitHub Actions job metadata: run=77 workflowAttempt=2 page=1 pageSize=30', 502, 1,
+  ]]);
+});
+
+test('transient response-body transport failure retries within the same bounded contract', async () => {
+  let requests = 0;
+  const body = await fetchWithBoundedRetry('https://fixture.invalid/jobs', {
+    operation: 'GitHub Actions job metadata: run=77 workflowAttempt=1 page=1 pageSize=30',
+    fetchImpl: async () => {
+      requests += 1;
+      return new Response(`body-${requests}`, { status: 200 });
+    },
+    consumeResponse: async (response) => {
+      if (requests === 1) {
+        const cause = Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
+        throw new TypeError('fetch failed', { cause });
+      }
+      return response.text();
+    },
+    sleep: async () => {}, random: () => 0,
+  });
+  assert.equal(body, 'body-2');
+  assert.equal(requests, 2);
+});
+
+test('JSON syntax failures are not retried and retry budget is rechecked before sleeping', async () => {
+  let requests = 0;
+  await assert.rejects(fetchWithBoundedRetry('https://fixture.invalid/metadata', {
+    fetchImpl: async () => { requests += 1; return new Response('{bad json', { status: 200 }); },
+    consumeResponse: async (response) => JSON.parse(await response.text()),
+    sleep: async () => {},
+  }), SyntaxError);
+  assert.equal(requests, 1);
+
+  let clock = 0;
+  let sleeps = 0;
+  requests = 0;
+  await assert.rejects(fetchWithBoundedRetry('https://fixture.invalid/rate-limit', {
+    fetchImpl: async () => {
+      requests += 1;
+      return new Response('rate limited', { status: 429, headers: { 'Retry-After': '0' } });
+    },
+    now: () => clock,
+    totalBudgetMs: 1_000,
+    sleep: async () => { sleeps += 1; },
+    onRetry: () => { clock = 1_000; },
+    random: () => 0,
+  }), /retry budget exhausted before waiting/);
+  assert.equal(requests, 1);
+  assert.equal(sleeps, 0);
+
+  clock = 0;
+  requests = 0;
+  sleeps = 0;
+  await assert.rejects(fetchWithBoundedRetry('https://fixture.invalid/rate-limit', {
+    fetchImpl: async () => {
+      requests += 1;
+      return new Response('rate limited', { status: 429, headers: { 'Retry-After': '0' } });
+    },
+    now: () => clock,
+    totalBudgetMs: 1_000,
+    sleep: async () => { sleeps += 1; clock = 1_000; },
+    random: () => 0,
+  }), /retry budget exhausted before request 2/);
+  assert.equal(requests, 1);
+  assert.equal(sleeps, 1);
+});
+
+test('bounds each request timeout by the remaining total retry budget', async () => {
+  let timedOut = false;
+  await assert.rejects(fetchWithBoundedRetry('https://fixture.invalid/slow', {
+    timeoutMs: 1_000,
+    totalBudgetMs: 40,
+    fetchImpl: async (_url, { signal }) => new Promise((resolveResponse) => {
+      signal.addEventListener('abort', () => {
+        timedOut = signal.reason?.name === 'TimeoutError';
+        resolveResponse(new Response('{}', { status: 200 }));
+      }, { once: true });
+    }),
+    consumeResponse: (response) => response.text(),
+  }), /retry budget exhausted while consuming/);
+  assert.equal(timedOut, true);
 });
 
 test('authentication failures are not retried and excessive Retry-After fails without hammering', async () => {
@@ -144,6 +270,12 @@ test('resolves run identity and all run-attempt job lists through the Actions re
       response.end(JSON.stringify(pushRun(identity)));
       return;
     }
+    const attemptMetadata = pathname.match(new RegExp(`/runs/${runId}/attempts/(\\d+)$`))?.[1];
+    if (attemptMetadata) {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(pushAttempt(identity, Number(attemptMetadata))));
+      return;
+    }
     if (pathname.endsWith('/artifacts')) {
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ total_count: 0, artifacts: [] }));
@@ -165,9 +297,103 @@ test('resolves run identity and all run-attempt job lists through the Actions re
     assert.equal(metadata.authenticatedWorkflowRun.headSha, identity.testedGitSha);
     assert.deepEqual(metadata.jobsByAttempt.map(({ attempt, jobs }) => [attempt, jobs[0].id]), [[1, 1], [2, 2]]);
   });
-  assert.equal(paths.length, 4);
+  assert.equal(paths.length, 6);
+  assert.ok(paths.some((path) => path.includes(`/runs/${runId}/attempts/1/jobs?`)));
+  assert.ok(paths.some((path) => path.includes(`/runs/${runId}/attempts/2/jobs?`)));
+  assert.ok(paths.includes(`/repos/owner/repo/actions/runs/${runId}/attempts/1`));
+  assert.ok(paths.includes(`/repos/owner/repo/actions/runs/${runId}/attempts/2`));
+  assert.ok(paths.every((path) => !path.includes('per_page=100')));
   assert.ok(paths.some((path) => path.includes(`/runs/${runId}/attempts/1/jobs`)));
   assert.ok(paths.some((path) => path.includes(`/runs/${runId}/attempts/2/jobs`)));
+});
+
+test('paginates complete artifact and job inventories with bounded 30-record pages', async () => {
+  const identity = pushIdentity();
+  const artifactItems = Array.from({ length: 65 }, (_, index) => ({ id: index + 1 }));
+  const jobItems = Array.from({ length: 31 }, (_, index) => ({ id: index + 1_000 }));
+  const requests = [];
+  await withServer((request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    requests.push(url);
+    const pathname = url.pathname;
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    if (pathname === `/repos/owner/repo/actions/runs/${identity.runId}`) {
+      response.end(JSON.stringify(pushRun(identity)));
+    } else if (/\/attempts\/\d+$/.test(pathname)) {
+      response.end(JSON.stringify(pushAttempt(identity, Number(pathname.match(/\/attempts\/(\d+)$/)[1]))));
+    } else if (pathname.endsWith('/artifacts')) {
+      const page = Number(url.searchParams.get('page'));
+      const start = (page - 1) * 30;
+      response.end(JSON.stringify({ total_count: artifactItems.length, artifacts: artifactItems.slice(start, start + 30) }));
+    } else if (/\/attempts\/\d+\/jobs$/.test(pathname)) {
+      const attempt = Number(pathname.match(/\/attempts\/(\d+)\/jobs$/)[1]);
+      const items = attempt === 1 ? jobItems : [];
+      const page = Number(url.searchParams.get('page'));
+      const start = (page - 1) * 30;
+      response.end(JSON.stringify({ total_count: items.length, jobs: items.slice(start, start + 30) }));
+    } else {
+      response.writeHead(404);
+      response.end('{}');
+    }
+  }, async (url) => {
+    const metadata = await fetchRunMetadata({ apiUrl: url, identity, token: 'fixture-token' }, { sleep: async () => {} });
+    assert.equal(metadata.artifacts.length, 65);
+    assert.deepEqual(metadata.jobsByAttempt.map(({ jobs }) => jobs.length), [31, 0]);
+  });
+  assert.equal(requests.filter((url) => url.pathname.endsWith('/artifacts')).length, 3);
+  assert.equal(requests.filter((url) => /\/attempts\/1\/jobs$/.test(url.pathname)).length, 2);
+  assert.ok(requests.filter((url) => url.searchParams.has('per_page')).every((url) => url.searchParams.get('per_page') === '30'));
+});
+
+test('rejects incomplete pagination and duplicate metadata identities', async () => {
+  for (const mode of ['incomplete', 'duplicate']) {
+    const identity = pushIdentity();
+    await withServer((request, response) => {
+      const url = new URL(request.url, 'http://fixture');
+      const pathname = url.pathname;
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      if (pathname === `/repos/owner/repo/actions/runs/${identity.runId}`) {
+        response.end(JSON.stringify(pushRun(identity)));
+      } else if (/\/attempts\/\d+$/.test(pathname)) {
+        response.end(JSON.stringify(pushAttempt(identity, Number(pathname.match(/\/attempts\/(\d+)$/)[1]))));
+      } else if (pathname.endsWith('/artifacts')) {
+        const page = Number(url.searchParams.get('page'));
+        const artifacts = page === 1
+          ? Array.from({ length: 30 }, (_, index) => ({ id: index + 1 }))
+          : mode === 'duplicate' ? [{ id: 1 }] : [];
+        response.end(JSON.stringify({ total_count: 31, artifacts }));
+      } else {
+        response.end(JSON.stringify({ total_count: 0, jobs: [] }));
+      }
+    }, async (url) => {
+      await assert.rejects(fetchRunMetadata({ apiUrl: url, identity, token: 'fixture-token' }, { sleep: async () => {} }),
+        mode === 'duplicate' ? /duplicate metadata ID/ : /pagination page 2 is incomplete/);
+    });
+  }
+});
+
+test('exhausted metadata retries identify the exact workflow attempt and page', async () => {
+  const identity = pushIdentity();
+  const retries = [];
+  await withServer((request, response) => {
+    const pathname = new URL(request.url, 'http://fixture').pathname;
+    if (/\/attempts\/2\/jobs$/.test(pathname)) {
+      response.writeHead(502);
+      response.end('upstream unavailable');
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    if (pathname === `/repos/owner/repo/actions/runs/${identity.runId}`) response.end(JSON.stringify(pushRun(identity)));
+    else if (/\/attempts\/\d+$/.test(pathname)) response.end(JSON.stringify(pushAttempt(identity, Number(pathname.match(/\/attempts\/(\d+)$/)[1]))));
+    else if (pathname.endsWith('/artifacts')) response.end(JSON.stringify({ total_count: 0, artifacts: [] }));
+    else response.end(JSON.stringify({ total_count: 0, jobs: [] }));
+  }, async (url) => {
+    await assert.rejects(fetchRunMetadata({ apiUrl: url, identity, token: 'fixture-token' }, {
+      sleep: async () => {}, random: () => 0, onRetry: (retry) => retries.push(retry),
+    }), /GitHub Actions job metadata: run=77 workflowAttempt=2 page=1 pageSize=30 exhausted 5 bounded attempts \(HTTP 502\)/);
+  });
+  assert.equal(retries.length, 4);
+  assert.ok(retries.every(({ operation }) => operation === 'GitHub Actions job metadata: run=77 workflowAttempt=2 page=1 pageSize=30'));
 });
 
 test('rejects authenticated workflow metadata for another repository, run, attempt, event, or head SHA', async () => {
@@ -212,7 +438,9 @@ test('validates the observed pull-request head/merge split and immutable merge p
   };
   const run = {
     id: Number(identity.runId), run_attempt: 1, event: 'pull_request', head_sha: identity.workflowHeadSha,
-    head_branch: 'FDP-157',
+    workflow_id: 54, name: 'CI', head_branch: 'FDP-157',
+    run_started_at: '2026-12-04T20:11:09Z', updated_at: '2026-12-04T20:40:25Z',
+    status: 'in_progress', conclusion: null,
     repository: { id: 1216142682, full_name: identity.repository },
     head_repository: { id: 1216142682, full_name: identity.repository },
     pull_requests: [{ number: 250,
@@ -225,6 +453,8 @@ test('validates the observed pull-request head/merge split and immutable merge p
     const pathname = new URL(request.url, 'http://fixture').pathname;
     response.writeHead(200, { 'Content-Type': 'application/json' });
     if (pathname.endsWith(`/actions/runs/${identity.runId}`)) {
+      response.end(JSON.stringify(run));
+    } else if (pathname.endsWith(`/actions/runs/${identity.runId}/attempts/1`)) {
       response.end(JSON.stringify(run));
     } else if (pathname.endsWith(`/commits/${identity.testedGitSha}`)) {
       response.end(JSON.stringify({ sha: identity.testedGitSha, parents: [
@@ -257,6 +487,7 @@ test('does not let retry options override authenticated credentials or headers',
     const pathname = new URL(request.url, 'http://fixture').pathname;
     response.writeHead(200, { 'Content-Type': 'application/json' });
     if (pathname.endsWith('/artifacts')) response.end(JSON.stringify({ total_count: 0, artifacts: [] }));
+    else if (/\/attempts\/\d+$/.test(pathname)) response.end(JSON.stringify(pushAttempt(identity, Number(pathname.match(/\/attempts\/(\d+)$/)[1]))));
     else if (/\/attempts\/\d+\/jobs$/.test(pathname)) response.end(JSON.stringify({ total_count: 0, jobs: [] }));
     else response.end(JSON.stringify(pushRun(identity)));
   }, async (url) => {
