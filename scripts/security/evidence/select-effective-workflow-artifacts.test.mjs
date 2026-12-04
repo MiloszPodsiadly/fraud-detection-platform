@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { selectEffectiveWorkflowArtifacts } from './select-effective-workflow-artifacts.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
+import { createArtifactSelectorDocument } from './create-workflow-artifact-selectors.mjs';
 
 const runId = '47220766747';
 const sha = 'a'.repeat(40);
@@ -51,6 +52,73 @@ test('selects an unchanged successful producer artifact from an earlier attempt 
   assert.equal(selected.artifactId, '701');
   assert.equal(selected.producerAttempt, 1);
   assert.equal(selected.testedGitSha, sha);
+});
+
+test('replays the authenticated CI 944 BuildKit producer and scan artifact metadata', () => {
+  const run = '47353027080';
+  const testedSha = '74fa35fb82a4d9ec0a9887fdca67c79c97a62138';
+  const workflowHead = '65c374f3d714538ca3adbc48923f9bf350e27187';
+  const [selector] = createArtifactSelectorDocument('platform').selectors
+    .filter((item) => item.artifactBase === 'external-image-buildkit-builder-security');
+  const job = {
+    id: 145110169553,
+    run_id: Number(run),
+    run_attempt: 1,
+    name: 'Build and verify the shared BuildKit image',
+    status: 'completed',
+    conclusion: 'success',
+    started_at: '2026-12-04T14:21:18Z',
+    completed_at: '2026-12-04T14:24:54Z',
+  };
+  const artifact = {
+    id: 15851480339,
+    name: buildWorkflowArtifactName('external-image-buildkit-builder-security', {
+      runId: run, runAttempt: 1, testedGitSha: testedSha,
+    }),
+    expired: false,
+    size_in_bytes: 243315,
+    digest: 'sha256:b1728ecffbf956e2baa84123b0eb0255b79937e6248d9c727451577e569388aa',
+    created_at: '2026-12-04T14:24:37Z',
+    workflow_run: {
+      id: Number(run),
+      repository_id: 1216142682,
+      head_repository_id: 1216142682,
+      head_sha: workflowHead,
+    },
+  };
+  const identity = {
+    repository: 'MiloszPodsiadly/fraud-detection-platform',
+    repositoryId: '1216142682',
+    runId: run,
+    aggregationAttempt: 1,
+    testedGitSha: testedSha,
+    workflowHeadSha: workflowHead,
+    eventName: 'pull_request',
+    workflowRef: 'refs/pull/250/merge',
+    pullRequest: {
+      number: '250',
+      headSha: workflowHead,
+      baseSha: '622cbd8af06a40448e0d62761faf4a3d333bd798',
+      headRepository: 'MiloszPodsiadly/fraud-detection-platform',
+      headRepositoryId: '1216142682',
+      baseRepository: 'MiloszPodsiadly/fraud-detection-platform',
+      baseRepositoryId: '1216142682',
+    },
+  };
+
+  const [selected] = selectEffectiveWorkflowArtifacts({
+    selectors: [selector],
+    artifacts: [artifact],
+    jobsByAttempt: [{ attempt: 1, jobs: [job] }],
+    identity,
+  });
+  assert.equal(selector.producerJobId, 'hardened-buildkit');
+  assert.equal(selector.producerJobName, job.name);
+  assert.equal(selector.matrixCell, null);
+  assert.equal(selected.artifactId, '15851480339');
+  assert.equal(selected.producerJobRunId, '145110169553');
+  assert.equal(selected.archiveDigest, artifact.digest);
+  assert.equal(selected.producerAttempt, 1);
 });
 
 test('uses the latest successful producer execution after a partial rerun', () => {

@@ -10,6 +10,36 @@ const PRODUCER_CONFIG_PATH = fileURLToPath(new URL('../config/workflow-artifact-
 const config = JSON.parse(readFileSync(PRODUCER_CONFIG_PATH, 'utf8'));
 if (config.schemaVersion !== 1) throw new Error('Artifact producer inventory has an unsupported schema.');
 
+export function validateSharedImageProducerMappings(producerConfig = config) {
+  const shared = producerConfig.sharedImageProducers;
+  if (!shared || typeof shared !== 'object' || Array.isArray(shared)) {
+    throw new Error('Trusted shared image producer mappings must be an object.');
+  }
+  const historical = producerConfig.historicalImages ?? {};
+  const inventoryEntries = Object.values(IMAGE_SECURITY_INVENTORY.groups).flat();
+  const inventoryArtifactBases = new Set(inventoryEntries.map((entry) => entry.artifactName));
+
+  for (const [artifactBase, producer] of Object.entries(shared)) {
+    if (!inventoryArtifactBases.has(artifactBase)) {
+      throw new Error(`Shared image producer ${artifactBase} is absent from the trusted image inventory.`);
+    }
+    if (Object.hasOwn(historical, artifactBase)) {
+      throw new Error(`Image artifact ${artifactBase} has conflicting shared and historical producer mappings.`);
+    }
+    if (!producer || typeof producer !== 'object' || Array.isArray(producer)
+        || Object.keys(producer).sort().join(',') !== 'jobId,jobName,matrixCell'
+        || typeof producer.jobId !== 'string' || !producer.jobId.trim()
+        || typeof producer.jobName !== 'string' || !producer.jobName.trim()
+        || producer.matrixCell !== null
+        || Object.hasOwn(producerConfig.imageMatrixJobs ?? {}, producer.jobId)) {
+      throw new Error(`Shared image producer ${artifactBase} must bind a named non-matrix workflow job.`);
+    }
+  }
+  return true;
+}
+
+validateSharedImageProducerMappings();
+
 function addSelector(selectors, artifactBase, producer, extras = {}) {
   if (!producer || typeof producer.jobId !== 'string' || typeof producer.jobName !== 'string') {
     throw new Error(`Trusted producer mapping is missing for artifact ${artifactBase}.`);
@@ -26,16 +56,21 @@ function addSelector(selectors, artifactBase, producer, extras = {}) {
 }
 
 function imageProducer(artifactBase, logicalName) {
-  if (config.historicalImages[artifactBase]) return config.historicalImages[artifactBase];
-  for (const [group, entries] of Object.entries(IMAGE_SECURITY_INVENTORY.groups)) {
-    const item = entries.find((candidate) => candidate.artifactName === artifactBase);
-    if (!item) continue;
-    const jobId = group === 'backend' ? 'backend-images' : group === 'services' ? 'service-images' : 'infrastructure-images';
-    const groupConfig = config.imageMatrixJobs[jobId];
-    if (!groupConfig) throw new Error(`Trusted image matrix mapping is missing for ${jobId}.`);
-    return { jobId, jobName: groupConfig.jobNamePrefix + (logicalName ?? item.logicalName), matrixCell: logicalName ?? item.logicalName };
+  const inventoryEntry = Object.entries(IMAGE_SECURITY_INVENTORY.groups)
+    .flatMap(([group, entries]) => entries.map((item) => ({ group, item })))
+    .find(({ item }) => item.artifactName === artifactBase);
+  if (!config.historicalImages[artifactBase] && inventoryEntry
+      && logicalName !== undefined && logicalName !== inventoryEntry.item.logicalName) {
+    throw new Error(`Image artifact ${artifactBase} logical name does not match the trusted image inventory.`);
   }
-  return null;
+  if (config.historicalImages[artifactBase]) return config.historicalImages[artifactBase];
+  if (config.sharedImageProducers[artifactBase]) return config.sharedImageProducers[artifactBase];
+  if (!inventoryEntry) return null;
+  const { group, item } = inventoryEntry;
+  const jobId = group === 'backend' ? 'backend-images' : group === 'services' ? 'service-images' : 'infrastructure-images';
+  const groupConfig = config.imageMatrixJobs[jobId];
+  if (!groupConfig) throw new Error(`Trusted image matrix mapping is missing for ${jobId}.`);
+  return { jobId, jobName: groupConfig.jobNamePrefix + item.logicalName, matrixCell: item.logicalName };
 }
 
 function imageSelectors(expectedInventoryPath) {

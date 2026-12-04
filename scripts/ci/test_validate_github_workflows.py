@@ -152,6 +152,35 @@ class KafkaArtifactContractTest(unittest.TestCase):
             expected_prefix = f"{compose_name} / {job_name.removesuffix('${{ matrix.image.logicalName }}')}"
             self.assertEqual(producer["jobNamePrefix"], expected_prefix, job_id)
 
+        image_inventory = json.loads(
+            (root / "scripts/security/config/image-security-inventory.json").read_text(encoding="utf-8")
+        )
+        inventory_items = {
+            item["artifactName"]: item
+            for entries in image_inventory["groups"].values()
+            for item in entries
+        }
+        for artifact_base, producer in mapping["sharedImageProducers"].items():
+            self.assertIn(artifact_base, inventory_items)
+            self.assertIsNone(producer["matrixCell"], artifact_base)
+            self.assertNotIn(producer["jobId"], mapping["imageMatrixJobs"], artifact_base)
+            self.assertIn(producer["jobId"], self.ci_workflow["jobs"], artifact_base)
+            job = self.ci_workflow["jobs"][producer["jobId"]]
+            self.assertEqual(producer["jobName"], job.get("name", producer["jobId"]), artifact_base)
+            self.assertFalse(job.get("strategy", {}).get("matrix"), artifact_base)
+            scan_steps = [
+                step for step in job.get("steps", [])
+                if step.get("uses") == "./.github/actions/scan-built-image"
+                and step.get("with", {}).get("logical-name") == inventory_items[artifact_base]["logicalName"]
+                and step.get("with", {}).get("artifact-name") == artifact_base
+            ]
+            self.assertEqual(len(scan_steps), 1, artifact_base)
+
+        compose_caller = self.ci_workflow["jobs"]["compose-ci"]
+        self.assertIn("hardened-buildkit", compose_caller.get("needs", []))
+        self.assertEqual(compose_caller.get("with", {}).get("buildkit-producer-artifact-id"),
+                         "${{ needs.hardened-buildkit.outputs.artifact_id }}")
+
         for section in ("kafkaConsumers", "kafkaRuntimeJobs"):
             for producer in mapping[section].values():
                 job_id = producer["jobId"]

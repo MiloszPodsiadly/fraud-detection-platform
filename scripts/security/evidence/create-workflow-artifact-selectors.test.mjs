@@ -7,7 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { SECURITY_POLICY } from '../config/policy.mjs';
-import { createArtifactSelectorDocument } from './create-workflow-artifact-selectors.mjs';
+import {
+  createArtifactSelectorDocument,
+  validateSharedImageProducerMappings,
+} from './create-workflow-artifact-selectors.mjs';
+import { IMAGE_SECURITY_INVENTORY } from '../config/image-inventory.mjs';
 
 const selectorScript = fileURLToPath(new URL('./create-workflow-artifact-selectors.mjs', import.meta.url));
 
@@ -49,6 +53,75 @@ test('image selector resolves current scan inventory against the trusted matrix 
     ] }));
     const document = createArtifactSelectorDocument('image', path);
     assert.deepEqual(document.selectors.map((item) => item.producerJobId), ['backend-images', 'fdp39-release-governance']);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('shared BuildKit scan selector uses its actual CI producer in image and platform modes', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'fdp-shared-image-selectors-'));
+  const path = join(directory, 'expected.json');
+  try {
+    const expectedArtifacts = Object.values(IMAGE_SECURITY_INVENTORY.groups).flatMap((entries) => entries.map((entry) => ({
+      artifactBase: entry.artifactName,
+      logicalName: entry.logicalName,
+    })));
+    expectedArtifacts.push(...SECURITY_POLICY.platformGate.historicalImageArtifacts.map((artifactBase) => ({
+      artifactBase,
+      logicalName: artifactBase,
+    })));
+    writeFileSync(path, JSON.stringify({ expectedArtifacts }));
+
+    const imageSelectors = createArtifactSelectorDocument('image', path).selectors;
+    const imageBuildkit = imageSelectors.find((item) => item.artifactBase === 'external-image-buildkit-builder-security');
+    const platformBuildkit = createArtifactSelectorDocument('platform').selectors
+      .find((item) => item.artifactBase === 'external-image-buildkit-builder-security');
+    const expectedProducer = {
+      producerJobId: 'hardened-buildkit',
+      producerJobName: 'Build and verify the shared BuildKit image',
+      matrixCell: null,
+    };
+
+    assert.deepEqual({
+      producerJobId: imageBuildkit.producerJobId,
+      producerJobName: imageBuildkit.producerJobName,
+      matrixCell: imageBuildkit.matrixCell,
+    }, expectedProducer);
+    assert.deepEqual({
+      producerJobId: platformBuildkit.producerJobId,
+      producerJobName: platformBuildkit.producerJobName,
+      matrixCell: platformBuildkit.matrixCell,
+    }, expectedProducer);
+    assert.equal(imageSelectors.find((item) => item.artifactBase === 'fdp39-release-image-security').producerJobId,
+      'fdp39-release-governance');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('shared producer definitions and expected image logical names fail closed when invalid', () => {
+  const validConfig = JSON.parse(readFileSync(new URL('../config/workflow-artifact-producers.json', import.meta.url), 'utf8'));
+  assert.equal(validateSharedImageProducerMappings(validConfig), true);
+
+  const invalidSharedProducer = structuredClone(validConfig);
+  invalidSharedProducer.sharedImageProducers['external-image-buildkit-builder-security'].matrixCell = 'buildkit-builder';
+  assert.throws(() => validateSharedImageProducerMappings(invalidSharedProducer), /non-matrix workflow job/);
+
+  const conflictingProducer = structuredClone(validConfig);
+  conflictingProducer.historicalImages['external-image-buildkit-builder-security'] = {
+    jobId: 'buildkit-builder',
+    jobName: 'Docker Compose CI / Infrastructure image / buildkit-builder',
+    matrixCell: 'buildkit-builder',
+  };
+  assert.throws(() => validateSharedImageProducerMappings(conflictingProducer), /conflicting shared and historical/);
+
+  const directory = mkdtempSync(join(tmpdir(), 'fdp-untrusted-logical-name-'));
+  const path = join(directory, 'expected.json');
+  try {
+    writeFileSync(path, JSON.stringify({ expectedArtifacts: [
+      { artifactBase: 'external-image-buildkit-builder-security', logicalName: 'fake-matrix-cell' },
+    ] }));
+    assert.throws(() => createArtifactSelectorDocument('image', path), /logical name does not match/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

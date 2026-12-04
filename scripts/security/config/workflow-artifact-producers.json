@@ -17,6 +17,13 @@
     "service-images": { "jobNamePrefix": "Docker Compose CI / Service image / " },
     "infrastructure-images": { "jobNamePrefix": "Docker Compose CI / Infrastructure image / " }
   },
+  "sharedImageProducers": {
+    "external-image-buildkit-builder-security": {
+      "jobId": "hardened-buildkit",
+      "jobName": "Build and verify the shared BuildKit image",
+      "matrixCell": null
+    }
+  },
   "historicalImages": {
     "fdp37-alert-service-image-security": { "jobId": "fdp37-production-image-chaos", "jobName": "FDP-37 Production Image Chaos Proof" },
     "fdp38-alert-service-fixture-image-security": { "jobId": "fdp38-live-runtime-checkpoint-chaos", "jobName": "FDP-38 Live Runtime Checkpoint Chaos Proof" },

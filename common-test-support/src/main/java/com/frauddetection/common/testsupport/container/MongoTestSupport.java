@@ -11,6 +11,7 @@ import com.mongodb.client.MongoDatabase;
 import org.bson.Document;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MongoDBContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 
 import java.time.Duration;
@@ -34,6 +35,12 @@ public final class MongoTestSupport {
     private static final Duration RESTART_READINESS_BUDGET = Duration.ofSeconds(60);
     private static final Duration RESTART_READINESS_PROBE_BUDGET = Duration.ofSeconds(1);
     private static final Duration RESTART_READINESS_POLL_INTERVAL = Duration.ofMillis(100);
+    private static final Duration AUTHENTICATED_BOOTSTRAP_BUDGET = Duration.ofSeconds(30);
+    private static final Duration AUTHENTICATED_BOOTSTRAP_POLL_INTERVAL = Duration.ofMillis(100);
+    private static final String MONGO_INIT_COMPLETION_LOG = "MongoDB init process complete; ready for start up.";
+    private static final Pattern TRANSIENT_BOOTSTRAP_FAILURE = Pattern.compile(
+            "(?is)(MongoNetworkError|MongoServerSelectionError|MongoNetworkTimeoutError|ECONNREFUSED|ETIMEDOUT|"
+                    + "connection \\d+ to 127\\.0\\.0\\.1:27017 closed|MONGO_TEST_PRIMARY_NOT_READY)");
     private static final Set<Integer> TRANSIENT_REPLICA_SET_CODES = Set.of(91, 94, 189, 10107, 11600, 11602, 13435, 13436);
 
     private MongoTestSupport() {
@@ -226,6 +233,9 @@ public final class MongoTestSupport {
                 .withEnv("MONGO_INITDB_ROOT_USERNAME", rootUsername)
                 .withEnv("MONGO_INITDB_ROOT_PASSWORD", rootPassword)
                 .withStartupTimeout(Duration.ofSeconds(60))
+                // This exact pinned-image marker follows shutdown of its temporary init mongod and user creation.
+                // A port-open wait can return while that temporary server is still accepting connections.
+                .waitingFor(Wait.forLogMessage(".*" + Pattern.quote(MONGO_INIT_COMPLETION_LOG) + "\\r?\\n", 1))
                 .withCreateContainerCmdModifier(container -> container.withEntrypoint("/bin/bash"))
                 .withCommand("-ec", command);
     }
@@ -238,77 +248,62 @@ public final class MongoTestSupport {
         requireMatch(SAFE_USERNAME, rootUsername, "bootstrap username");
         requireMatch(SAFE_PASSWORD, rootPassword, "bootstrap password");
 
-        String script = "const admin=db.getSiblingDB('admin');"
-                + "const expected='" + replicaSetName + "';"
-                + "let hello=admin.runCommand({hello:1});"
-                + "if(!hello.ok) throw Error('hello failed');"
-                + "if(hello.setName && hello.setName!==expected) throw Error('unexpected replica set');"
-                + "if(!hello.setName){const result=admin.runCommand({replSetInitiate:{_id:expected,members:[{_id:0,host:'localhost:27017'}]}});"
-                + "if(!result.ok && result.codeName!=='AlreadyInitialized') throw Error('replica set initiation failed: '+result.codeName);}"
-                + "const deadline=Date.now()+30000;"
-                + "while(Date.now()<deadline){hello=admin.runCommand({hello:1});"
-                + "if(hello.ok && hello.setName===expected && hello.isWritablePrimary) break; sleep(100);}"
-                + "if(!hello.ok || hello.setName!==expected || !hello.isWritablePrimary) throw Error('writable PRIMARY not ready');"
-                + "const bootstrap=admin.getUser('" + rootUsername + "');"
+        String identity = "const expected='" + replicaSetName + "';";
+        String rootRoleCheck = "const bootstrap=admin.getUser('" + rootUsername + "');"
                 + "if(!bootstrap || !bootstrap.roles.some(role=>role.role==='root' && role.db==='admin'))"
-                + " throw Error('bootstrap administrator role missing');";
-        String firstUserScript = "const admin=db.getSiblingDB('admin');"
-                + "const expected='" + replicaSetName + "';"
-                + "let hello=admin.runCommand({hello:1});"
-                + "if(!hello.ok) throw Error('hello failed');"
-                + "if(hello.setName && hello.setName!==expected) throw Error('unexpected replica set');"
+                + " throw Error('MONGO_TEST_ROOT_USER_NOT_READY');";
+        String securedServerProbe = "const admin=db.getSiblingDB('admin');"
+                + identity
+                + "const hello=admin.runCommand({hello:1});"
+                + "if(!hello.ok) throw Error('MONGO_TEST_HELLO_NOT_READY');"
+                + "if(hello.setName && hello.setName!==expected) throw Error('MONGO_TEST_REPLICA_SET_MISMATCH');";
+        String initiateReplicaSet = "const admin=db.getSiblingDB('admin');"
+                + identity
+                + "const hello=admin.runCommand({hello:1});"
+                + "if(!hello.ok) throw Error('MongoDB hello failed before replica-set initiation');"
+                + "if(hello.setName && hello.setName!==expected) throw Error('MONGO_TEST_REPLICA_SET_MISMATCH');"
                 + "if(!hello.setName){const result=admin.runCommand({replSetInitiate:{_id:expected,members:[{_id:0,host:'localhost:27017'}]}});"
-                + "if(!result.ok && result.codeName!=='AlreadyInitialized') throw Error('replica set initiation failed: '+result.codeName);}"
-                + "const deadline=Date.now()+30000;"
-                + "while(Date.now()<deadline){hello=admin.runCommand({hello:1});"
-                + "if(hello.ok && hello.setName===expected && hello.isWritablePrimary) break; sleep(100);}"
-                + "if(!hello.ok || hello.setName!==expected || !hello.isWritablePrimary) throw Error('writable PRIMARY not ready');"
-                + "admin.createUser({user:'" + rootUsername + "',pwd:'" + rootPassword
-                + "',roles:[{role:'root',db:'admin'}]});";
+                + "if(!result.ok && result.codeName!=='AlreadyInitialized') throw Error('replica set initiation failed: '+result.codeName);}";
+        String primaryProbe = "const admin=db.getSiblingDB('admin');"
+                + identity
+                + "const hello=admin.runCommand({hello:1});"
+                + "if(!hello.ok) throw Error('MONGO_TEST_HELLO_NOT_READY');"
+                + "if(hello.setName && hello.setName!==expected) throw Error('MONGO_TEST_REPLICA_SET_MISMATCH');"
+                + "if(hello.setName!==expected || !hello.isWritablePrimary) throw Error('MONGO_TEST_PRIMARY_NOT_READY');";
 
+        String phase = "container-start";
         try {
             if (!container.isRunning()) {
                 container.start();
             }
-            String topologyScript = "const hello=db.adminCommand({hello:1});"
-                    + "if(hello.setName && hello.setName!=='" + replicaSetName
-                    + "') throw Error('unexpected replica set');";
-            var topology = container.execInContainer("mongosh", "--quiet", "--host", "127.0.0.1",
-                    "--eval", topologyScript);
-            String topologyDiagnostics = topology.getStderr() + " " + topology.getStdout();
-            if (topology.getExitCode() != 0 && topologyDiagnostics.contains("unexpected replica set")) {
-                throw new IllegalStateException("MongoDB replica set does not match expected '" + replicaSetName + "'");
-            }
-            var result = executeAuthenticatedUntilReady(container, rootUsername, rootPassword, script);
-            if (result.getExitCode() != 0) {
-                // MongoDB's localhost exception only permits creating the first user while no users or roles exist.
-                var localBootstrap = container.execInContainer("mongosh", "--quiet", "--host", "127.0.0.1",
-                        "--eval", firstUserScript);
-                if (localBootstrap.getExitCode() == 0) {
-                    result = executeAuthenticated(container, rootUsername, rootPassword, script);
-                } else {
-                    String localDiagnostics = (localBootstrap.getStderr() + " " + localBootstrap.getStdout())
-                            .replace(rootPassword, "[redacted]");
-                    throw new IllegalStateException("MongoDB localhost first-user bootstrap failed: "
-                            + localDiagnostics.trim());
-                }
-            }
-            if (result.getExitCode() != 0) {
-                String logs;
-                try {
-                    logs = container.getLogs();
-                } catch (RuntimeException logFailure) {
-                    logs = "MongoDB container logs unavailable";
-                }
-                if (logs.length() > 6000) {
-                    logs = logs.substring(logs.length() - 6000);
-                }
-                String diagnostics = (result.getStderr() + " " + result.getStdout() + " " + logs)
-                        .replace(rootPassword, "[redacted]");
-                throw new IllegalStateException("Authenticated MongoDB test replica-set bootstrap failed: "
-                        + diagnostics.trim() + " Startup configuration: " + startupConfiguration(container, rootUsername));
-            }
+            phase = "authenticated-final-server-readiness";
+            var ready = executeAuthenticatedUntilReady(container, rootUsername, rootPassword, securedServerProbe, false);
+            requireSuccessfulMongoProbe(ready, "MongoDB final secured server readiness failed", replicaSetName,
+                    rootUsername, rootPassword);
+
+            // Replica-set initiation is a mutation. Execute it once, after the image's init process is complete
+            // and the configured administrator has authenticated against the final secured mongod.
+            phase = "replica-set-initiation";
+            var initiated = executeAuthenticated(container, rootUsername, rootPassword, initiateReplicaSet);
+            requireSuccessfulMongoProbe(initiated, "MongoDB replica-set initiation failed", replicaSetName,
+                    rootUsername, rootPassword);
+
+            phase = "authenticated-primary-readiness";
+            var primary = executeAuthenticatedUntilReady(container, rootUsername, rootPassword, primaryProbe, true);
+            requireSuccessfulMongoProbe(primary, "MongoDB writable PRIMARY readiness failed", replicaSetName,
+                    rootUsername, rootPassword);
+
+            phase = "authenticated-root-role-validation";
+            var rootRole = executeAuthenticated(container, rootUsername, rootPassword,
+                    "const admin=db.getSiblingDB('admin');" + rootRoleCheck);
+            requireSuccessfulMongoProbe(rootRole, "MongoDB bootstrap administrator role validation failed",
+                    replicaSetName, rootUsername, rootPassword);
         } catch (Exception failure) {
+            try {
+                attachBootstrapFailureDiagnostics(container, phase, failure, rootUsername, rootPassword);
+            } catch (RuntimeException diagnosticFailure) {
+                failure.addSuppressed(diagnosticFailure);
+            }
             try {
                 container.stop();
             } catch (RuntimeException cleanupFailure) {
@@ -321,25 +316,138 @@ public final class MongoTestSupport {
         }
     }
 
+    static void attachBootstrapFailureDiagnostics(GenericContainer<?> container, String phase,
+            Exception failure, String rootUsername, String rootPassword) {
+        String containerId;
+        try {
+            containerId = String.valueOf(container.getContainerId());
+        } catch (RuntimeException inspectionFailure) {
+            containerId = "unavailable (" + inspectionFailure.getClass().getSimpleName() + ")";
+        }
+
+        String state;
+        try {
+            // ContainerState retained by Testcontainers may be stale; inspect Docker Engine directly on failure.
+            var info = container.getDockerClient().inspectContainerCmd(containerId).exec();
+            Object containerState = info == null ? null : info.getState();
+            state = containerState == null ? "unavailable" : "status=" + stateProperty(containerState, "getStatus")
+                    + ", running=" + stateProperty(containerState, "getRunning", "isRunning")
+                    + ", exitCode=" + stateProperty(containerState, "getExitCodeLong", "getExitCode")
+                    + ", oomKilled=" + stateProperty(containerState, "getOOMKilled", "isOOMKilled")
+                    + ", error=" + stateProperty(containerState, "getError")
+                    + ", startedAt=" + stateProperty(containerState, "getStartedAt")
+                    + ", finishedAt=" + stateProperty(containerState, "getFinishedAt")
+                    + ", snapshot=" + containerState;
+        } catch (RuntimeException inspectionFailure) {
+            state = "unavailable (" + inspectionFailure.getClass().getSimpleName() + ")";
+        }
+        state = redactMongoDiagnostics(state, rootUsername, rootPassword);
+
+        String logs;
+        try {
+            logs = container.getLogs();
+        } catch (RuntimeException logFailure) {
+            logs = "unavailable (" + logFailure.getClass().getSimpleName() + ")";
+        }
+        logs = redactMongoDiagnostics(logs, rootUsername, rootPassword);
+        if (logs.length() > 12000) {
+            logs = logs.substring(logs.length() - 12000);
+        }
+        String classification = isContainerNotRunningConflict(failure)
+                ? "docker-container-not-running-conflict" : failure.getClass().getSimpleName();
+        IllegalStateException diagnostics = new IllegalStateException("MongoDB bootstrap failure snapshot: phase=" + phase
+                + ", containerId=" + containerId
+                + ", failureType=" + classification
+                + ", dockerState=" + state
+                + ", processLogs=" + logs.trim());
+        failure.addSuppressed(diagnostics);
+    }
+
+    private static String stateProperty(Object state, String... getterNames) {
+        for (String getterName : getterNames) {
+            try {
+                Object value = state.getClass().getMethod(getterName).invoke(state);
+                return String.valueOf(value);
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // Try the next public getter name; the full inspect state remains in the snapshot.
+            }
+        }
+        return "unavailable";
+    }
+
+    private static boolean isContainerNotRunningConflict(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            if ("com.github.dockerjava.api.exception.ConflictException".equals(current.getClass().getName())
+                    && current.getMessage() != null
+                    && current.getMessage().toLowerCase(java.util.Locale.ROOT).contains("container")
+                    && current.getMessage().toLowerCase(java.util.Locale.ROOT).contains("not running")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String redactMongoDiagnostics(String value, String rootUsername, String rootPassword) {
+        return value.replace(rootPassword, "[redacted-password]")
+                .replace(rootUsername, "[redacted-username]");
+    }
+
     private static org.testcontainers.containers.Container.ExecResult executeAuthenticated(
             GenericContainer<?> container, String rootUsername, String rootPassword, String script) throws Exception {
-        return container.execInContainer("mongosh", "--quiet", "--host", "127.0.0.1",
+        String endpoint = "mongodb://127.0.0.1:27017/admin?connectTimeoutMS=1000&serverSelectionTimeoutMS=1000&socketTimeoutMS=5000";
+        return container.execInContainer("mongosh", "--quiet", endpoint,
                 "--username", rootUsername, "--password", rootPassword,
                 "--authenticationDatabase", "admin", "--eval", script);
     }
 
     private static org.testcontainers.containers.Container.ExecResult executeAuthenticatedUntilReady(
-            GenericContainer<?> container, String rootUsername, String rootPassword, String script) throws Exception {
-        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+            GenericContainer<?> container, String rootUsername, String rootPassword, String script,
+            boolean retryPrimaryNotReady) throws Exception {
+        long deadline = System.nanoTime() + AUTHENTICATED_BOOTSTRAP_BUDGET.toNanos();
         org.testcontainers.containers.Container.ExecResult result;
         do {
             result = executeAuthenticated(container, rootUsername, rootPassword, script);
             if (result.getExitCode() == 0) {
                 return result;
             }
-            Thread.sleep(200);
+            String diagnostics = result.getStderr() + " " + result.getStdout();
+            if (!isTransientBootstrapFailure(diagnostics, retryPrimaryNotReady)) {
+                return result;
+            }
+            if (!container.isRunning()) {
+                return result;
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                return result;
+            }
+            long sleepNanos = Math.min(AUTHENTICATED_BOOTSTRAP_POLL_INTERVAL.toNanos(), remaining);
+            TimeUnit.NANOSECONDS.sleep(sleepNanos);
         } while (System.nanoTime() < deadline);
         return result;
+    }
+
+    private static boolean isTransientBootstrapFailure(String diagnostics, boolean retryPrimaryNotReady) {
+        if (diagnostics.contains("MONGO_TEST_REPLICA_SET_MISMATCH")
+                || diagnostics.contains("MONGO_TEST_ROOT_USER_NOT_READY")
+                || diagnostics.contains("Authentication failed")
+                || diagnostics.contains("AuthenticationFailed")) {
+            return false;
+        }
+        return TRANSIENT_BOOTSTRAP_FAILURE.matcher(diagnostics).find()
+                && (retryPrimaryNotReady || !diagnostics.contains("MONGO_TEST_PRIMARY_NOT_READY"));
+    }
+
+    private static void requireSuccessfulMongoProbe(org.testcontainers.containers.Container.ExecResult result,
+            String context, String replicaSetName, String rootUsername, String rootPassword) {
+        if (result.getExitCode() == 0) {
+            return;
+        }
+        String rawDiagnostics = result.getStderr() + " " + result.getStdout();
+        String message = rawDiagnostics.contains("MONGO_TEST_REPLICA_SET_MISMATCH")
+                ? "MongoDB replica set does not match expected '" + replicaSetName + "'"
+                : context + ": " + rawDiagnostics.trim();
+        throw new IllegalStateException(redactMongoDiagnostics(message, rootUsername, rootPassword));
     }
 
     private static void requireMatch(Pattern pattern, String value, String label) {
