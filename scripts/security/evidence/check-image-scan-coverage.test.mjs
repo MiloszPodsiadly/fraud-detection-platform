@@ -124,7 +124,7 @@ test('rejects local image scanning when the composite build enables provenance i
   const result = runCoverage((root) => {
     const actionPath = join(root, '.github', 'actions', 'build-and-scan-image', 'action.yml');
     const action = readFileSync(actionPath, 'utf8');
-    const changedAction = action.replace('        provenance: false\n', '        provenance: true\n');
+    const changedAction = action.replace(/        provenance: false(\r?\n)/, '        provenance: true$1');
     assert.notEqual(changedAction, action, 'expected to locate the local Buildx provenance setting');
     writeFileSync(actionPath, changedAction, 'utf8');
     return () => writeFileSync(actionPath, action, 'utf8');
