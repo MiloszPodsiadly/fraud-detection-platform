@@ -3,12 +3,16 @@ import { buildWorkflowArtifactName, parseWorkflowArtifactName } from './workflow
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 
-export function selectEffectiveWorkflowArtifacts({ selectors, artifacts, jobsByAttempt, runId, currentAttempt, testedGitSha }) {
+export function selectEffectiveWorkflowArtifacts({ selectors, artifacts, jobsByAttempt, identity }) {
   if (!Array.isArray(selectors) || selectors.length === 0 || !Array.isArray(artifacts) || !Array.isArray(jobsByAttempt)) {
     throw new Error('Trusted selectors or authenticated GitHub metadata are missing.');
   }
-  if (!/^[1-9][0-9]*$/.test(String(runId)) || !/^[1-9][0-9]*$/.test(String(currentAttempt))
-    || !SHA_PATTERN.test(testedGitSha ?? '')) throw new Error('Current workflow run identity is malformed.');
+  const { runId, aggregationAttempt, testedGitSha, workflowHeadSha, eventName, repositoryId, pullRequest } = identity ?? {};
+  if (!/^[1-9][0-9]*$/.test(String(runId)) || !Number.isSafeInteger(aggregationAttempt) || aggregationAttempt <= 0
+    || !SHA_PATTERN.test(testedGitSha ?? '') || !SHA_PATTERN.test(workflowHeadSha ?? '')
+    || !['pull_request', 'push'].includes(eventName) || !/^[1-9][0-9]*$/.test(String(repositoryId))) {
+    throw new Error('Current event-aware workflow run identity is malformed.');
+  }
   const seenBases = new Set();
   const selected = [];
   for (const selector of selectors) {
@@ -28,10 +32,18 @@ export function selectEffectiveWorkflowArtifacts({ selectors, artifacts, jobsByA
     seenBases.add(artifactBase);
     const executions = jobsByAttempt.flatMap(({ attempt, jobs }) => (jobs ?? [])
       .filter((job) => job?.name === producerJobName)
-      .map((job) => ({ ...job, attempt })));
+      .map((job) => {
+        if (job.run_id !== undefined && String(job.run_id) !== String(runId)) {
+          throw new Error(`Authenticated job ${producerJobId} reports run ID ${job.run_id}, expected ${runId}.`);
+        }
+        if (job.run_attempt !== undefined && String(job.run_attempt) !== String(attempt)) {
+          throw new Error(`Authenticated job ${producerJobId} reports attempt ${job.run_attempt}, but was returned for attempt ${attempt}.`);
+        }
+        return { ...job, attempt };
+      }));
     if (executions.length === 0) throw new Error(`No authenticated job execution matches ${producerJobId} (${producerJobName}).`);
     const latestAttempt = Math.max(...executions.map((job) => Number(job.attempt)));
-    if (!Number.isSafeInteger(latestAttempt) || latestAttempt > Number(currentAttempt)) {
+    if (!Number.isSafeInteger(latestAttempt) || latestAttempt > aggregationAttempt) {
       throw new Error(`Latest execution for ${producerJobId} has an impossible workflow attempt.`);
     }
     const latest = executions.filter((job) => Number(job.attempt) === latestAttempt);
@@ -52,9 +64,23 @@ export function selectEffectiveWorkflowArtifacts({ selectors, artifacts, jobsByA
       throw new Error(`${artifactName}: artifact ID or size is invalid.`);
     }
     if (!DIGEST_PATTERN.test(artifact.digest ?? '')) throw new Error(`${artifactName}: archive SHA-256 digest is missing or malformed.`);
-    if (!artifact.workflow_run || String(artifact.workflow_run.id) !== String(runId)
-      || artifact.workflow_run.head_sha !== testedGitSha) {
-      throw new Error(`${artifactName}: GitHub metadata does not match the current run and tested SHA.`);
+    const workflowRun = artifact.workflow_run;
+    if (!workflowRun || String(workflowRun.id) !== String(runId)) {
+      throw new Error(`${artifactName}: GitHub artifact metadata does not match authenticated run ID ${runId}.`);
+    }
+    if (workflowRun.head_sha !== workflowHeadSha) {
+      throw new Error(`${artifactName}: GitHub artifact workflow head SHA does not match authenticated ${eventName} head ${workflowHeadSha}.`);
+    }
+    if (workflowRun.repository_id !== undefined && String(workflowRun.repository_id) !== String(repositoryId)) {
+      throw new Error(`${artifactName}: GitHub artifact repository ID does not match ${repositoryId}.`);
+    }
+    if (pullRequest && workflowRun.head_repository_id !== undefined
+      && String(workflowRun.head_repository_id) !== String(pullRequest.headRepositoryId)) {
+      throw new Error(`${artifactName}: GitHub artifact head repository ID does not match the original pull request.`);
+    }
+    if (!pullRequest && workflowRun.head_repository_id !== undefined
+      && String(workflowRun.head_repository_id) !== String(repositoryId)) {
+      throw new Error(`${artifactName}: GitHub artifact head repository ID does not match the push repository.`);
     }
     const created = Date.parse(artifact.created_at ?? '');
     const started = Date.parse(execution.started_at ?? '');
@@ -72,7 +98,8 @@ export function selectEffectiveWorkflowArtifacts({ selectors, artifacts, jobsByA
       sizeInBytes: artifact.size_in_bytes, producerJobId, producerJobRunId: String(execution.id ?? ''),
       producerJobName, matrixCell, producerAttempt: latestAttempt, conclusion: execution.conclusion,
       producerStatus: execution.status, producerConclusion: execution.conclusion,
-      testedGitSha, runId: String(runId), createdAt: artifact.created_at,
+      testedGitSha, workflowHeadSha, eventName, repositoryId: String(repositoryId),
+      runId: String(runId), createdAt: artifact.created_at,
       downloadGroup, download: selector.download !== false, producerOutput: selector.producerOutput === true,
     });
   }

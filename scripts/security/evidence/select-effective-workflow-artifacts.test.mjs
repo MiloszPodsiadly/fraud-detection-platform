@@ -5,6 +5,16 @@ import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 
 const runId = '47220766747';
 const sha = 'a'.repeat(40);
+const workflowHeadSha = 'b'.repeat(40);
+const identity = {
+  repository: 'owner/repo', repositoryId: '1', runId, aggregationAttempt: 3,
+  testedGitSha: sha, workflowHeadSha, eventName: 'pull_request', workflowRef: 'refs/pull/250/merge',
+  pullRequest: {
+    number: '250', headSha: workflowHeadSha, baseSha: 'c'.repeat(40),
+    headRepository: 'owner/repo', headRepositoryId: '1',
+    baseRepository: 'owner/repo', baseRepositoryId: '1',
+  },
+};
 const jobName = 'Frontend npm Audit';
 const selector = { artifactBase: 'npm-audit', producerJobId: 'frontend-dependency-audit', producerJobName: jobName };
 const interval = { started_at: '2026-12-04T10:00:00Z', completed_at: '2026-12-04T10:05:00Z' };
@@ -17,7 +27,7 @@ function artifact(attempt, overrides = {}) {
     size_in_bytes: 4096,
     digest: 'sha256:' + String(attempt).repeat(64),
     created_at: '2026-12-04T10:02:00Z',
-    workflow_run: { id: Number(runId), head_sha: sha },
+    workflow_run: { id: Number(runId), head_sha: workflowHeadSha, repository_id: 1, head_repository_id: 1 },
     ...overrides,
   };
 }
@@ -25,13 +35,14 @@ function artifact(attempt, overrides = {}) {
 function execution(attempt, conclusion = 'success') {
   return {
     attempt,
-    jobs: [{ id: 900 + attempt, name: jobName, status: 'completed', conclusion, ...interval }],
+    jobs: [{ id: 900 + attempt, run_id: Number(runId), run_attempt: attempt,
+      name: jobName, status: 'completed', conclusion, ...interval }],
   };
 }
 
 function select({ attempts = [execution(1)], artifacts = [artifact(1)], selectors = [selector] } = {}) {
   return selectEffectiveWorkflowArtifacts({
-    selectors, artifacts, jobsByAttempt: attempts, runId, currentAttempt: 3, testedGitSha: sha,
+    selectors, artifacts, jobsByAttempt: attempts, identity,
   });
 }
 
@@ -56,15 +67,35 @@ test('rejects older success when the latest producer execution failed or was ski
   }
 });
 
-test('rejects duplicate, expired, wrong-SHA, wrong-run and missing-digest artifacts', () => {
+test('keeps the PR head separate from the tested merge SHA and verifies repository metadata', () => {
+  const [selected] = select();
+  assert.equal(selected.testedGitSha, sha);
+  assert.equal(selected.workflowHeadSha, workflowHeadSha);
+  assert.equal(selected.eventName, 'pull_request');
+  assert.throws(() => select({ artifacts: [artifact(1, {
+    workflow_run: { id: Number(runId), head_sha: sha, repository_id: 1, head_repository_id: 1 },
+  })] }), /workflow head SHA/);
+  assert.throws(() => select({ artifacts: [artifact(1, {
+    workflow_run: { id: Number(runId), head_sha: workflowHeadSha, repository_id: 99, head_repository_id: 1 },
+  })] }), /repository ID/);
+  assert.throws(() => select({ artifacts: [artifact(1, {
+    workflow_run: { id: Number(runId), head_sha: workflowHeadSha, repository_id: 1, head_repository_id: 99 },
+  })] }), /head repository ID/);
+});
+
+test('rejects duplicate, expired, wrong workflow head, wrong run and missing-digest artifacts', () => {
   assert.throws(() => select({ artifacts: [artifact(1), artifact(1, { id: 999 })] }), /found 2/);
   assert.throws(() => select({ artifacts: [artifact(1, { expired: true })] }), /expired/);
-  assert.throws(() => select({ artifacts: [artifact(1, { workflow_run: { id: Number(runId), head_sha: 'b'.repeat(40) } })] }), /current run and tested SHA/);
-  assert.throws(() => select({ artifacts: [artifact(1, { workflow_run: { id: Number(runId) + 1, head_sha: sha } })] }), /current run and tested SHA/);
+  assert.throws(() => select({ artifacts: [artifact(1, { workflow_run: { id: Number(runId), head_sha: 'd'.repeat(40) } })] }), /workflow head SHA/);
+  assert.throws(() => select({ artifacts: [artifact(1, { workflow_run: { id: Number(runId) + 1, head_sha: workflowHeadSha } })] }), /run ID/);
+  const wrongPhysicalRevision = artifact(1, { name: buildWorkflowArtifactName('npm-audit', { runId, runAttempt: 1, testedGitSha: 'e'.repeat(40) }) });
+  assert.throws(() => select({ artifacts: [wrongPhysicalRevision] }), /found 0/);
   assert.throws(() => select({ artifacts: [artifact(1, { digest: null })] }), /digest is missing/);
 });
 
 test('rejects artifact creation outside the authenticated job interval and ambiguous executions', () => {
   assert.throws(() => select({ artifacts: [artifact(1, { created_at: '2026-12-04T10:10:00Z' })] }), /cannot be bound/);
   assert.throws(() => select({ attempts: [{ attempt: 1, jobs: [execution(1).jobs[0], execution(1).jobs[0]] }] }), /ambiguous/);
+  assert.throws(() => select({ attempts: [{ attempt: 1, jobs: [{ ...execution(1).jobs[0], run_attempt: 2 }] }] }), /reports attempt/);
+  assert.throws(() => select({ attempts: [{ attempt: 1, jobs: [{ ...execution(1).jobs[0], run_id: '999' }] }] }), /reports run ID/);
 });

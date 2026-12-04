@@ -195,6 +195,49 @@ class KafkaArtifactContractTest(unittest.TestCase):
             self.assertEqual(step["with"].get("digest-mismatch"), "error")
             self.assertNotIn("pattern", step.get("with", {}))
 
+    def test_artifact_aggregators_require_successful_selection_downloads_and_validation(self) -> None:
+        cases = [
+            (self.ci_workflow, "fdp-image-scan-evidence", "images",
+             ["download_image_artifacts"], "validate_image_evidence", "Upload FDP image scan evidence validation summary"),
+            (self.ci_workflow, "kafka-image-consumer-evidence", "producer consumers runtime",
+             ["download_kafka_producer", "download_kafka_consumers", "download_kafka_runtime"],
+             "validate_kafka_artifacts", "Upload shared Kafka consumer validation summary"),
+            (self.ci_workflow, "platform-security-gate", "platform",
+             ["download_platform_artifacts"], "validate_platform_gate", "Upload the unified platform security evidence contract"),
+            (self.compose_workflow, "image-scan-evidence", "images",
+             ["download_image_artifacts"], "validate_image_evidence", "Upload image scan evidence validation summary"),
+        ]
+        for workflow, job_id, groups, download_ids, validation_id, upload_name in cases:
+            with self.subTest(job=job_id):
+                job = workflow["jobs"][job_id]
+                steps = {step.get("id"): step for step in job.get("steps", []) if step.get("id")}
+                selector = steps["create_selectors"]
+                resolver = steps["resolve_artifacts"]
+                required = steps["require_artifact_groups"]
+                validation = steps[validation_id]
+                self.assertIn("!cancelled()", selector.get("if", ""))
+                self.assertIn("outcome == 'success'", selector.get("if", ""))
+                self.assertIn("!cancelled()", resolver.get("if", ""))
+                self.assertIn("steps.create_selectors.outcome == 'success'", resolver.get("if", ""))
+                self.assertIn("!cancelled()", required.get("if", ""))
+                self.assertIn("steps.resolve_artifacts.outcome == 'success'", required.get("if", ""))
+                for group in groups.split():
+                    self.assertIn(f"ARTIFACT_IDS_{group.upper()}", required.get("env", {}))
+                    self.assertIn(f"test -n \"$ARTIFACT_IDS_{group.upper()}\"", required.get("run", ""))
+                self.assertIn("!cancelled()", validation.get("if", ""))
+                self.assertIn("steps.require_artifact_groups.outcome == 'success'", validation.get("if", ""))
+                self.assertEqual(validation.get("env", {}).get("ARTIFACT_SELECTION_SHA256"),
+                                 "${{ steps.resolve_artifacts.outputs.manifest_sha256 }}")
+                for download_id in download_ids:
+                    download = steps[download_id]
+                    self.assertIn("!cancelled()", download.get("if", ""))
+                    self.assertIn("steps.require_artifact_groups.outcome == 'success'", download.get("if", ""))
+                    self.assertIn("!= ''", download.get("if", ""))
+                    self.assertIn(f"steps.{download_id}.outcome == 'success'", validation.get("if", ""))
+                upload = next(step for step in job["steps"] if step.get("name") == upload_name)
+                self.assertIn("!cancelled()", upload.get("if", ""))
+                self.assertIn(f"steps.{validation_id}.outcome == 'success'", upload.get("if", ""))
+
     def test_execution_only_jobs_have_no_unrelated_needs_edges_and_final_gate_keeps_all_proofs(self) -> None:
         docker_needs = self.ci_workflow["jobs"]["docker"].get("needs", [])
         self.assertEqual(docker_needs, ["hardened-buildkit"])

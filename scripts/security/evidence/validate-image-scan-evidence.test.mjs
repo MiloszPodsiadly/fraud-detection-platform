@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -16,7 +16,9 @@ import { SECURITY_POLICY } from '../config/policy.mjs';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const validator = resolve(scriptDirectory, 'validate-image-scan-evidence.mjs');
-const testedGitSha = 'a'.repeat(40);
+const testedGitSha = execFileSync('git', [
+  '-c', `safe.directory=${process.cwd().replaceAll('\\', '/')}`, 'rev-parse', 'HEAD',
+], { encoding: 'utf8' }).trim();
 const runId = '46193392028';
 const runAttempt = '1';
 const imageRef = `fdp-local/alert-service:${testedGitSha}`;
@@ -356,18 +358,28 @@ function runValidator(mutate = () => {}, enforcementMode = SECURITY_POLICY.vulne
   try {
     const inventoryPath = join(root, 'expected-inventory.json');
     const selectionPath = join(root, 'artifact-selection.json');
+    const eventPath = join(root, 'event.json');
     const artifactDirectory = join(root, 'downloads', artifactName);
     mkdirSync(artifactDirectory, { recursive: true });
     const fixture = baselineFixture();
     mutate(fixture, artifactDirectory);
     writeFileSync(inventoryPath, `${JSON.stringify(fixture.inventory)}\n`);
     writeFileSync(selectionPath, `${JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 2,
       repository: 'fixture/repo',
+      repositoryId: '123',
       runId,
       aggregationAttempt: runAttempt,
       testedGitSha,
-      workflowRun: { id: runId, repository: 'fixture/repo', headSha: testedGitSha },
+      workflowHeadSha: testedGitSha,
+      eventName: 'push',
+      workflowRef: 'refs/heads/main',
+      pullRequest: null,
+      workflowRun: {
+        id: runId, runAttempt: Number(runAttempt), repository: 'fixture/repo', repositoryId: '123',
+        headSha: testedGitSha, headRepository: 'fixture/repo', headRepositoryId: '123',
+        eventName: 'push', mergeCommitParents: null,
+      },
       selectedArtifacts: [{
         artifactBase,
         artifactName,
@@ -380,11 +392,21 @@ function runValidator(mutate = () => {}, enforcementMode = SECURITY_POLICY.vulne
         producerAttempt: Number(runAttempt),
         producerStatus: 'completed',
         producerConclusion: 'success',
+        testedGitSha,
+        workflowHeadSha: testedGitSha,
+        eventName: 'push',
+        repositoryId: '123',
+        runId,
         downloadGroup: 'images',
         download: true,
         producerOutput: false,
       }],
     })}\n`);
+    writeFileSync(eventPath, JSON.stringify({
+      repository: { id: 123, full_name: 'fixture/repo' }, after: testedGitSha,
+      ref: 'refs/heads/main', deleted: false,
+    }));
+    const manifestSha256 = createHash('sha256').update(readFileSync(selectionPath)).digest('hex');
     writeFileSync(join(artifactDirectory, 'image-security-evidence.json'), `${JSON.stringify(fixture.evidence)}\n`);
     writeFileSync(join(artifactDirectory, 'docker-image-inspect.json'), `${JSON.stringify([fixture.dockerImageInspect])}\n`);
     writeFileSync(join(artifactDirectory, 'docker-image-inspect-after-scan.json'), `${JSON.stringify([fixture.dockerImageInspectAfterScan ?? fixture.dockerImageInspect])}\n`);
@@ -505,6 +527,12 @@ function runValidator(mutate = () => {}, enforcementMode = SECURITY_POLICY.vulne
         GITHUB_RUN_ID: runId,
         GITHUB_RUN_ATTEMPT: runAttempt,
         GITHUB_REPOSITORY: 'fixture/repo',
+        GITHUB_REPOSITORY_ID: '123',
+        GITHUB_SHA: testedGitSha,
+        GITHUB_REF: 'refs/heads/main',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_PATH: eventPath,
+        ARTIFACT_SELECTION_SHA256: manifestSha256,
         IMAGE_SCAN_JOB_RESULTS: JSON.stringify(fixture.jobResults ?? { backend: 'success' }),
       },
     });

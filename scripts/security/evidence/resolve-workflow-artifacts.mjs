@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { selectEffectiveWorkflowArtifacts } from './select-effective-workflow-artifacts.mjs';
 import { fetchWithBoundedRetry, parseRetryAfter } from '../network/bounded-http-retry.mjs';
+import { getWorkflowIdentityFromEnvironment, validateAuthenticatedWorkflowRun, verifyPullRequestMergeParents } from './workflow-run-identity.mjs';
 
 export { fetchWithBoundedRetry, parseRetryAfter };
 
@@ -35,11 +36,18 @@ export function artifactSelectorOutputLines(selectedArtifacts, manifestSha256) {
   return lines;
 }
 
-async function getJson(url, options) {
+const RETRY_OPTION_NAMES = new Set(['sleep', 'random', 'now', 'onRetry', 'fetchImpl', 'timeoutMs', 'totalBudgetMs']);
+
+function safeRetryOptions(options = {}) {
+  return Object.fromEntries(Object.entries(options).filter(([key]) => RETRY_OPTION_NAMES.has(key)));
+}
+
+async function getJson(url, { token, retryOptions = {} }) {
   const response = await fetchWithBoundedRetry(url, {
     operation: 'GitHub Actions metadata request',
     headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-    ...options,
+    token,
+    ...safeRetryOptions(retryOptions),
   });
   let value;
   try { value = await response.json(); } catch { throw new Error('GitHub Actions metadata response was not valid JSON.'); }
@@ -66,27 +74,34 @@ async function listAll(url, key, options) {
   return values;
 }
 
-export async function fetchRunMetadata({ apiUrl, repository, runId, currentAttempt, testedGitSha, token }, options = {}) {
-  const root = `${apiUrl.replace(/\/$/, '')}/repos/${repository}/actions/runs/${runId}`;
-  const run = await getJson(root, { token, ...options });
-  if (String(run.id) !== String(runId) || String(run.run_attempt) !== String(currentAttempt)
-    || run.repository?.full_name !== repository || run.head_sha !== testedGitSha) {
-    throw new Error('Authenticated workflow run metadata does not match the repository, run ID, and tested Git SHA.');
+export async function fetchRunMetadata({ apiUrl, identity, token }, options = {}) {
+  const root = `${apiUrl.replace(/\/$/, '')}/repos/${identity.repository}/actions/runs/${identity.runId}`;
+  const request = { token, retryOptions: safeRetryOptions(options) };
+  const run = await getJson(root, request);
+  const authenticatedWorkflowRun = validateAuthenticatedWorkflowRun(run, identity);
+  let mergeCommitParents = null;
+  if (identity.pullRequest) {
+    const commit = await getJson(`${apiUrl.replace(/\/$/, '')}/repos/${identity.repository}/commits/${identity.testedGitSha}`, request);
+    mergeCommitParents = verifyPullRequestMergeParents(commit, identity);
   }
-  const artifacts = await listAll(`${root}/artifacts`, 'artifacts', { token, ...options });
+  const artifacts = await listAll(`${root}/artifacts`, 'artifacts', request);
   const jobsByAttempt = [];
-  for (let attempt = 1; attempt <= Number(currentAttempt); attempt += 1) {
-    const jobs = await listAll(`${root}/attempts/${attempt}/jobs`, 'jobs', { token, ...options });
+  for (let attempt = 1; attempt <= identity.aggregationAttempt; attempt += 1) {
+    const jobs = await listAll(`${root}/attempts/${attempt}/jobs`, 'jobs', request);
     jobsByAttempt.push({ attempt, jobs });
   }
-  return { run, artifacts, jobsByAttempt };
+  return { run, authenticatedWorkflowRun, mergeCommitParents, artifacts, jobsByAttempt };
 }
 
 function atomicJsonWrite(path, value) {
   mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx' });
-  renameSync(temporary, path);
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx' });
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 
 async function main() {
@@ -94,52 +109,40 @@ async function main() {
   if (!selectorFile || !manifestFile || process.argv.length !== 4) {
     throw new Error('Usage: node resolve-workflow-artifacts.mjs <trusted-selectors.json> <selection-manifest.json>');
   }
+  if (!process.env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is required.');
+  const destination = resolve(manifestFile);
+  rmSync(destination, { force: true });
   const selectorsDocument = JSON.parse(readFileSync(resolve(selectorFile), 'utf8'));
   if (selectorsDocument.schemaVersion !== 1 || !Array.isArray(selectorsDocument.selectors)) {
     throw new Error('Trusted artifact selector document has an unsupported schema.');
   }
-  const identity = {
-    repository: process.env.GITHUB_REPOSITORY,
-    runId: process.env.GITHUB_RUN_ID,
-    currentAttempt: process.env.GITHUB_RUN_ATTEMPT,
-    testedGitSha: process.env.GITHUB_SHA,
-  };
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(identity.repository ?? '')
-    || !/^[1-9][0-9]*$/.test(String(identity.runId ?? ''))
-    || !/^[1-9][0-9]*$/.test(String(identity.currentAttempt ?? ''))
-    || !/^[a-f0-9]{40}$/.test(identity.testedGitSha ?? '')
-    || !process.env.GITHUB_TOKEN) {
-    throw new Error('Authenticated GitHub repository, run, attempt, tested SHA, or token is missing or malformed.');
-  }
-  const { run, artifacts, jobsByAttempt } = await fetchRunMetadata({
+  const identity = getWorkflowIdentityFromEnvironment();
+  if (!process.env.GITHUB_TOKEN) throw new Error('Authenticated GitHub Actions token is missing.');
+  const { authenticatedWorkflowRun, mergeCommitParents, artifacts, jobsByAttempt } = await fetchRunMetadata({
     apiUrl: process.env.GITHUB_API_URL ?? 'https://api.github.com',
-    repository: identity.repository,
-    runId: identity.runId,
-    currentAttempt: identity.currentAttempt,
-    testedGitSha: identity.testedGitSha,
+    identity,
     token: process.env.GITHUB_TOKEN,
   }, { onRetry: ({ status, attempt, waitMs, remainingMs }) => {
     console.warn(`Transient Actions metadata response: status=${status ?? 'transport'}, attempt=${attempt}, waitMs=${waitMs}, remainingMs=${remainingMs}.`);
   } });
   const manifest = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     repository: identity.repository,
-    runId: String(identity.runId),
-    aggregationAttempt: Number(identity.currentAttempt),
+    repositoryId: identity.repositoryId,
+    runId: identity.runId,
+    aggregationAttempt: identity.aggregationAttempt,
+    eventName: identity.eventName,
+    workflowRef: identity.workflowRef,
+    workflowHeadSha: identity.workflowHeadSha,
     testedGitSha: identity.testedGitSha,
-    workflowRun: {
-      id: String(run.id),
-      headSha: run.head_sha,
-      repository: run.repository.full_name,
-    },
+    pullRequest: identity.pullRequest,
+    workflowRun: { ...authenticatedWorkflowRun, mergeCommitParents },
     selectedArtifacts: selectEffectiveWorkflowArtifacts({
       selectors: selectorsDocument.selectors, artifacts, jobsByAttempt,
-      runId: identity.runId, currentAttempt: identity.currentAttempt, testedGitSha: identity.testedGitSha,
+      identity,
     }),
   };
-  const destination = resolve(manifestFile);
   atomicJsonWrite(destination, manifest);
-  if (!process.env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is required.');
   const hash = createHash('sha256').update(readFileSync(destination)).digest('hex');
   const outputLines = artifactSelectorOutputLines(manifest.selectedArtifacts, hash);
   writeFileSync(process.env.GITHUB_OUTPUT, `${outputLines.join('\n')}\n`, { flag: 'a' });

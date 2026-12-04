@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SECURITY_POLICY } from '../config/policy.mjs';
@@ -101,6 +102,17 @@ export function createArtifactSelectorDocument(mode, expectedInventoryPath = nul
   return { schemaVersion: 1, mode, selectors };
 }
 
+function writeSelectorDocumentAtomically(destination, document) {
+  mkdirSync(dirname(destination), { recursive: true });
+  const temporary = `${destination}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(document, null, 2)}\n`, { flag: 'wx' });
+    renameSync(temporary, destination);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
     const [mode, second, third] = process.argv.slice(2);
@@ -109,8 +121,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     if (!outputPath || (mode === 'image' && !expectedInventoryPath) || process.argv.length !== (mode === 'image' ? 5 : 4)) {
       throw new Error('Usage: node create-workflow-artifact-selectors.mjs <platform|kafka> <output.json> | image <expected-inventory.json> <output.json>');
     }
+    const destination = resolve(outputPath);
+    rmSync(destination, { force: true });
     const document = createArtifactSelectorDocument(mode, expectedInventoryPath);
-    writeFileSync(resolve(outputPath), `${JSON.stringify(document, null, 2)}\n`);
+    writeSelectorDocumentAtomically(destination, document);
     console.log(`Created ${document.selectors.length} trusted ${mode} artifact selectors.`);
   } catch (error) {
     console.error(`Artifact selector preparation failed: ${error.message}`);

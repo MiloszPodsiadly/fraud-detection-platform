@@ -14,6 +14,7 @@ import { verifyNpmSbomToolchainEvidence } from '../sbom/verify-npm-sbom-toolchai
 import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 import { readWorkflowArtifactSelection } from './workflow-artifact-selection.mjs';
+import { getWorkflowIdentityFromEnvironment } from './workflow-run-identity.mjs';
 
 const POLICY_PATH = fileURLToPath(new URL('../config/security-policy.json', import.meta.url));
 const INVENTORY_PATH = fileURLToPath(new URL('../config/image-security-inventory.json', import.meta.url));
@@ -755,14 +756,23 @@ function main(args) {
     throw new Error('Usage: node write-platform-security-evidence.mjs <artifact-directory> <output.json> <artifact-selection.json>');
   }
   const needs = JSON.parse(process.env.PLATFORM_SECURITY_NEEDS_JSON ?? 'null');
-  let effectiveArtifactSelections = null;
-  let effectiveArtifactSelectionError = null;
+  let trustedWorkflowIdentity = null;
+  let trustedWorkflowIdentityError = null;
   try {
+    trustedWorkflowIdentity = getWorkflowIdentityFromEnvironment();
+  } catch (error) {
+    trustedWorkflowIdentityError = error.message;
+  }
+  let effectiveArtifactSelections = null;
+  let effectiveArtifactSelectionError = trustedWorkflowIdentityError;
+  try {
+    if (!trustedWorkflowIdentity) throw new Error(trustedWorkflowIdentityError ?? 'Trusted workflow identity is unavailable.');
+    if (process.env.TESTED_GIT_SHA !== trustedWorkflowIdentity.testedGitSha) {
+      throw new Error('TESTED_GIT_SHA does not match the trusted checkout and workflow event.');
+    }
     effectiveArtifactSelections = readWorkflowArtifactSelection(selectionPath, {
-      repository: process.env.GITHUB_REPOSITORY,
-      runId: process.env.GITHUB_RUN_ID,
-      aggregationAttempt: process.env.GITHUB_RUN_ATTEMPT,
-      testedGitSha: process.env.TESTED_GIT_SHA,
+      ...trustedWorkflowIdentity,
+      manifestSha256: process.env.ARTIFACT_SELECTION_SHA256,
     }).byBase;
   } catch (error) {
     effectiveArtifactSelectionError = error.message;
@@ -770,19 +780,19 @@ function main(args) {
   const evidence = buildPlatformSecurityEvidence({
     artifactDirectory,
     needs,
-    testedGitSha: process.env.TESTED_GIT_SHA,
-    prHeadSha: process.env.PR_HEAD_SHA,
-    prMergeSha: process.env.PR_MERGE_SHA ?? '',
+    testedGitSha: trustedWorkflowIdentity?.testedGitSha ?? process.env.TESTED_GIT_SHA,
+    prHeadSha: trustedWorkflowIdentity?.pullRequest?.headSha ?? trustedWorkflowIdentity?.testedGitSha,
+    prMergeSha: trustedWorkflowIdentity?.pullRequest ? trustedWorkflowIdentity.testedGitSha : '',
     runId: process.env.GITHUB_RUN_ID,
     runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     kafkaProducerArtifactId: process.env.KAFKA_PRODUCER_ARTIFACT_ID,
     kafkaProducerAttempt: process.env.KAFKA_PRODUCER_ATTEMPT,
     effectiveArtifactSelections,
     effectiveArtifactSelectionError,
-    repository: process.env.GITHUB_REPOSITORY,
-    ref: process.env.GITHUB_REF,
+    repository: trustedWorkflowIdentity?.repository ?? process.env.GITHUB_REPOSITORY,
+    ref: trustedWorkflowIdentity?.workflowRef ?? process.env.GITHUB_REF,
     workflow: process.env.GITHUB_WORKFLOW,
-    eventName: process.env.GITHUB_EVENT_NAME,
+    eventName: trustedWorkflowIdentity?.eventName ?? process.env.GITHUB_EVENT_NAME,
   });
   const resolvedOutputPath = path.resolve(outputPath);
   const markdownPath = resolvedOutputPath.replace(/\.json$/i, '.md');

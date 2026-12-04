@@ -3,6 +3,24 @@ import { createServer } from 'node:http';
 import test from 'node:test';
 import { artifactSelectorOutputLines, fetchRunMetadata, fetchWithBoundedRetry, parseRetryAfter } from './resolve-workflow-artifacts.mjs';
 
+function pushIdentity({ runId = '77', runAttempt = '2', testedGitSha = 'a'.repeat(40) } = {}) {
+  return {
+    repository: 'owner/repo', repositoryId: '5', runId, runAttempt,
+    aggregationAttempt: Number(runAttempt), testedGitSha, workflowHeadSha: testedGitSha,
+    eventName: 'push', workflowRef: 'refs/heads/master', pullRequest: null,
+  };
+}
+
+function pushRun(identity, overrides = {}) {
+  return {
+    id: Number(identity.runId), run_attempt: Number(identity.runAttempt), event: 'push',
+    head_sha: identity.workflowHeadSha,
+    repository: { full_name: identity.repository, id: Number(identity.repositoryId) },
+    head_repository: { full_name: identity.repository, id: Number(identity.repositoryId) },
+    ...overrides,
+  };
+}
+
 async function withServer(handler, callback) {
   const server = createServer(handler);
   await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
@@ -110,8 +128,8 @@ test('retries HTTP 403 only when GitHub provides rate-limit evidence', async () 
 });
 
 test('resolves run identity and all run-attempt job lists through the Actions read API', async () => {
-  const runId = '77';
-  const testedGitSha = 'a'.repeat(40);
+  const identity = pushIdentity();
+  const { runId } = identity;
   const paths = [];
   const job = (id) => ({
     id, name: `producer-${id}`, status: 'completed', conclusion: 'success',
@@ -123,9 +141,7 @@ test('resolves run identity and all run-attempt job lists through the Actions re
     const pathname = new URL(request.url, 'http://fixture').pathname;
     if (pathname === `/repos/owner/repo/actions/runs/${runId}`) {
       response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({
-        id: Number(runId), run_attempt: 2, head_sha: testedGitSha, repository: { full_name: 'owner/repo' },
-      }));
+      response.end(JSON.stringify(pushRun(identity)));
       return;
     }
     if (pathname.endsWith('/artifacts')) {
@@ -143,9 +159,10 @@ test('resolves run identity and all run-attempt job lists through the Actions re
     response.end('{}');
   }, async (url) => {
     const metadata = await fetchRunMetadata({
-      apiUrl: url, repository: 'owner/repo', runId, currentAttempt: '2', testedGitSha, token: 'fixture-token',
+      apiUrl: url, identity, token: 'fixture-token',
     }, { sleep: async () => {}, random: () => 0 });
     assert.equal(metadata.run.run_attempt, 2);
+    assert.equal(metadata.authenticatedWorkflowRun.headSha, identity.testedGitSha);
     assert.deepEqual(metadata.jobsByAttempt.map(({ attempt, jobs }) => [attempt, jobs[0].id]), [[1, 1], [2, 2]]);
   });
   assert.equal(paths.length, 4);
@@ -153,12 +170,15 @@ test('resolves run identity and all run-attempt job lists through the Actions re
   assert.ok(paths.some((path) => path.includes(`/runs/${runId}/attempts/2/jobs`)));
 });
 
-test('rejects authenticated workflow metadata for another repository, run, attempt, or SHA', async () => {
+test('rejects authenticated workflow metadata for another repository, run, attempt, event, or head SHA', async () => {
+  const identity = pushIdentity();
   const badRuns = [
-    { id: 78, run_attempt: 2, head_sha: 'a'.repeat(40), repository: { full_name: 'owner/repo' } },
-    { id: 77, run_attempt: 1, head_sha: 'a'.repeat(40), repository: { full_name: 'owner/repo' } },
-    { id: 77, run_attempt: 2, head_sha: 'b'.repeat(40), repository: { full_name: 'owner/repo' } },
-    { id: 77, run_attempt: 2, head_sha: 'a'.repeat(40), repository: { full_name: 'other/repo' } },
+    pushRun(identity, { id: 78 }),
+    pushRun(identity, { run_attempt: 1 }),
+    pushRun(identity, { head_sha: 'b'.repeat(40) }),
+    pushRun(identity, { event: 'pull_request' }),
+    pushRun(identity, { repository: { full_name: 'other/repo', id: 5 } }),
+    pushRun(identity, { repository: { full_name: 'owner/repo', id: 6 } }),
   ];
   for (const badRun of badRuns) {
     let requests = 0;
@@ -168,11 +188,85 @@ test('rejects authenticated workflow metadata for another repository, run, attem
       response.end(JSON.stringify(badRun));
     }, async (url) => {
       await assert.rejects(fetchRunMetadata({
-        apiUrl: url, repository: 'owner/repo', runId: '77', currentAttempt: '2', testedGitSha: 'a'.repeat(40), token: 'fixture-token',
-      }, { sleep: async () => {} }), /does not match the repository, run ID, and tested Git SHA/);
+        apiUrl: url, identity, token: 'fixture-token',
+      }, { sleep: async () => {} }), /Workflow identity mismatch/);
     });
     assert.equal(requests, 1);
   }
+});
+
+test('validates the observed pull-request head/merge split and immutable merge parents', async () => {
+  const identity = {
+    repository: 'MiloszPodsiadly/fraud-detection-platform', repositoryId: '1216142682',
+    runId: '47338674257', runAttempt: '1', aggregationAttempt: 1,
+    eventName: 'pull_request', workflowRef: 'refs/pull/250/merge',
+    workflowHeadSha: '45e210d8068000237b9a68958ad2f419f2de49d6',
+    testedGitSha: 'f2cc701623f62fded90d3bc9713ea831d31a003f',
+    pullRequest: {
+      number: '250', headSha: '45e210d8068000237b9a68958ad2f419f2de49d6',
+      headRef: 'FDP-157',
+      baseSha: '622cbd8af06a40448e0d62761faf4a3d333bd798',
+      headRepository: 'MiloszPodsiadly/fraud-detection-platform', headRepositoryId: '1216142682',
+      baseRepository: 'MiloszPodsiadly/fraud-detection-platform', baseRepositoryId: '1216142682',
+    },
+  };
+  const run = {
+    id: Number(identity.runId), run_attempt: 1, event: 'pull_request', head_sha: identity.workflowHeadSha,
+    head_branch: 'FDP-157',
+    repository: { id: 1216142682, full_name: identity.repository },
+    head_repository: { id: 1216142682, full_name: identity.repository },
+    pull_requests: [{ number: 250,
+      head: { sha: identity.workflowHeadSha, repo: { id: 1216142682 } },
+      base: { sha: identity.pullRequest.baseSha, repo: { id: 1216142682 } } }],
+  };
+  const paths = [];
+  await withServer((request, response) => {
+    paths.push(request.url);
+    const pathname = new URL(request.url, 'http://fixture').pathname;
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    if (pathname.endsWith(`/actions/runs/${identity.runId}`)) {
+      response.end(JSON.stringify(run));
+    } else if (pathname.endsWith(`/commits/${identity.testedGitSha}`)) {
+      response.end(JSON.stringify({ sha: identity.testedGitSha, parents: [
+        { sha: identity.pullRequest.baseSha }, { sha: identity.pullRequest.headSha },
+      ] }));
+    } else if (pathname.endsWith('/artifacts')) {
+      response.end(JSON.stringify({ total_count: 0, artifacts: [] }));
+    } else if (pathname.endsWith('/attempts/1/jobs')) {
+      response.end(JSON.stringify({ total_count: 0, jobs: [] }));
+    } else {
+      response.writeHead(404);
+      response.end('{}');
+    }
+  }, async (url) => {
+    const metadata = await fetchRunMetadata({ apiUrl: url, identity, token: 'fixture-token' }, { sleep: async () => {} });
+    assert.equal(metadata.authenticatedWorkflowRun.headSha, identity.workflowHeadSha);
+    assert.equal(metadata.mergeCommitParents[0], identity.pullRequest.baseSha);
+    assert.equal(metadata.mergeCommitParents[1], identity.workflowHeadSha);
+  });
+  assert.ok(paths.some((path) => path.includes(`/commits/${identity.testedGitSha}`)));
+});
+
+test('does not let retry options override authenticated credentials or headers', async () => {
+  const identity = pushIdentity();
+  let authorization;
+  let accept;
+  await withServer((request, response) => {
+    authorization = request.headers.authorization;
+    accept = request.headers.accept;
+    const pathname = new URL(request.url, 'http://fixture').pathname;
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    if (pathname.endsWith('/artifacts')) response.end(JSON.stringify({ total_count: 0, artifacts: [] }));
+    else if (/\/attempts\/\d+\/jobs$/.test(pathname)) response.end(JSON.stringify({ total_count: 0, jobs: [] }));
+    else response.end(JSON.stringify(pushRun(identity)));
+  }, async (url) => {
+    const metadata = await fetchRunMetadata({ apiUrl: url, identity, token: 'trusted-token' }, {
+      token: 'untrusted-token', headers: { Authorization: 'Bearer untrusted', Accept: 'text/plain' }, sleep: async () => {},
+    });
+    assert.equal(metadata.run.id, Number(identity.runId));
+  });
+  assert.equal(authorization, 'Bearer trusted-token');
+  assert.equal(accept, 'application/vnd.github+json');
 });
 
 test('emits exact ID groups and independently selected shared producer identity', () => {

@@ -9,6 +9,7 @@ import { resolveImageScanContract } from './image-scan-contract.mjs';
 import { hasExpectedTrivyImageResults, inspectImageScanReports, verifyRawBoundImageSbom } from './image-report-contract.mjs';
 import { effectiveArtifactName, readWorkflowArtifactSelection } from './workflow-artifact-selection.mjs';
 import { normalizeTrivyDatabaseMetadata, parseTrivyTimestamp } from './trivy-database-metadata.mjs';
+import { getWorkflowIdentityFromEnvironment } from './workflow-run-identity.mjs';
 
 const [inventoryPathArgument, artifactsPathArgument, selectionPathArgument] = process.argv.slice(2);
 if (!inventoryPathArgument || !artifactsPathArgument || !selectionPathArgument || process.argv.length !== 5) {
@@ -20,6 +21,12 @@ const artifactsPath = resolve(artifactsPathArgument);
 const selectionPath = resolve(selectionPathArgument);
 const evidenceFiles = SECURITY_POLICY.artifacts.imageEvidenceFiles;
 const failures = [];
+let trustedWorkflowIdentity = null;
+try {
+  trustedWorkflowIdentity = getWorkflowIdentityFromEnvironment();
+} catch (error) {
+  failures.push(`Trusted workflow event identity is invalid: ${error.message}`);
+}
 const shaPattern = /^[a-f0-9]{40}$/;
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const allowedSources = new Set(SECURITY_POLICY.imageIdentity.allowedSources);
@@ -103,6 +110,9 @@ if (!inventory || typeof inventory !== 'object' || Array.isArray(inventory)) {
 const expectedSha = inventory.testedGitSha;
 const expectedRunId = String(process.env.GITHUB_RUN_ID ?? '');
 const expectedRunAttempt = String(process.env.GITHUB_RUN_ATTEMPT ?? '');
+failUnless(trustedWorkflowIdentity !== null && trustedWorkflowIdentity.testedGitSha === expectedSha
+  && process.env.TESTED_GIT_SHA === expectedSha,
+'Expected image inventory does not match the trusted checkout and tested workflow revision.');
 failUnless(inventory.schemaVersion === 2, 'Expected image inventory has an unsupported schemaVersion.');
 failUnless(shaPattern.test(expectedSha ?? ''), 'Expected image inventory does not contain a 40-character tested Git SHA.');
 failUnless(process.env.TESTED_GIT_SHA === expectedSha,
@@ -152,10 +162,8 @@ let effectiveArtifacts = inventory.expectedArtifacts;
 let selectedArtifactsByBase = new Map();
 try {
   const selection = readWorkflowArtifactSelection(selectionPath, {
-    repository: process.env.GITHUB_REPOSITORY,
-    runId: expectedRunId,
-    aggregationAttempt: expectedRunAttempt,
-    testedGitSha: expectedSha,
+    ...trustedWorkflowIdentity,
+    manifestSha256: process.env.ARTIFACT_SELECTION_SHA256,
   });
   selectedArtifactsByBase = selection.byBase;
   effectiveArtifacts = inventory.expectedArtifacts.map((expected) => {

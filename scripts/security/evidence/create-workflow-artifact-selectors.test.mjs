@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { SECURITY_POLICY } from '../config/policy.mjs';
 import { createArtifactSelectorDocument } from './create-workflow-artifact-selectors.mjs';
+
+const selectorScript = fileURLToPath(new URL('./create-workflow-artifact-selectors.mjs', import.meta.url));
+
+function runCli(args) {
+  return spawnSync(process.execPath, [selectorScript, ...args], { encoding: 'utf8' });
+}
 
 test('platform selector inventory covers required evidence, every image, and its actual producer job', () => {
   const document = createArtifactSelectorDocument('platform');
@@ -42,5 +51,101 @@ test('image selector resolves current scan inventory against the trusted matrix 
     assert.deepEqual(document.selectors.map((item) => item.producerJobId), ['backend-images', 'fdp39-release-governance']);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Kafka CLI creates a missing nested output directory and preserves exact producer and consumer mappings', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fdp-selector-cli-kafka-'));
+  try {
+    const output = join(root, 'target', 'kafka-image-consumers', 'selectors.json');
+    const result = runCli(['kafka', output]);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const document = JSON.parse(readFileSync(output, 'utf8'));
+    const byBase = new Map(document.selectors.map((item) => [item.artifactBase, item]));
+    assert.equal(document.mode, 'kafka');
+    assert.equal(byBase.get('kafka-test-image').producerJobId, 'kafka-test-image');
+    assert.equal(byBase.get('kafka-test-image').producerJobName, 'Build shared patched Kafka test image');
+    assert.equal(byBase.get('kafka-test-image').downloadGroup, 'producer');
+    assert.equal(byBase.get('kafka-test-image').download, true);
+    for (const consumer of SECURITY_POLICY.platformGate.kafkaImageConsumers) {
+      assert.equal(byBase.get(`${SECURITY_POLICY.platformGate.kafkaImageConsumerArtifactPrefix}-${consumer}`).downloadGroup, 'consumers');
+    }
+    for (const job of SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs) {
+      assert.equal(byBase.get(`${SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceArtifactPrefix}-${job}`).downloadGroup, 'runtime');
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('platform CLI creates its fresh-runner path with the complete required inventory', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fdp-selector-cli-platform-'));
+  try {
+    const output = join(root, 'target', 'platform-security', 'artifact-selectors.json');
+    const result = runCli(['platform', output]);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const document = JSON.parse(readFileSync(output, 'utf8'));
+    const byBase = new Map(document.selectors.map((item) => [item.artifactBase, item]));
+    assert.equal(document.mode, 'platform');
+    for (const base of SECURITY_POLICY.platformGate.requiredArtifactBases) assert.ok(byBase.has(base), base);
+    assert.equal(byBase.get('kafka-test-image').producerJobId, 'kafka-test-image');
+    assert.equal(byBase.get('kafka-test-image').producerOutput, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ordinary and historical image CLI inventories work with absent and existing parents deterministically', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fdp-selector-cli-image-'));
+  try {
+    const inventory = join(root, 'inventory.json');
+    const output = join(root, 'target', 'image-security', 'selectors.json');
+    writeFileSync(inventory, JSON.stringify({ expectedArtifacts: [
+      { artifactBase: 'backend-image-alert-service-security', logicalName: 'alert-service' },
+      { artifactBase: 'fdp39-release-image-security', logicalName: 'fdp39-release-image-security' },
+    ] }));
+    const first = runCli(['image', inventory, output]);
+    assert.equal(first.status, 0, first.stderr || first.stdout);
+    const firstBytes = readFileSync(output, 'utf8');
+    const document = JSON.parse(firstBytes);
+    assert.deepEqual(document.selectors.map((item) => item.producerJobId), ['backend-images', 'fdp39-release-governance']);
+    const second = runCli(['image', inventory, output]);
+    assert.equal(second.status, 0, second.stderr || second.stdout);
+    assert.equal(readFileSync(output, 'utf8'), firstBytes);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CLI failures remove stale selectors and report malformed input, unsupported mode, missing inventory, and blocked parents', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fdp-selector-cli-failures-'));
+  try {
+    const stale = join(root, 'target', 'selectors.json');
+    fs.mkdirSync(join(root, 'target'), { recursive: true });
+    writeFileSync(stale, '{"stale":true}\n');
+    const malformedInventory = join(root, 'bad.json');
+    writeFileSync(malformedInventory, '{');
+    const malformed = runCli(['image', malformedInventory, stale]);
+    assert.notEqual(malformed.status, 0);
+    assert.match(malformed.stderr, /Artifact selector preparation failed/);
+    assert.equal(fs.existsSync(stale), false);
+
+    const invalidModeOutput = join(root, 'invalid', 'selectors.json');
+    const invalidMode = runCli(['unknown', invalidModeOutput]);
+    assert.notEqual(invalidMode.status, 0);
+    assert.equal(fs.existsSync(invalidModeOutput), false);
+
+    const missingInventoryOutput = join(root, 'missing-inventory', 'selectors.json');
+    const missingInventory = runCli(['image', join(root, 'absent.json'), missingInventoryOutput]);
+    assert.notEqual(missingInventory.status, 0);
+    assert.equal(fs.existsSync(missingInventoryOutput), false);
+
+    const parentFile = join(root, 'parent-file');
+    writeFileSync(parentFile, 'not a directory');
+    const blockedParent = runCli(['platform', join(parentFile, 'selectors.json')]);
+    assert.notEqual(blockedParent.status, 0);
+    assert.match(blockedParent.stderr, /Artifact selector preparation failed/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

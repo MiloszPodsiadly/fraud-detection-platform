@@ -6,6 +6,7 @@ import { SECURITY_POLICY } from '../config/policy.mjs';
 import { verifyOciImageArchive } from './oci-image-archive.mjs';
 import { readWorkflowArtifactSelection } from './workflow-artifact-selection.mjs';
 import { evaluateRequiredKafkaConsumerJobResults } from './kafka-consumer-job-results.mjs';
+import { getWorkflowIdentityFromEnvironment } from './workflow-run-identity.mjs';
 
 const [producerDirectoryArgument, consumersDirectoryArgument, runtimeDirectoryArgument, outputPathArgument, selectionPathArgument] = process.argv.slice(2);
 if (!producerDirectoryArgument || !consumersDirectoryArgument || !runtimeDirectoryArgument || !outputPathArgument || !selectionPathArgument || process.argv.length !== 7) {
@@ -23,14 +24,18 @@ const runAttempt = String(process.env.GITHUB_RUN_ATTEMPT ?? '');
 const producerArtifactId = String(process.env.KAFKA_PRODUCER_ARTIFACT_ID ?? '');
 const producerAttempt = String(process.env.KAFKA_PRODUCER_ATTEMPT ?? '');
 const failures = [];
+let trustedWorkflowIdentity = null;
+try {
+  trustedWorkflowIdentity = getWorkflowIdentityFromEnvironment();
+} catch (error) {
+  failures.push(`Trusted workflow event identity is invalid: ${error.message}`);
+}
 let effectiveArtifactsByBase = new Map();
 let selectionManifest;
 try {
   const selection = readWorkflowArtifactSelection(selectionPath, {
-    repository: process.env.GITHUB_REPOSITORY,
-    runId,
-    aggregationAttempt: runAttempt,
-    testedGitSha,
+    ...trustedWorkflowIdentity,
+    manifestSha256: process.env.ARTIFACT_SELECTION_SHA256,
   });
   selectionManifest = selection.manifest;
   effectiveArtifactsByBase = selection.byBase;
@@ -79,7 +84,9 @@ if (producerEvidence && metadata) {
   }
 }
 
-if (!/^[a-f0-9]{40}$/.test(testedGitSha)) failures.push('Tested Git SHA is missing or malformed.');
+if (!/^[a-f0-9]{40}$/.test(testedGitSha) || trustedWorkflowIdentity?.testedGitSha !== testedGitSha) {
+  failures.push('Tested Git SHA is missing, malformed, or differs from trusted workflow context.');
+}
 if (!/^[1-9][0-9]*$/.test(runId) || !/^[1-9][0-9]*$/.test(runAttempt)) failures.push('Workflow run ID or attempt is missing or malformed.');
 if (!/^[1-9][0-9]*$/.test(producerArtifactId) || !/^[1-9][0-9]*$/.test(producerAttempt)) {
   failures.push('Exact Kafka producer artifact ID or producer attempt is missing or malformed.');
@@ -101,7 +108,9 @@ if (producerEvidence && (producerEvidence.testedGitSha !== testedGitSha
 const expectedConsumers = SECURITY_POLICY.platformGate.kafkaImageConsumers;
 const workflowArtifactIdentityValid = /^[a-f0-9]{40}$/.test(testedGitSha)
   && /^[1-9][0-9]*$/.test(runId)
-  && /^[1-9][0-9]*$/.test(runAttempt);
+  && /^[1-9][0-9]*$/.test(runAttempt)
+  && trustedWorkflowIdentity?.runId === runId
+  && String(trustedWorkflowIdentity?.aggregationAttempt) === runAttempt;
 let actualArtifactDirectories = [];
 try {
   actualArtifactDirectories = readdirSync(consumersDirectory, { withFileTypes: true })

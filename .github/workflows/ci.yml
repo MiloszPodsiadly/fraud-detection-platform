@@ -1572,42 +1572,55 @@ jobs:
         run: node scripts/security/run-security-regression-tests.mjs
 
       - name: Derive expected FDP image scan inventory
+        id: create_expected_inventory
         run: node scripts/security/run-security-gate.mjs image-inventory --write-ci-inventory target/image-security/expected-inventory.json
 
       - name: Create trusted FDP image artifact selectors
-        if: always()
+        id: create_selectors
+        if: ${{ always() && !cancelled() && steps.create_expected_inventory.outcome == 'success' }}
         run: node scripts/security/evidence/create-workflow-artifact-selectors.mjs image target/image-security/expected-inventory.json target/image-security/selectors.json
 
       - name: Resolve effective FDP image artifacts from this workflow run
-        id: select_artifacts
-        if: always()
+        id: resolve_artifacts
+        if: ${{ always() && !cancelled() && steps.create_selectors.outcome == 'success' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/security/evidence/resolve-workflow-artifacts.mjs target/image-security/selectors.json target/image-security/artifact-selection.json
 
+      - name: Require the complete selected FDP image artifact group
+        id: require_artifact_groups
+        if: ${{ always() && !cancelled() && steps.resolve_artifacts.outcome == 'success' }}
+        env:
+          ARTIFACT_IDS_IMAGES: ${{ steps.resolve_artifacts.outputs.artifact_ids_images }}
+        run: test -n "$ARTIFACT_IDS_IMAGES"
+
       - name: Download FDP image scan artifacts for this revision
-        if: ${{ always() && steps.select_artifacts.outputs.artifact_ids_images != '' }}
+        id: download_image_artifacts
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.resolve_artifacts.outputs.artifact_ids_images != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ steps.select_artifacts.outputs.artifact_ids_images }}
+          artifact-ids: ${{ steps.resolve_artifacts.outputs.artifact_ids_images }}
           path: target/image-security/downloads
           merge-multiple: false
           digest-mismatch: error
 
       - name: Validate complete FDP image scans and SBOMs
-        if: always()
+        id: validate_image_evidence
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.download_image_artifacts.outcome == 'success' }}
         run: node scripts/security/run-security-gate.mjs image-evidence target/image-security/expected-inventory.json target/image-security/downloads target/image-security/artifact-selection.json
+        env:
+          ARTIFACT_SELECTION_SHA256: ${{ steps.resolve_artifacts.outputs.manifest_sha256 }}
 
       - name: Resolve FDP image scan validation artifact name
         id: artifact_identity
-        if: always()
+        if: ${{ always() && !cancelled() && steps.validate_image_evidence.outcome == 'success' }}
         uses: ./.github/actions/workflow-artifact-identity
         with:
           artifact-base: fdp-image-scan-validation
           tested-git-sha: ${{ github.sha }}
 
       - name: Upload FDP image scan evidence validation summary
-        if: always()
+        if: ${{ always() && !cancelled() && steps.validate_image_evidence.outcome == 'success' && steps.artifact_identity.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.artifact_identity.outputs.artifact_name }}
@@ -1638,49 +1651,64 @@ jobs:
       TESTED_GIT_SHA: ${{ github.sha }}
     steps:
       - name: Checkout
+        id: checkout
         if: always()
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Create trusted Kafka producer and consumer selectors
-        if: always()
+        id: create_selectors
+        if: ${{ always() && !cancelled() && steps.checkout.outcome == 'success' }}
         run: node scripts/security/evidence/create-workflow-artifact-selectors.mjs kafka target/kafka-image-consumers/selectors.json
 
       - name: Resolve effective Kafka artifacts from this workflow run
-        id: select_artifacts
-        if: always()
+        id: resolve_artifacts
+        if: ${{ always() && !cancelled() && steps.create_selectors.outcome == 'success' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/security/evidence/resolve-workflow-artifacts.mjs target/kafka-image-consumers/selectors.json target/kafka-image-consumers/artifact-selection.json
 
+      - name: Require every selected Kafka artifact group
+        id: require_artifact_groups
+        if: ${{ always() && !cancelled() && steps.resolve_artifacts.outcome == 'success' }}
+        env:
+          ARTIFACT_IDS_PRODUCER: ${{ steps.resolve_artifacts.outputs.artifact_ids_producer }}
+          ARTIFACT_IDS_CONSUMERS: ${{ steps.resolve_artifacts.outputs.artifact_ids_consumers }}
+          ARTIFACT_IDS_RUNTIME: ${{ steps.resolve_artifacts.outputs.artifact_ids_runtime }}
+        run: test -n "$ARTIFACT_IDS_PRODUCER" && test -n "$ARTIFACT_IDS_CONSUMERS" && test -n "$ARTIFACT_IDS_RUNTIME"
+
       - name: Download the producer OCI archive and proof
-        if: ${{ always() && steps.select_artifacts.outputs.artifact_ids_producer != '' }}
+        id: download_kafka_producer
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.resolve_artifacts.outputs.artifact_ids_producer != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ steps.select_artifacts.outputs.artifact_ids_producer }}
+          artifact-ids: ${{ steps.resolve_artifacts.outputs.artifact_ids_producer }}
           path: target/kafka-image-consumers/producer
           merge-multiple: true
           digest-mismatch: error
 
       - name: Download every effective Kafka consumer proof
-        if: ${{ always() && steps.select_artifacts.outputs.artifact_ids_consumers != '' }}
+        id: download_kafka_consumers
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.resolve_artifacts.outputs.artifact_ids_consumers != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ steps.select_artifacts.outputs.artifact_ids_consumers }}
+          artifact-ids: ${{ steps.resolve_artifacts.outputs.artifact_ids_consumers }}
           path: target/kafka-image-consumers/consumers
           merge-multiple: false
           digest-mismatch: error
 
       - name: Download actual Kafka runtime consumption evidence
-        if: ${{ always() && steps.select_artifacts.outputs.artifact_ids_runtime != '' }}
+        id: download_kafka_runtime
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.resolve_artifacts.outputs.artifact_ids_runtime != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ steps.select_artifacts.outputs.artifact_ids_runtime }}
+          artifact-ids: ${{ steps.resolve_artifacts.outputs.artifact_ids_runtime }}
           path: target/kafka-image-consumers/runtime
           merge-multiple: false
           digest-mismatch: error
 
       - name: Validate OCI bytes, every consumer, and actual Compose runtimes
-        if: always()
+        id: validate_kafka_artifacts
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.download_kafka_producer.outcome == 'success' && steps.download_kafka_consumers.outcome == 'success' && steps.download_kafka_runtime.outcome == 'success' }}
         run: >-
           node scripts/security/evidence/validate-kafka-image-consumers.mjs
           target/kafka-image-consumers/producer
@@ -1689,19 +1717,20 @@ jobs:
           target/kafka-image-consumers/kafka-image-consumers.json
           target/kafka-image-consumers/artifact-selection.json
         env:
-          KAFKA_PRODUCER_ARTIFACT_ID: ${{ steps.select_artifacts.outputs.kafka_producer_artifact_id }}
-          KAFKA_PRODUCER_ATTEMPT: ${{ steps.select_artifacts.outputs.kafka_producer_attempt }}
+          KAFKA_PRODUCER_ARTIFACT_ID: ${{ steps.resolve_artifacts.outputs.kafka_producer_artifact_id }}
+          KAFKA_PRODUCER_ATTEMPT: ${{ steps.resolve_artifacts.outputs.kafka_producer_attempt }}
+          ARTIFACT_SELECTION_SHA256: ${{ steps.resolve_artifacts.outputs.manifest_sha256 }}
 
       - name: Resolve Kafka consumer summary artifact name
         id: artifact_identity
-        if: always()
+        if: ${{ always() && !cancelled() && steps.validate_kafka_artifacts.outcome == 'success' }}
         uses: ./.github/actions/workflow-artifact-identity
         with:
           artifact-base: kafka-image-consumers
           tested-git-sha: ${{ github.sha }}
 
       - name: Upload shared Kafka consumer validation summary
-        if: always()
+        if: ${{ always() && !cancelled() && steps.validate_kafka_artifacts.outcome == 'success' && steps.artifact_identity.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.artifact_identity.outputs.artifact_name }}
@@ -1908,14 +1937,13 @@ jobs:
       contents: read
     env:
       TESTED_GIT_SHA: ${{ github.sha }}
-      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      PR_MERGE_SHA: ${{ github.event.pull_request.head.sha && github.sha || '' }}
       KAFKA_PRODUCER_ARTIFACT_ID: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
       KAFKA_PRODUCER_ATTEMPT: ${{ needs.kafka-test-image.outputs.producer_attempt }}
       PLATFORM_SECURITY_NEEDS_JSON: ${{ toJSON(needs) }}
       PLATFORM_SECURITY_ARTIFACT_DIRECTORY: target/platform-security/artifacts
     steps:
       - name: Checkout the tested revision
+        id: checkout
         if: ${{ always() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1927,33 +1955,44 @@ jobs:
         run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
 
       - name: Set up the pinned Node runtime
+        id: setup_node
         if: ${{ always() }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ steps.security-policy.outputs.node_version }}
 
       - name: Create trusted platform artifact selectors
-        if: ${{ always() }}
+        id: create_selectors
+        if: ${{ always() && !cancelled() && steps.checkout.outcome == 'success' && steps.security-policy.outcome == 'success' && steps.setup_node.outcome == 'success' }}
         run: node scripts/security/evidence/create-workflow-artifact-selectors.mjs platform target/platform-security/artifact-selectors.json
 
       - name: Resolve effective platform evidence from this workflow run
-        id: select_artifacts
-        if: ${{ always() }}
+        id: resolve_artifacts
+        if: ${{ always() && !cancelled() && steps.create_selectors.outcome == 'success' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/security/evidence/resolve-workflow-artifacts.mjs target/platform-security/artifact-selectors.json target/platform-security/artifact-selection.json
 
+      - name: Require the complete selected platform artifact group
+        id: require_artifact_groups
+        if: ${{ always() && !cancelled() && steps.resolve_artifacts.outcome == 'success' }}
+        env:
+          ARTIFACT_IDS_PLATFORM: ${{ steps.resolve_artifacts.outputs.artifact_ids_platform }}
+        run: test -n "$ARTIFACT_IDS_PLATFORM"
+
       - name: Download the selected revision-bound security artifacts
-        if: ${{ always() && steps.select_artifacts.outputs.artifact_ids_platform != '' }}
+        id: download_platform_artifacts
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.resolve_artifacts.outputs.artifact_ids_platform != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ steps.select_artifacts.outputs.artifact_ids_platform }}
+          artifact-ids: ${{ steps.resolve_artifacts.outputs.artifact_ids_platform }}
           path: target/platform-security/artifacts
           merge-multiple: false
           digest-mismatch: error
 
       - name: Verify all producers and publish the platform security decision
-        if: ${{ always() }}
+        id: validate_platform_gate
+        if: ${{ always() && !cancelled() && steps.checkout.outcome == 'success' && steps.security-policy.outcome == 'success' && steps.setup_node.outcome == 'success' && steps.require_artifact_groups.outcome == 'success' && steps.download_platform_artifacts.outcome == 'success' }}
         run: |
           test "$(git rev-parse HEAD)" = "$TESTED_GIT_SHA"
           node scripts/security/run-security-gate.mjs platform-security-evidence \
@@ -1961,19 +2000,20 @@ jobs:
             target/platform-security/platform-security-evidence.json \
             target/platform-security/artifact-selection.json
         env:
-          KAFKA_PRODUCER_ARTIFACT_ID: ${{ steps.select_artifacts.outputs.kafka_producer_artifact_id }}
-          KAFKA_PRODUCER_ATTEMPT: ${{ steps.select_artifacts.outputs.kafka_producer_attempt }}
+          KAFKA_PRODUCER_ARTIFACT_ID: ${{ steps.resolve_artifacts.outputs.kafka_producer_artifact_id }}
+          KAFKA_PRODUCER_ATTEMPT: ${{ steps.resolve_artifacts.outputs.kafka_producer_attempt }}
+          ARTIFACT_SELECTION_SHA256: ${{ steps.resolve_artifacts.outputs.manifest_sha256 }}
 
       - name: Resolve platform security artifact name
         id: artifact_identity
-        if: ${{ always() }}
+        if: ${{ always() && !cancelled() && steps.validate_platform_gate.outcome == 'success' }}
         uses: ./.github/actions/workflow-artifact-identity
         with:
           artifact-base: ${{ steps.security-policy.outputs.platform_gate_artifact_name }}
           tested-git-sha: ${{ github.sha }}
 
       - name: Upload the unified platform security evidence contract
-        if: ${{ always() }}
+        if: ${{ always() && !cancelled() && steps.validate_platform_gate.outcome == 'success' && steps.artifact_identity.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.artifact_identity.outputs.artifact_name }}
