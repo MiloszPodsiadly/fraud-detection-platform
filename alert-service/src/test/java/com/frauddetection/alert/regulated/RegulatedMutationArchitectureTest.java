@@ -7,7 +7,9 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -1935,23 +1937,37 @@ class RegulatedMutationArchitectureTest {
     void liveRuntimeCheckpointFixtureDockerfileMustNotBeUsedByReleasePaths() throws Exception {
         String ci = Files.readString(Path.of("../.github/workflows/ci.yml"));
         String compose = Files.readString(Path.of("../deployment/docker-compose.yml"));
-        String liveCheckpointJob = ci.substring(
-                ci.indexOf("fdp38-live-runtime-checkpoint-chaos:"),
-                ci.indexOf("\n  fdp39-release-governance:", ci.indexOf("fdp38-live-runtime-checkpoint-chaos:"))
-        );
-        String releaseGovernanceJob = ci.substring(
-                ci.indexOf("fdp39-release-governance:"),
-                ci.indexOf("\n  fdp40-release-controls:", ci.indexOf("fdp39-release-governance:"))
-        );
-        String ciOutsideFixtureJobs = ci.replace(liveCheckpointJob, "").replace(releaseGovernanceJob, "");
+        Map<String, Object> workflow = CiBuildxWorkflowPolicy.parse(ci);
 
         assertThat(compose).doesNotContain("Dockerfile.alert-service-fdp38-fixture");
-        assertThat(ciOutsideFixtureJobs).doesNotContain("Dockerfile.alert-service-fdp38-fixture");
-        assertThat(liveCheckpointJob).contains("Dockerfile.alert-service-fdp38-fixture");
-        assertThat(releaseGovernanceJob).contains("Dockerfile.alert-service-fdp38-fixture");
-        assertThat(ci).contains(
-                "docker build -f deployment/Dockerfile.backend --build-arg MODULE_NAME=alert-service -t fdp37-alert-service"
-        );
+        assertThat(CiBuildxWorkflowPolicy.fixtureBuildViolations(workflow)).isEmpty();
+        assertThat(CiBuildxWorkflowPolicy.buildViolations(workflow,
+                new CiBuildxWorkflowPolicy.BuildExpectation(
+                        "fdp38-live-runtime-checkpoint-chaos",
+                        "build-fdp38-fixture",
+                        "deployment/Dockerfile.alert-service-fdp38-fixture",
+                        "fdp38-alert-service-test-fixture:${{ github.sha }}",
+                        null,
+                        false
+                ))).isEmpty();
+        assertThat(CiBuildxWorkflowPolicy.buildViolations(workflow,
+                new CiBuildxWorkflowPolicy.BuildExpectation(
+                        "fdp39-release-governance",
+                        "build-fdp39-release-image",
+                        "deployment/Dockerfile.backend",
+                        "fdp39-alert-service:${{ github.sha }}",
+                        "MODULE_NAME=alert-service",
+                        true
+                ))).isEmpty();
+        assertThat(CiBuildxWorkflowPolicy.buildViolations(workflow,
+                new CiBuildxWorkflowPolicy.BuildExpectation(
+                        "fdp39-release-governance",
+                        "build-fdp39-fixture-image",
+                        "deployment/Dockerfile.alert-service-fdp38-fixture",
+                        "fdp38-alert-service-test-fixture:${{ github.sha }}",
+                        null,
+                        true
+                ))).isEmpty();
     }
 
     @Test
@@ -2023,16 +2039,50 @@ class RegulatedMutationArchitectureTest {
         String verifier = Files.readString(Path.of("../scripts/ci/verify-fdp37-artifacts.mjs"));
         String verifierHelpers = Files.readString(Path.of("../scripts/ci/artifact-verification-helpers.mjs"));
         String verifierSurface = verifier + "\n" + verifierHelpers;
+        Map<String, Object> workflow = CiBuildxWorkflowPolicy.parse(ci);
 
-        assertThat(ci).contains("fdp37-production-image-chaos:");
+        assertThat(CiBuildxWorkflowPolicy.buildViolations(workflow,
+                new CiBuildxWorkflowPolicy.BuildExpectation(
+                        "fdp37-production-image-chaos",
+                        "build-fdp37-image",
+                        "deployment/Dockerfile.backend",
+                        "fdp37-alert-service:${{ github.sha }}",
+                        "MODULE_NAME=alert-service",
+                        true
+                ))).isEmpty();
         assertThat(ci).contains("Build alert-service production-like image");
-        assertThat(ci).contains("docker build -f deployment/Dockerfile.backend --build-arg MODULE_NAME=alert-service -t fdp37-alert-service:${GITHUB_SHA} .");
-        assertThat(ci).contains("FDP37_ALERT_SERVICE_IMAGE=fdp37-alert-service:${GITHUB_SHA}");
-        assertThat(ci).contains("FDP37_ALERT_SERVICE_IMAGE_ID");
-        assertThat(ci).contains("FDP37_ALERT_SERVICE_IMAGE_DIGEST");
-        assertThat(ci).contains("-Dfdp37.alert-service.image=${FDP37_ALERT_SERVICE_IMAGE}");
-        assertThat(ci).contains("-Dfdp37.alert-service.image-id=${FDP37_ALERT_SERVICE_IMAGE_ID}");
-        assertThat(ci).contains("-Dfdp37.alert-service.image-digest=${FDP37_ALERT_SERVICE_IMAGE_DIGEST}");
+        List<Map<String, Object>> fdp37Steps = CiBuildxWorkflowPolicy.steps(
+                CiBuildxWorkflowPolicy.job(workflow, "fdp37-production-image-chaos"));
+        int buildIndex = indexOfStepById(fdp37Steps, "build-fdp37-image");
+        int loadIndex = indexOfStepByName(fdp37Steps, "Load the exported FDP-37 OCI image");
+        int scanIndex = indexOfStepByName(fdp37Steps, "Scan FDP-37 production-like image and save SBOM evidence");
+        int identityIndex = indexOfStepByName(fdp37Steps, "Record production-like image identity");
+        int kafkaIndex = indexOfStep(fdp37Steps, "./.github/actions/load-kafka-test-image");
+        int proofIndex = indexOfStepByName(fdp37Steps, "Run FDP-37 production image chaos suite");
+        assertThat(loadIndex).isGreaterThan(buildIndex);
+        assertThat(scanIndex).isGreaterThan(loadIndex);
+        assertThat(identityIndex).isGreaterThan(scanIndex);
+        assertThat(kafkaIndex).isGreaterThan(identityIndex);
+        assertThat(proofIndex).isGreaterThan(kafkaIndex);
+        Map<String, Object> identityStep = fdp37Steps.get(identityIndex);
+        String identityRun = identityStep.get("run").toString();
+        assertThat(identityRun)
+                .contains("IMAGE_REF=\"fdp37-alert-service:${GITHUB_SHA}\"")
+                .contains("docker image inspect \"$IMAGE_REF\" --format '{{.Id}}'")
+                .contains("docker image inspect \"$IMAGE_REF\" --format '{{if .RepoDigests}}")
+                .contains("FDP37_ALERT_SERVICE_IMAGE=%s\\n")
+                .contains("FDP37_ALERT_SERVICE_IMAGE_ID=%s\\n")
+                .contains("FDP37_ALERT_SERVICE_IMAGE_DIGEST=%s\\n")
+                .contains(">> \"$GITHUB_ENV\"");
+        String proofRun = fdp37Steps.get(proofIndex).get("run").toString();
+        assertThat(proofRun)
+                .contains("-Dfdp37.alert-service.image=${FDP37_ALERT_SERVICE_IMAGE}")
+                .contains("-Dfdp37.alert-service.image-id=${FDP37_ALERT_SERVICE_IMAGE_ID}")
+                .contains("-Dfdp37.alert-service.image-digest=${FDP37_ALERT_SERVICE_IMAGE_DIGEST}");
+        Map<String, Object> kafkaLoader = fdp37Steps.get(kafkaIndex);
+        assertThat(CiBuildxWorkflowPolicy.nestedMap(kafkaLoader, "with"))
+                .containsEntry("artifact-id", "${{ needs.kafka-test-image.outputs.kafka_artifact_id }}")
+                .containsEntry("producer-attempt", "${{ needs.kafka-test-image.outputs.producer_attempt }}");
         assertThat(ci).contains("RegulatedMutationProductionImageChaosIT");
         assertThat(ci).contains("RegulatedMutationProductionImageEvidenceIntegrityIT");
         assertThat(ci).contains("RegulatedMutationProductionImageConfigParityIT");
@@ -2059,6 +2109,161 @@ class RegulatedMutationArchitectureTest {
         assertThat(ci).contains("regulated-mutation-regression");
         assertThat(ci).contains("fdp36-real-chaos");
         assertThat(ci).contains("fdp35-production-readiness");
+    }
+
+    @Test
+    void everyKafkaDependentCiJobUsesTheVerifiedBuildxProvisioningContract() throws Exception {
+        Map<String, Object> ci = CiBuildxWorkflowPolicy.parse(
+                Files.readString(Path.of("../.github/workflows/ci.yml")));
+        Map<String, Object> composeCi = CiBuildxWorkflowPolicy.parse(
+                Files.readString(Path.of("../.github/workflows/docker-compose-ci.yml")));
+        Map<String, Object> securityPolicy = CiBuildxWorkflowPolicy.parse(
+                Files.readString(Path.of("../scripts/security/config/security-policy.json")));
+        List<String> expectedConsumers = (List<String>) CiBuildxWorkflowPolicy
+                .nestedMap(securityPolicy, "platformGate").get("kafkaImageConsumers");
+        Map<String, Integer> consumerActionCounts = new HashMap<>(CiBuildxWorkflowPolicy.actionUseCounts(
+                ci, "./.github/actions/load-kafka-test-image"));
+        CiBuildxWorkflowPolicy.actionUseCounts(composeCi, "./.github/actions/load-kafka-test-image")
+                .forEach((job, count) -> consumerActionCounts.merge(job, count, Integer::sum));
+        assertThat(CiBuildxWorkflowPolicy.actionUseViolations(
+                consumerActionCounts, expectedConsumers, "Kafka consumer action")).isEmpty();
+
+        assertThat(CiBuildxWorkflowPolicy.actionUseViolations(
+                CiBuildxWorkflowPolicy.actionUseCounts(ci, "./.github/actions/build-kafka-test-image"),
+                List.of("kafka-test-image"), "Kafka producer action")).isEmpty();
+
+        Map<String, Object> action = CiBuildxWorkflowPolicy.parse(
+                Files.readString(Path.of("../.github/actions/build-kafka-test-image/action.yml")));
+        List<Map<String, Object>> actionSteps = CiBuildxWorkflowPolicy.steps(
+                CiBuildxWorkflowPolicy.nestedMap(action, "runs"));
+        Map<String, Object> build = actionSteps.stream()
+                .filter(step -> "build-kafka".equals(step.get("id")))
+                .findFirst()
+                .orElseThrow();
+        Map<String, Object> buildWith = CiBuildxWorkflowPolicy.nestedMap(build, "with");
+        assertThat(build.get("uses")).isEqualTo(
+                "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc");
+        assertThat(buildWith)
+                .containsEntry("context", ".")
+                .containsEntry("file", "deployment/Dockerfile.kafka")
+                .containsEntry("builder", "${{ env.BUILDX_BUILDER }}")
+                .containsEntry("platforms", "${{ steps.security-policy.outputs.image_platform }}")
+                .containsEntry("push", false)
+                .containsEntry("outputs", "type=oci,dest=target/kafka-test-image/image.oci.tar")
+                .containsEntry("pull", true)
+                .containsEntry("no-cache", true)
+                .containsEntry("provenance", false)
+                .containsEntry("tags", "fdp-local/kafka:4.4.0-temurin-25.0.5.1_2-r4");
+        String buildKitLoader = "./.github/actions/use-hardened-buildkit";
+        assertThat(CiBuildxWorkflowPolicy.actionUseViolations(
+                CiBuildxWorkflowPolicy.actionUseCounts(ci, buildKitLoader),
+                List.of("kafka-test-image", "fdp37-production-image-chaos", "fdp38-live-runtime-checkpoint-chaos",
+                        "fdp39-release-governance", "docker"), "BuildKit consumer action")).isEmpty();
+        assertThat(CiBuildxWorkflowPolicy.actionUseViolations(
+                CiBuildxWorkflowPolicy.actionUseCounts(composeCi, buildKitLoader),
+                List.of("runtime-smoke", "app-hardening-runtime-smoke", "full-security-runtime-smoke",
+                        "maven-backend-dependency-cache", "backend-images", "service-images", "infrastructure-images"),
+                "reusable BuildKit consumer action")).isEmpty();
+
+        List<Map<String, Object>> kafkaJobSteps = CiBuildxWorkflowPolicy.steps(
+                CiBuildxWorkflowPolicy.job(ci, "kafka-test-image"));
+        Map<String, Object> loadBuildKit = kafkaJobSteps.stream()
+                .filter(step -> buildKitLoader.equals(step.get("uses")))
+                .findFirst().orElseThrow();
+        Map<String, Object> buildKafka = kafkaJobSteps.stream()
+                .filter(step -> "./.github/actions/build-kafka-test-image".equals(step.get("uses")))
+                .findFirst().orElseThrow();
+        assertThat(kafkaJobSteps.indexOf(loadBuildKit)).isLessThan(kafkaJobSteps.indexOf(buildKafka));
+        assertThat(CiBuildxWorkflowPolicy.nestedMap(loadBuildKit, "with"))
+                .containsEntry("artifact-id", "${{ needs.hardened-buildkit.outputs.artifact_id }}")
+                .containsEntry("producer-attempt", "${{ needs.hardened-buildkit.outputs.producer_attempt }}")
+                .containsEntry("evidence-sha256", "${{ needs.hardened-buildkit.outputs.evidence_sha256 }}");
+
+        Map<String, Object> buildKitAction = CiBuildxWorkflowPolicy.parse(
+                Files.readString(Path.of("../.github/actions/use-hardened-buildkit/action.yml")));
+        List<Map<String, Object>> buildKitSteps = CiBuildxWorkflowPolicy.steps(
+                CiBuildxWorkflowPolicy.nestedMap(buildKitAction, "runs"));
+        assertThat(buildKitSteps).anySatisfy(step -> {
+            assertThat(step.get("uses")).isEqualTo(
+                    "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069");
+            assertThat(CiBuildxWorkflowPolicy.nestedMap(step, "with"))
+                    .containsEntry("version", "v0.39.0")
+                    .containsEntry("driver", "docker")
+                    .containsEntry("use", false);
+        });
+        assertThat(buildKitSteps).anySatisfy(step -> {
+            assertThat(step.get("name")).isEqualTo("Verify the artifact and running OCI worker");
+            assertThat(step.get("run").toString()).contains("scripts/with-local-buildkit.sh", "BUILDX_BUILDER");
+        });
+        assertThat(actionSteps).anySatisfy(step -> {
+            assertThat(step.get("name")).isEqualTo("Verify loaded Kafka identity and runtime");
+            assertThat(step.get("run")).isEqualTo("node scripts/security/run-security-gate.mjs kafka-image-proof");
+        });
+        Map<String, Object> producerOutputs = CiBuildxWorkflowPolicy.nestedMap(action, "outputs");
+        assertThat(((Map<?, ?>) producerOutputs.get("kafka_artifact_id")).get("value"))
+                .isEqualTo("${{ steps.upload-kafka-artifact.outputs.artifact-id }}");
+        Map<String, Object> producerIdentity = actionSteps.stream()
+                .filter(step -> "artifact_identity".equals(step.get("id")))
+                .findFirst().orElseThrow();
+        assertThat(CiBuildxWorkflowPolicy.nestedMap(producerIdentity, "with"))
+                .containsEntry("artifact-base", "kafka-test-image")
+                .containsEntry("tested-git-sha", "${{ github.sha }}");
+        Map<String, Object> producerUpload = actionSteps.stream()
+                .filter(step -> "upload-kafka-artifact".equals(step.get("id")))
+                .findFirst().orElseThrow();
+        assertThat(producerUpload.get("uses")).isEqualTo(
+                "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9");
+        assertThat(CiBuildxWorkflowPolicy.nestedMap(producerUpload, "with"))
+                .containsEntry("name", "${{ steps.artifact_identity.outputs.artifact_name }}")
+                .containsEntry("path", "target/kafka-test-image");
+
+        Map<String, Object> consumerAction = CiBuildxWorkflowPolicy.parse(
+                Files.readString(Path.of("../.github/actions/load-kafka-test-image/action.yml")));
+        List<Map<String, Object>> consumerSteps = CiBuildxWorkflowPolicy.steps(
+                CiBuildxWorkflowPolicy.nestedMap(consumerAction, "runs"));
+        Map<String, Object> consumerDownload = consumerSteps.stream()
+                .filter(step -> "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+                        .equals(step.get("uses")))
+                .findFirst().orElseThrow();
+        assertThat(CiBuildxWorkflowPolicy.nestedMap(consumerDownload, "with"))
+                .containsEntry("artifact-ids", "${{ inputs.artifact-id }}")
+                .containsEntry("path", "target/kafka-shared-image");
+        Map<String, Object> producerJobOutputs = CiBuildxWorkflowPolicy.nestedMap(
+                CiBuildxWorkflowPolicy.job(ci, "kafka-test-image"), "outputs");
+        assertThat(producerJobOutputs)
+                .containsEntry("kafka_artifact_id", "${{ steps.kafka-image.outputs.kafka_artifact_id }}")
+                .containsEntry("producer_attempt", "${{ github.run_attempt }}");
+        assertThat(consumerSteps).anySatisfy(step -> {
+            assertThat(step.get("name")).isEqualTo("Validate and load the preserved OCI image without registry fallback");
+            assertThat(step.get("run").toString()).contains("docker load --input");
+        });
+    }
+
+    private int indexOfStep(List<Map<String, Object>> steps, String action) {
+        for (int index = 0; index < steps.size(); index++) {
+            if (action.equals(steps.get(index).get("uses"))) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private int indexOfStepByName(List<Map<String, Object>> steps, String name) {
+        for (int index = 0; index < steps.size(); index++) {
+            if (name.equals(steps.get(index).get("name"))) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private int indexOfStepById(List<Map<String, Object>> steps, String id) {
+        for (int index = 0; index < steps.size(); index++) {
+            if (id.equals(steps.get(index).get("id"))) {
+                return index;
+            }
+        }
+        return -1;
     }
 
     private void assertForbiddenPhraseIsContextual(String source, String phrase) {

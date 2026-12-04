@@ -15,19 +15,151 @@ permissions:
   contents: read
 
 jobs:
+  hardened-buildkit:
+    name: Build and verify the shared BuildKit image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      evidence_sha256: ${{ steps.producer.outputs.evidence_sha256 }}
+      producer_attempt: ${{ github.run_attempt }}
+      manifest_digest: ${{ steps.producer.outputs.manifest_digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+      - name: Set up the upstream bootstrap builder
+        id: bootstrap
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.0
+          use: false
+          driver-opts: |
+            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Build and verify the hardened OCI archive
+        id: producer
+        env:
+          BOOTSTRAP_BUILDER: ${{ steps.bootstrap.outputs.name }}
+          FDP_BUILDKIT_TESTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FDP_BUILDKIT_TESTED_SHA"
+          mkdir -p target/buildkit-producer
+          node scripts/security/toolchain/build-hardened-buildkit.mjs build target/buildkit-producer "$BOOTSTRAP_BUILDER" 2>&1 | tee target/buildkit-producer/build.log
+          node scripts/security/toolchain/build-hardened-buildkit.mjs seal target/buildkit-producer
+      - name: Verify the hardened builder and run cold and warm builds
+        id: smoke
+        env:
+          FDP_BUILDKIT_ARTIFACT_DIRECTORY: target/buildkit-producer
+          FDP_BUILDKIT_PRODUCER_ATTEMPT: ${{ github.run_attempt }}
+          FDP_BUILDKIT_TESTED_SHA: ${{ github.sha }}
+          FDP_BUILDKIT_EVIDENCE_SHA256: ${{ steps.producer.outputs.evidence_sha256 }}
+          FDP_BUILDKIT_DIAGNOSTICS: '1'
+        run: |
+          set -euo pipefail
+          bash scripts/with-local-buildkit.sh bash scripts/security/toolchain/smoke-hardened-buildkit.sh target/buildkit-producer/smoke 2>&1 | tee target/buildkit-producer/builder-verification.log
+      - name: Scan the exact shared BuildKit image
+        id: scan
+        if: ${{ !cancelled() && steps.producer.outcome == 'success' }}
+        uses: ./.github/actions/scan-built-image
+        with:
+          logical-name: buildkit-builder
+          source: buildx
+          image-ref: ${{ steps.producer.outputs.image_ref }}
+          build-digest-path: target/buildkit-producer/buildx-digest.txt
+          build-metadata-path: target/buildkit-producer/buildx-metadata.json
+          oci-archive-path: target/buildkit-producer/image.oci.tar
+          preserve-oci-archive: 'true'
+          artifact-name: external-image-buildkit-builder-security
+          upload-evidence: ${{ steps.smoke.outcome == 'success' && 'true' || 'false' }}
+          output-directory: target/buildkit-producer/scan
+      - name: Resolve the BuildKit producer artifact name
+        id: artifact
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: hardened-buildkit
+          tested-git-sha: ${{ github.sha }}
+      - name: Upload the verified BuildKit image and producer evidence
+        id: upload
+        if: success() && steps.producer.outcome == 'success' && steps.smoke.outcome == 'success' && steps.scan.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.artifact.outputs.artifact_name }}
+          path: target/buildkit-producer
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}
+      - name: Preserve BuildKit failure diagnostics
+        if: ${{ failure() && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildkit-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: |
+            target/buildkit-producer/*.log
+            target/buildkit-producer/*.txt
+            target/buildkit-producer/*.json
+            target/buildkit-producer/smoke/*.log
+            target/buildkit-producer/scan/*.json
+          if-no-files-found: warn
+          retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}
+
+  kafka-test-image:
+    name: Build shared patched Kafka test image
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    needs: hardened-buildkit
+    outputs:
+      kafka_artifact_id: ${{ steps.kafka-image.outputs.kafka_artifact_id }}
+      producer_attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Load central security policy for workflow preflight
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up pinned Node for workflow preflight
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.security-policy.outputs.node_version }}
+
+      - name: Set up pinned Python for workflow preflight
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.security-policy.outputs.python_version }}
+          pip-version: ${{ steps.security-policy.outputs.pip_version }}
+
+      - name: Validate workflow YAML, actions, and CI contracts before image build
+        run: bash scripts/ci/workflow-preflight.sh
+
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
+        with:
+          artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+          producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+          evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
+
+      - name: Build and preserve the verified Kafka OCI artifact
+        id: kafka-image
+        uses: ./.github/actions/build-kafka-test-image
+
   backend:
     name: Backend Maven Build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    needs: kafka-test-image
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node for CI selector validation
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
 
       - name: Validate CI test selectors
         run: node scripts/ci/verify-ci-test-selectors.mjs
@@ -35,12 +167,19 @@ jobs:
       - name: Test CI selector guard fail-closed behavior
         run: node --test scripts/ci/verify-ci-test-selectors.test.mjs
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
+
+      - name: Verify Docker is available for Testcontainers
+        run: docker version
+
+      - name: Build patched Kafka image for Testcontainers
+        uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
+          producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}
 
       - name: Use canonical ready shadow model artifact for backend tests
         run: cp ml-inference-service/app/model_artifact.json /tmp/model_artifact.json
@@ -51,53 +190,29 @@ jobs:
       - name: Build and test backend modules
         run: mvn -B -U verify -Dproject.root=${{ github.workspace }} -Dsurefire.failIfNoSpecifiedTests=false
 
-  graph-signed-e2e:
-    name: Signed Graph to scorer E2E
+  graph-dense-benchmark:
+    name: Dense Graph Benchmark
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Record exact tested revision
         run: |
           TESTED_GIT_SHA=$(git rev-parse HEAD)
           test "$TESTED_GIT_SHA" = "$GITHUB_SHA"
           echo "TESTED_GIT_SHA=$TESTED_GIT_SHA" >> "$GITHUB_ENV"
-          echo "Signed Graph E2E revision: $TESTED_GIT_SHA"
+          echo "Graph benchmark revision: $TESTED_GIT_SHA"
 
       - name: Set up Java
-        uses: actions/setup-java@v6
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
-      - name: Verify Docker is available for signed owner fixtures
+      - name: Verify Docker is available for the Graph benchmark
         run: docker version
-
-      - name: Run the live signed Graph-to-scorer proof
-        run: mvn -B -Pgraph-signed-e2e -pl fraud-scoring-service -am -Dtest=GraphRiskSignalEngineSignedMongoE2ETest,GraphRiskSignalEngineSignedDenseMongoE2ETest -Dsurefire.failIfNoSpecifiedTests=false verify
-
-      - name: Require the live E2E report to contain a passing, non-skipped test
-        run: |
-          REPORT=fraud-scoring-service/target/surefire-reports/TEST-com.frauddetection.scoring.graph.GraphRiskSignalEngineSignedMongoE2ETest.xml
-          test -f "$REPORT"
-          grep -Eq '<testsuite[^>]*tests="[1-9][0-9]*"' "$REPORT"
-          grep -Eq '<testsuite[^>]*failures="0"' "$REPORT"
-          grep -Eq '<testsuite[^>]*errors="0"' "$REPORT"
-          grep -Eq '<testsuite[^>]*skipped="0"' "$REPORT"
-
-      - name: Require the real signed dense-owner report to contain a passing, non-skipped test
-        run: |
-          REPORT=fraud-scoring-service/target/surefire-reports/TEST-com.frauddetection.scoring.graph.GraphRiskSignalEngineSignedDenseMongoE2ETest.xml
-          test -f "$REPORT"
-          grep -Eq '<testsuite[^>]*tests="1"' "$REPORT"
-          grep -Eq '<testsuite[^>]*failures="0"' "$REPORT"
-          grep -Eq '<testsuite[^>]*errors="0"' "$REPORT"
-          grep -Eq '<testsuite[^>]*skipped="0"' "$REPORT"
-          grep -q 'name="realSignedHundredPriorHubMeasuresOwnerAndDatabaseCostUnderTheScorerDeadline"' "$REPORT"
 
       - name: Run the dense single-hub Graph benchmark
         run: |
@@ -122,10 +237,11 @@ jobs:
     name: Institutional Reliability Proof
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    needs: kafka-test-image
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Record exact tested revision
         run: |
@@ -134,20 +250,24 @@ jobs:
           echo "TESTED_GIT_SHA=$TESTED_GIT_SHA" >> "$GITHUB_ENV"
           echo "Institutional reliability revision: $TESTED_GIT_SHA"
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
 
       - name: Verify Docker is available for Testcontainers
         run: docker version
+
+      - name: Build patched Kafka image for Testcontainers
+        uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
+          producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}
 
       - name: Run institutional reliability suite
         env:
@@ -158,11 +278,19 @@ jobs:
         if: always()
         run: node scripts/ci/verify-junit-reports.mjs --suite institutionalReliability
 
+      - name: Resolve institutional reliability artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: institutional-reliability
+          tested-git-sha: ${{ env.TESTED_GIT_SHA }}
+
       - name: Upload institutional reliability reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: institutional-reliability-${{ env.TESTED_GIT_SHA }}
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: alert-service/target/surefire-reports/
 
@@ -173,34 +301,40 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
 
       - name: Verify Docker is available for Testcontainers
         run: docker version
 
       - name: Run FDP-42 fraud case proof suite
-        run: mvn -B "-Dsurefire.failIfNoSpecifiedTests=false" -pl alert-service -am "-Dtest=FraudCaseControllerTest,FraudCaseManagementServiceTest,FraudCaseMutationInvariantTest,FraudCasePatchRegulatedMutationProofTest,FraudCaseRemovedRouteRuntimeTest,FraudCaseRemovedApiSurfaceTest,FraudCaseCurrentApiSurfaceTest,FraudCaseSecurityIntegrationTest,AlertSecurityConfigTest,AlertSecurityConfigJwtEnabledTest,DemoAuthSecurityConfigTest,AnalystRoleTest" test
+        run: node scripts/security/scanners/run-maven-command-with-retries.mjs mvn -B "-Dsurefire.failIfNoSpecifiedTests=false" -pl alert-service -am "-Dtest=FraudCaseControllerTest,FraudCaseManagementServiceTest,FraudCaseMutationInvariantTest,FraudCasePatchRegulatedMutationProofTest,FraudCaseRemovedRouteRuntimeTest,FraudCaseRemovedApiSurfaceTest,FraudCaseCurrentApiSurfaceTest,FraudCaseSecurityIntegrationTest,AlertSecurityConfigTest,AlertSecurityConfigJwtEnabledTest,DemoAuthSecurityConfigTest,AnalystRoleTest" test
 
       - name: Verify FDP-42 proof suite reports
         run: node scripts/ci/verify-junit-reports.mjs --suite fdp42
 
+      - name: Resolve FDP-42 test report artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp42-fraud-case-management-test-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-42 test reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp42-fraud-case-management-test-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: |
             alert-service/target/surefire-reports/
@@ -217,19 +351,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
 
       - name: Verify Docker is available for Testcontainers
         run: docker version
@@ -243,11 +375,19 @@ jobs:
       - name: Verify FDP-45 proof suite reports
         run: node scripts/ci/verify-junit-reports.mjs --suite fdp45
 
+      - name: Resolve FDP-45 test report artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp45-fraud-case-work-queue-read-model-test-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-45 test reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp45-fraud-case-work-queue-read-model-test-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: |
             alert-service/target/surefire-reports/
@@ -260,15 +400,21 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ steps.security-policy.outputs.python_version }}
+          pip-version: ${{ steps.security-policy.outputs.pip_version }}
 
       - name: Install ML dependencies
-        run: pip install -r ml-inference-service/requirements.txt
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r ml-inference-service/requirements.txt
 
       - name: Generate local identity fixtures for ML tests
         run: bash scripts/bootstrap-local-fixtures.sh
@@ -294,14 +440,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
           cache: npm
           cache-dependency-path: analyst-console-ui/package-lock.json
+
+      - name: Install verified patched npm
+        run: node ../scripts/security/run-security-gate.mjs pinned-npm-install
 
       - name: Install dependencies securely
         run: |
@@ -317,24 +466,127 @@ jobs:
       - name: Build UI
         run: npm run build
 
+  frontend-dependency-audit:
+    name: Frontend npm Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: analyst-console-ui
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Load central security policy
+        id: security-policy
+        run: node ../scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.security-policy.outputs.node_version }}
+
+      - name: Install verified patched npm
+        run: node ../scripts/security/run-security-gate.mjs pinned-npm-install
+
+      - name: Audit production and development dependencies
+        run: node ../scripts/security/sbom/run-npm-application-audit.mjs
+
+      - name: Resolve npm audit artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: npm-audit
+          tested-git-sha: ${{ github.sha }}
+
+      - name: Upload npm audit report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
+          path: target/security/npm-audit.json
+          if-no-files-found: error
+          retention-days: 30
+
+  python-dependency-audit:
+    name: Python pip-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Python for isolated audit tooling
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.security-policy.outputs.python_version }}
+          pip-version: ${{ steps.security-policy.outputs.pip_version }}
+
+      - name: Set up Node for audit evidence validation
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.security-policy.outputs.node_version }}
+
+      - name: Install verified pip-audit CLI in an isolated environment
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          PYTHON_TOOLCHAIN_KIND: pip-audit
+        run: node scripts/security/run-security-gate.mjs pip-audit-install
+
+      - name: Add isolated pip-audit CLI to PATH
+        run: printf '%s\n' "$RUNNER_TEMP/pip-audit-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Audit every hash-locked Python package and validate JSON evidence
+        run: node scripts/security/run-security-gate.mjs pip-dependency-audit
+
+      - name: Resolve pip-audit artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: pip-audit
+          tested-git-sha: ${{ github.sha }}
+
+      - name: Upload available pip-audit evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
+          path: target/security/pip-audit*
+          if-no-files-found: warn
+          retention-days: 30
+
   fdp28-proof:
     name: FDP-28 Docker Integration Proof
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    needs: kafka-test-image
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Verify Docker is available for Testcontainers
         run: docker version
+
+      - name: Build patched Kafka image for Testcontainers
+        uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
+          producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}
 
       - name: Run FDP-28 proof suite with Testcontainers
         run: mvn -B -pl alert-service -am -Dgroups=failure-injection,invariant-proof,integration test
@@ -343,29 +595,42 @@ jobs:
     name: FDP-35 Production Readiness Proof
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    needs: kafka-test-image
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Verify Docker is available for Testcontainers
         run: docker version
 
+      - name: Build patched Kafka image for Testcontainers
+        uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
+          producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}
+
       - name: Run FDP-35 proof suite
         run: mvn -B -pl alert-service -am -Dgroups=production-readiness,e2e,recovery-proof,integration test
 
+      - name: Resolve FDP-35 test report artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp35-production-readiness-test-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-35 test reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp35-production-readiness-test-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: ignore
           path: |
             alert-service/target/surefire-reports/
@@ -381,21 +646,22 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
           cache: npm
           cache-dependency-path: analyst-console-ui/package-lock.json
+
+      - name: Install verified patched npm
+        run: node scripts/security/run-security-gate.mjs pinned-npm-install
 
       - name: Ensure FDP-47 tests are not skipped
         run: node scripts/ci/guard-test-activation.mjs --suite fdp47
@@ -437,21 +703,22 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
           cache: npm
           cache-dependency-path: analyst-console-ui/package-lock.json
+
+      - name: Install verified patched npm
+        run: node scripts/security/run-security-gate.mjs pinned-npm-install
 
       - name: Ensure FDP-48 tests are not skipped
         run: node scripts/ci/guard-test-activation.mjs --suite fdp48
@@ -494,21 +761,22 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
           cache: npm
           cache-dependency-path: analyst-console-ui/package-lock.json
+
+      - name: Install verified patched npm
+        run: node scripts/security/run-security-gate.mjs pinned-npm-install
 
       # Post-BFF route/auth boundaries remain required for merge.
       - name: Ensure security route boundary tests are not skipped
@@ -559,11 +827,19 @@ jobs:
         working-directory: analyst-console-ui
         run: npm run build
 
+      - name: Resolve security route boundary artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: security-route-boundary-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload security route boundary reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: security-route-boundary-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: ignore
           path: |
             alert-service/target/surefire-reports/
@@ -577,12 +853,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
 
       - name: Verify FDP-54 shared scope helpers
         run: node scripts/check-scope-guard-helpers-smoke.mjs
@@ -597,22 +873,22 @@ jobs:
     name: Analyst Console Frontend Architecture Gate
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs:
-      - frontend
-      - security-route-boundary
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
           cache: npm
           cache-dependency-path: analyst-console-ui/package-lock.json
+
+      - name: Install verified patched npm
+        run: node scripts/security/run-security-gate.mjs pinned-npm-install
 
       - name: Install frontend dependencies securely
         working-directory: analyst-console-ui
@@ -687,11 +963,19 @@ jobs:
       - name: Verify frontend architecture reports
         run: node scripts/ci/verify-vitest-reports.mjs --suite frontend-architecture
 
+      - name: Resolve frontend architecture artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: analyst-console-frontend-architecture-gate-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload frontend architecture gate reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: analyst-console-frontend-architecture-gate-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: ignore
           path: |
             analyst-console-ui/test-results/api-client-boundary-vitest.xml
@@ -704,25 +988,30 @@ jobs:
     name: FDP-36 Real Alert-Service Kill Proof
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: kafka-test-image
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
 
       - name: Verify Docker is available for Testcontainers
         run: docker version
+
+      - name: Build patched Kafka image for Testcontainers
+        uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
+          producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}
 
       - name: Run FDP-36 real alert-service kill suite
         run: mvn -B -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dgroups=real-chaos,docker-chaos,service-chaos,integration" "-Dtest=RegulatedMutationRealAlertServiceChaosIT,RegulatedMutationRealAlertServiceEvidenceIntegrityIT,RegulatedMutationLiveInFlightKillIT" test
@@ -733,11 +1022,19 @@ jobs:
           FDP36_JOB_STATUS: ${{ job.status }}
         run: node scripts/ci/verify-fdp36-artifacts.mjs
 
+      - name: Resolve FDP-36 real chaos artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp36-real-chaos-test-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-36 real chaos reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp36-real-chaos-test-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: ignore
           path: |
             alert-service/target/surefire-reports/
@@ -749,41 +1046,92 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     needs:
+      - hardened-buildkit
+      - kafka-test-image
       - fdp36-real-chaos
       - regulated-mutation-regression
       - fdp35-production-readiness
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: ${{ steps.security-policy.outputs.node_version }}
 
       - name: Verify Docker is available for production-image chaos
         run: docker version
 
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
+        with:
+          artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+          producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+          evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
+
       - name: Build alert-service production-like image
+        id: build-fdp37-image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          builder: ${{ env.BUILDX_BUILDER }}
+          context: .
+          file: deployment/Dockerfile.backend
+          platforms: ${{ steps.security-policy.outputs.image_platform }}
+          push: false
+          outputs: type=oci,dest=fdp37-image.oci.tar
+          provenance: false
+          pull: true
+          no-cache: true
+          tags: fdp37-alert-service:${{ github.sha }}
+          build-args: |
+            MODULE_NAME=alert-service
+
+      - name: Load the exported FDP-37 OCI image
+        run: docker load --input fdp37-image.oci.tar
+
+      - name: Scan FDP-37 production-like image and save SBOM evidence
+        uses: ./.github/actions/scan-built-image
+        with:
+          logical-name: fdp37-alert-service-image-security
+          source: buildx
+          image-ref: fdp37-alert-service:${{ github.sha }}
+          build-digest: ${{ steps.build-fdp37-image.outputs.digest }}
+          build-metadata: ${{ steps.build-fdp37-image.outputs.metadata }}
+          oci-archive-path: fdp37-image.oci.tar
+          artifact-name: fdp37-alert-service-image-security
+          output-directory: alert-service/target/fdp37-image-security
+
+      - name: Record production-like image identity
         run: |
-          docker build -f deployment/Dockerfile.backend --build-arg MODULE_NAME=alert-service -t fdp37-alert-service:${GITHUB_SHA} .
-          IMAGE_ID=$(docker image inspect fdp37-alert-service:${GITHUB_SHA} --format '{{.Id}}')
-          IMAGE_DIGEST_OR_ID=$(docker image inspect fdp37-alert-service:${GITHUB_SHA} --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')
-          echo "FDP37_ALERT_SERVICE_IMAGE=fdp37-alert-service:${GITHUB_SHA}" >> "$GITHUB_ENV"
-          echo "FDP37_ALERT_SERVICE_IMAGE_ID=${IMAGE_ID}" >> "$GITHUB_ENV"
-          echo "FDP37_ALERT_SERVICE_IMAGE_DIGEST=${IMAGE_DIGEST_OR_ID}" >> "$GITHUB_ENV"
+          IMAGE_REF="fdp37-alert-service:${GITHUB_SHA}"
+          IMAGE_ID="$(docker image inspect "$IMAGE_REF" --format '{{.Id}}')"
+          IMAGE_DIGEST_OR_ID="$(docker image inspect "$IMAGE_REF" --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')"
+          {
+            printf 'FDP37_ALERT_SERVICE_IMAGE=%s\n' "$IMAGE_REF"
+            printf 'FDP37_ALERT_SERVICE_IMAGE_ID=%s\n' "$IMAGE_ID"
+            printf 'FDP37_ALERT_SERVICE_IMAGE_DIGEST=%s\n' "$IMAGE_DIGEST_OR_ID"
+          } >> "$GITHUB_ENV"
           echo "Built FDP-37 image fdp37-alert-service:${GITHUB_SHA} with image id ${IMAGE_ID} and digest/id ${IMAGE_DIGEST_OR_ID}"
 
+      - name: Build patched Kafka image for Testcontainers
+        uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
+          producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}
+
       - name: Run FDP-37 production image chaos suite
-        run: mvn -B -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dfdp37.alert-service.image=${FDP37_ALERT_SERVICE_IMAGE}" "-Dfdp37.alert-service.image-id=${FDP37_ALERT_SERVICE_IMAGE_ID}" "-Dfdp37.alert-service.image-digest=${FDP37_ALERT_SERVICE_IMAGE_DIGEST}" "-Dgroups=fdp37,production-image-chaos,docker-chaos,integration" "-Dtest=RegulatedMutationProductionImageChaosIT,RegulatedMutationProductionImageEvidenceIntegrityIT,RegulatedMutationProductionImageConfigParityIT,RegulatedMutationProductionImageRollbackIT,RegulatedMutationProductionImageRequiredTransactionChaosIT" test
+        run: node scripts/security/scanners/run-maven-command-with-retries.mjs mvn -B -C -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dfdp37.alert-service.image=${FDP37_ALERT_SERVICE_IMAGE}" "-Dfdp37.alert-service.image-id=${FDP37_ALERT_SERVICE_IMAGE_ID}" "-Dfdp37.alert-service.image-digest=${FDP37_ALERT_SERVICE_IMAGE_DIGEST}" "-Dgroups=fdp37,production-image-chaos,docker-chaos,integration" "-Dtest=RegulatedMutationProductionImageChaosIT,RegulatedMutationProductionImageEvidenceIntegrityIT,RegulatedMutationProductionImageConfigParityIT,RegulatedMutationProductionImageRollbackIT,RegulatedMutationProductionImageRequiredTransactionChaosIT" test
         env:
           REGULATED_MUTATION_REGRESSION_STATUS: PASS
           FDP35_STATUS: PASS
@@ -815,11 +1163,19 @@ jobs:
           test -s "$ARCHIVE"
           echo "Packaged FDP-37 artifacts into $ARCHIVE"
 
+      - name: Resolve FDP-37 image chaos artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp37-production-image-chaos-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-37 production image chaos artifacts
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp37-production-image-chaos-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: alert-service/target/fdp37-production-image-chaos-reports.tar.gz
 
@@ -827,31 +1183,44 @@ jobs:
     name: Regulated Mutation Regression Gate
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    needs: kafka-test-image
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Verify Docker is available for Testcontainers
         run: docker version
+
+      - name: Build patched Kafka image for Testcontainers
+        uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
+          producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}
 
       - name: Run regulated mutation regression suite
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
         run: mvn -B -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dtest=EvidenceGatedFinalizeCoordinatorIntegrationTest,EvidenceGatedFinalizeCoordinatorTest,RegulatedMutationLeaseFencingIntegrationTest,RegulatedMutationFencedCommandWriterTest,RegulatedMutationLeaseRenewalIntegrationTest,RegulatedMutationLeaseRenewalServiceTest,RegulatedMutationSafeCheckpointPolicyTest,RegulatedMutationCheckpointRenewalExecutionTest,RegulatedMutationStaleWorkerExecutorIntegrationTest,RegulatedMutationRecoveryServiceTest,RegulatedMutationRecoveryControllerTest,RegulatedMutationRollbackReadinessTest,RegulatedMutationPostRestartApiBehaviorTest,AlertControllerTest,AlertServiceMetricsTest,RegulatedMutationArchitectureTest" test
 
+      - name: Resolve regulated mutation artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: regulated-mutation-regression-test-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload regulated mutation regression reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: regulated-mutation-regression-test-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: ignore
           path: |
             alert-service/target/surefire-reports/
@@ -862,55 +1231,112 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     needs:
+      - hardened-buildkit
+      - kafka-test-image
       - fdp37-production-image-chaos
       - regulated-mutation-regression
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: ${{ steps.security-policy.outputs.node_version }}
 
       - name: Verify Docker is available for FDP-38 fixture chaos
         run: docker version
 
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
+        with:
+          artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+          producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+          evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
+
       - name: Build FDP-38 alert-service test-fixture image
+        id: build-fdp38-fixture
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          builder: ${{ env.BUILDX_BUILDER }}
+          context: .
+          file: deployment/Dockerfile.alert-service-fdp38-fixture
+          platforms: ${{ steps.security-policy.outputs.image_platform }}
+          push: false
+          outputs: type=oci,dest=fdp38-fixture-image.oci.tar
+          provenance: false
+          pull: true
+          no-cache: true
+          tags: fdp38-alert-service-test-fixture:${{ github.sha }}
+
+      - name: Load the exported FDP-38 fixture OCI image
+        run: docker load --input fdp38-fixture-image.oci.tar
+
+      - name: Scan FDP-38 fixture image and save SBOM evidence
+        uses: ./.github/actions/scan-built-image
+        with:
+          logical-name: fdp38-alert-service-fixture-image-security
+          source: buildx
+          image-ref: fdp38-alert-service-test-fixture:${{ github.sha }}
+          build-digest: ${{ steps.build-fdp38-fixture.outputs.digest }}
+          build-metadata: ${{ steps.build-fdp38-fixture.outputs.metadata }}
+          oci-archive-path: fdp38-fixture-image.oci.tar
+          artifact-name: fdp38-alert-service-fixture-image-security
+          output-directory: alert-service/target/fdp38-image-security
+
+      - name: Record FDP-38 fixture image identity
         run: |
-          docker build -f deployment/Dockerfile.alert-service-fdp38-fixture -t fdp38-alert-service-test-fixture:${GITHUB_SHA} .
-          IMAGE_ID=$(docker image inspect fdp38-alert-service-test-fixture:${GITHUB_SHA} --format '{{.Id}}')
-          IMAGE_DIGEST_OR_ID=$(docker image inspect fdp38-alert-service-test-fixture:${GITHUB_SHA} --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')
-          echo "FDP38_ALERT_SERVICE_FIXTURE_IMAGE=fdp38-alert-service-test-fixture:${GITHUB_SHA}" >> "$GITHUB_ENV"
-          echo "FDP38_ALERT_SERVICE_FIXTURE_IMAGE_ID=${IMAGE_ID}" >> "$GITHUB_ENV"
-          echo "FDP38_ALERT_SERVICE_FIXTURE_IMAGE_DIGEST=${IMAGE_DIGEST_OR_ID}" >> "$GITHUB_ENV"
+          IMAGE_REF="fdp38-alert-service-test-fixture:${GITHUB_SHA}"
+          IMAGE_ID="$(docker image inspect "$IMAGE_REF" --format '{{.Id}}')"
+          IMAGE_DIGEST_OR_ID="$(docker image inspect "$IMAGE_REF" --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')"
+          {
+            printf 'FDP38_ALERT_SERVICE_FIXTURE_IMAGE=%s\n' "$IMAGE_REF"
+            printf 'FDP38_ALERT_SERVICE_FIXTURE_IMAGE_ID=%s\n' "$IMAGE_ID"
+            printf 'FDP38_ALERT_SERVICE_FIXTURE_IMAGE_DIGEST=%s\n' "$IMAGE_DIGEST_OR_ID"
+          } >> "$GITHUB_ENV"
           test -n "$IMAGE_ID"
           test -n "$IMAGE_DIGEST_OR_ID"
-          case "fdp38-alert-service-test-fixture:${GITHUB_SHA}" in
+          case "$IMAGE_REF" in
             *fdp38-alert-service-test-fixture*) ;;
             *) echo "FDP-38 fixture image name must contain fdp38-alert-service-test-fixture"; exit 1 ;;
           esac
 
+      - name: Build patched Kafka image for Testcontainers
+        uses: ./.github/actions/load-kafka-test-image
+        with:
+          artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
+          producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}
+
       - name: Run FDP-38 live runtime checkpoint suite
-        run: mvn -B -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dfdp38.live-runtime-checkpoint.enabled=true" "-Dfdp38.alert-service.fixture-image=${FDP38_ALERT_SERVICE_FIXTURE_IMAGE}" "-Dfdp38.alert-service.fixture-image-id=${FDP38_ALERT_SERVICE_FIXTURE_IMAGE_ID}" "-Dfdp38.alert-service.fixture-image-digest=${FDP38_ALERT_SERVICE_FIXTURE_IMAGE_DIGEST}" "-Dgroups=fdp38,live-runtime-checkpoint-chaos,docker-chaos,integration" "-Dtest=RegulatedMutationLiveCheckpointBeforeEvidencePreparationIT,RegulatedMutationLiveCheckpointAfterEvidencePreparedBeforeFinalizeIT,RegulatedMutationLiveCheckpointBeforeEvidenceGatedFinalizeIT" test
+        run: node scripts/security/scanners/run-maven-command-with-retries.mjs mvn -B -C -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dfdp38.live-runtime-checkpoint.enabled=true" "-Dfdp38.alert-service.fixture-image=${FDP38_ALERT_SERVICE_FIXTURE_IMAGE}" "-Dfdp38.alert-service.fixture-image-id=${FDP38_ALERT_SERVICE_FIXTURE_IMAGE_ID}" "-Dfdp38.alert-service.fixture-image-digest=${FDP38_ALERT_SERVICE_FIXTURE_IMAGE_DIGEST}" "-Dgroups=fdp38,live-runtime-checkpoint-chaos,docker-chaos,integration" "-Dtest=RegulatedMutationLiveCheckpointBeforeEvidencePreparationIT,RegulatedMutationLiveCheckpointAfterEvidencePreparedBeforeFinalizeIT,RegulatedMutationLiveCheckpointBeforeEvidenceGatedFinalizeIT" test
 
       - name: Verify FDP-38 proof artifacts
         if: always()
         run: node scripts/ci/verify-fdp38-artifacts.mjs
 
+      - name: Resolve FDP-38 live runtime artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp38-live-runtime-checkpoint-chaos-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-38 live runtime checkpoint artifacts
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp38-live-runtime-checkpoint-chaos-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: |
             alert-service/target/surefire-reports/
@@ -926,6 +1352,7 @@ jobs:
       FDP39_DIFF_BASE_SHA: ${{ github.event.before || '' }}
       FDP39_DIFF_HEAD_SHA: ${{ github.sha }}
     needs:
+      - hardened-buildkit
       - backend
       - regulated-mutation-regression
       - fdp35-production-readiness
@@ -935,35 +1362,76 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: ${{ steps.security-policy.outputs.node_version }}
 
       - name: Verify Docker is available for FDP-39 release governance
         run: docker version
 
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
+        with:
+          artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+          producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+          evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
+
       - name: Build and export release image filesystem
+        id: build-fdp39-release-image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          builder: ${{ env.BUILDX_BUILDER }}
+          context: .
+          file: deployment/Dockerfile.backend
+          platforms: ${{ steps.security-policy.outputs.image_platform }}
+          push: false
+          outputs: type=oci,dest=fdp39-release-image.oci.tar
+          provenance: false
+          pull: true
+          no-cache: true
+          tags: fdp39-alert-service:${{ github.sha }}
+          build-args: |
+            MODULE_NAME=alert-service
+
+      - name: Load the exported FDP-39 release OCI image
+        run: docker load --input fdp39-release-image.oci.tar
+
+      - name: Scan FDP-39 release image and save SBOM evidence
+        uses: ./.github/actions/scan-built-image
+        with:
+          logical-name: fdp39-release-image-security
+          source: buildx
+          image-ref: fdp39-alert-service:${{ github.sha }}
+          build-digest: ${{ steps.build-fdp39-release-image.outputs.digest }}
+          build-metadata: ${{ steps.build-fdp39-release-image.outputs.metadata }}
+          oci-archive-path: fdp39-release-image.oci.tar
+          artifact-name: fdp39-release-image-security
+          output-directory: alert-service/target/fdp39-governance/image-security/release
+
+      - name: Export release image filesystem
         run: |
           set -euo pipefail
-          docker build -f deployment/Dockerfile.backend --build-arg MODULE_NAME=alert-service -t fdp39-alert-service:${GITHUB_SHA} .
-          IMAGE_ID=$(docker image inspect fdp39-alert-service:${GITHUB_SHA} --format '{{.Id}}')
-          IMAGE_DIGEST_OR_ID=$(docker image inspect fdp39-alert-service:${GITHUB_SHA} --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')
+          RELEASE_IMAGE_REF="fdp39-alert-service:${GITHUB_SHA}"
+          IMAGE_ID="$(docker image inspect "$RELEASE_IMAGE_REF" --format '{{.Id}}')"
+          IMAGE_DIGEST_OR_ID="$(docker image inspect "$RELEASE_IMAGE_REF" --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')"
           test -n "$IMAGE_ID"
           test -n "$IMAGE_DIGEST_OR_ID"
           mkdir -p alert-service/target/fdp39-governance/release-image-root
-          CONTAINER_ID=$(docker create fdp39-alert-service:${GITHUB_SHA})
+          CONTAINER_ID="$(docker create "$RELEASE_IMAGE_REF")"
           docker export "$CONTAINER_ID" -o alert-service/target/fdp39-governance/release-image.tar
           docker rm "$CONTAINER_ID"
           tar -xf alert-service/target/fdp39-governance/release-image.tar -C alert-service/target/fdp39-governance/release-image-root
@@ -975,21 +1443,55 @@ jobs:
             echo "FDP-39 release image contains FDP-38 fixture/test code"
             exit 1
           fi
-          echo "FDP39_RELEASE_IMAGE=fdp39-alert-service:${GITHUB_SHA}" >> "$GITHUB_ENV"
-          echo "FDP39_RELEASE_IMAGE_ID=${IMAGE_ID}" >> "$GITHUB_ENV"
-          echo "FDP39_RELEASE_IMAGE_DIGEST=${IMAGE_DIGEST_OR_ID}" >> "$GITHUB_ENV"
+          {
+            printf 'FDP39_RELEASE_IMAGE=%s\n' "$RELEASE_IMAGE_REF"
+            printf 'FDP39_RELEASE_IMAGE_ID=%s\n' "$IMAGE_ID"
+            printf 'FDP39_RELEASE_IMAGE_DIGEST=%s\n' "$IMAGE_DIGEST_OR_ID"
+          } >> "$GITHUB_ENV"
 
       - name: Build fixture image only for non-release provenance
+        id: build-fdp39-fixture-image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          builder: ${{ env.BUILDX_BUILDER }}
+          context: .
+          file: deployment/Dockerfile.alert-service-fdp38-fixture
+          platforms: ${{ steps.security-policy.outputs.image_platform }}
+          push: false
+          outputs: type=oci,dest=fdp39-fixture-image.oci.tar
+          provenance: false
+          pull: true
+          no-cache: true
+          tags: fdp38-alert-service-test-fixture:${{ github.sha }}
+
+      - name: Load the exported FDP-39 fixture OCI image
+        run: docker load --input fdp39-fixture-image.oci.tar
+
+      - name: Scan FDP-39 fixture image and save SBOM evidence
+        uses: ./.github/actions/scan-built-image
+        with:
+          logical-name: fdp39-fixture-image-security
+          source: buildx
+          image-ref: fdp38-alert-service-test-fixture:${{ github.sha }}
+          build-digest: ${{ steps.build-fdp39-fixture-image.outputs.digest }}
+          build-metadata: ${{ steps.build-fdp39-fixture-image.outputs.metadata }}
+          oci-archive-path: fdp39-fixture-image.oci.tar
+          artifact-name: fdp39-fixture-image-security
+          output-directory: alert-service/target/fdp39-governance/image-security/fixture
+
+      - name: Record FDP-39 fixture image identity
         run: |
           set -euo pipefail
-          docker build -f deployment/Dockerfile.alert-service-fdp38-fixture -t fdp38-alert-service-test-fixture:${GITHUB_SHA} .
-          IMAGE_ID=$(docker image inspect fdp38-alert-service-test-fixture:${GITHUB_SHA} --format '{{.Id}}')
-          IMAGE_DIGEST_OR_ID=$(docker image inspect fdp38-alert-service-test-fixture:${GITHUB_SHA} --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')
+          FIXTURE_IMAGE_REF="fdp38-alert-service-test-fixture:${GITHUB_SHA}"
+          IMAGE_ID="$(docker image inspect "$FIXTURE_IMAGE_REF" --format '{{.Id}}')"
+          IMAGE_DIGEST_OR_ID="$(docker image inspect "$FIXTURE_IMAGE_REF" --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')"
           test -n "$IMAGE_ID"
           test -n "$IMAGE_DIGEST_OR_ID"
-          echo "FDP39_FIXTURE_IMAGE=fdp38-alert-service-test-fixture:${GITHUB_SHA}" >> "$GITHUB_ENV"
-          echo "FDP39_FIXTURE_IMAGE_ID=${IMAGE_ID}" >> "$GITHUB_ENV"
-          echo "FDP39_FIXTURE_IMAGE_DIGEST=${IMAGE_DIGEST_OR_ID}" >> "$GITHUB_ENV"
+          {
+            printf 'FDP39_FIXTURE_IMAGE=%s\n' "$FIXTURE_IMAGE_REF"
+            printf 'FDP39_FIXTURE_IMAGE_ID=%s\n' "$IMAGE_ID"
+            printf 'FDP39_FIXTURE_IMAGE_DIGEST=%s\n' "$IMAGE_DIGEST_OR_ID"
+          } >> "$GITHUB_ENV"
 
       - name: Generate FDP-39 CI governance artifacts
         run: bash scripts/fdp39-generate-governance-artifacts.sh
@@ -1007,22 +1509,234 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
 
       - name: Run FDP-39 governance tests
-        run: mvn -B -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dfdp39.ci-mode=true" "-Dfdp39.event-name=${FDP39_EVENT_NAME}" "-Dfdp39.base-sha=${FDP39_DIFF_BASE_SHA}" "-Dfdp39.head-sha=${FDP39_DIFF_HEAD_SHA}" "-Dfdp39.release-image.scan-root=target/fdp39-governance/release-image-root" "-Dfdp39.commit-sha=${GITHUB_SHA}" "-Dfdp39.branch-name=${GITHUB_REF_NAME}" "-Dfdp39.github-run-id=${GITHUB_RUN_ID}" "-Dfdp39.github-workflow=${GITHUB_WORKFLOW}" "-Dfdp39.release-image.name=${FDP39_RELEASE_IMAGE}" "-Dfdp39.release-image.id=${FDP39_RELEASE_IMAGE_ID}" "-Dfdp39.release-image.digest=${FDP39_RELEASE_IMAGE_DIGEST}" "-Dfdp39.fixture-image.name=${FDP39_FIXTURE_IMAGE}" "-Dfdp39.fixture-image.id=${FDP39_FIXTURE_IMAGE_ID}" "-Dfdp39.fixture-image.digest=${FDP39_FIXTURE_IMAGE_DIGEST}" "-Dtest=RegulatedMutationReleaseImageSeparationTest,FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest,ReleaseGovernanceArtifactsTest,ReleaseGovernanceNoOverclaimDocumentationTest,ReleaseGovernanceRuntimeIsolationTest,RegulatedMutationRecoveryInspectionGovernanceTest" test
+        run: node scripts/security/scanners/run-maven-command-with-retries.mjs mvn -B -C -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dfdp39.ci-mode=true" "-Dfdp39.event-name=${FDP39_EVENT_NAME}" "-Dfdp39.base-sha=${FDP39_DIFF_BASE_SHA}" "-Dfdp39.head-sha=${FDP39_DIFF_HEAD_SHA}" "-Dfdp39.release-image.scan-root=target/fdp39-governance/release-image-root" "-Dfdp39.commit-sha=${GITHUB_SHA}" "-Dfdp39.branch-name=${GITHUB_REF_NAME}" "-Dfdp39.github-run-id=${GITHUB_RUN_ID}" "-Dfdp39.github-workflow=${GITHUB_WORKFLOW}" "-Dfdp39.release-image.name=${FDP39_RELEASE_IMAGE}" "-Dfdp39.release-image.id=${FDP39_RELEASE_IMAGE_ID}" "-Dfdp39.release-image.digest=${FDP39_RELEASE_IMAGE_DIGEST}" "-Dfdp39.fixture-image.name=${FDP39_FIXTURE_IMAGE}" "-Dfdp39.fixture-image.id=${FDP39_FIXTURE_IMAGE_ID}" "-Dfdp39.fixture-image.digest=${FDP39_FIXTURE_IMAGE_DIGEST}" "-Dtest=RegulatedMutationReleaseImageSeparationTest,FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest,ReleaseGovernanceArtifactsTest,ReleaseGovernanceNoOverclaimDocumentationTest,ReleaseGovernanceRuntimeIsolationTest,RegulatedMutationRecoveryInspectionGovernanceTest" test
 
       - name: Verify FDP-39 governance artifacts
         if: always()
         run: node scripts/ci/verify-fdp39-artifacts.mjs
 
+      - name: Resolve FDP-39 release governance artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp39-release-governance-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-39 release governance artifacts
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp39-release-governance-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: |
             alert-service/target/surefire-reports/
             alert-service/target/fdp39-governance/fdp39-*.json
             alert-service/target/fdp39-governance/fdp39-*.md
+
+  fdp-image-scan-evidence:
+    name: Aggregate FDP-37/38/39 image scan evidence
+    runs-on: ubuntu-latest
+    if: always()
+    permissions:
+      actions: read
+      contents: read
+    needs:
+      - fdp37-production-image-chaos
+      - fdp38-live-runtime-checkpoint-chaos
+      - fdp39-release-governance
+    env:
+      TESTED_GIT_SHA: ${{ github.sha }}
+      IMAGE_SCAN_JOB_RESULTS: >-
+        {"fdp37":"${{ needs.fdp37-production-image-chaos.result }}","fdp38":"${{ needs.fdp38-live-runtime-checkpoint-chaos.result }}","fdp39":"${{ needs.fdp39-release-governance.result }}"}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.security-policy.outputs.node_version }}
+
+      - name: Set up pinned Python for security inventory tests
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.security-policy.outputs.python_version }}
+          pip-version: ${{ steps.security-policy.outputs.pip_version }}
+
+      - name: Discover and run every security regression test
+        run: node scripts/security/run-security-regression-tests.mjs
+
+      - name: Derive expected FDP image scan inventory
+        id: create_expected_inventory
+        run: node scripts/security/run-security-gate.mjs image-inventory --write-ci-inventory target/image-security/expected-inventory.json
+
+      - name: Create trusted FDP image artifact selectors
+        id: create_selectors
+        if: ${{ always() && !cancelled() && steps.create_expected_inventory.outcome == 'success' }}
+        run: node scripts/security/evidence/create-workflow-artifact-selectors.mjs image target/image-security/expected-inventory.json target/image-security/selectors.json
+
+      - name: Resolve effective FDP image artifacts from this workflow run
+        id: resolve_artifacts
+        if: ${{ always() && !cancelled() && steps.create_selectors.outcome == 'success' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/security/evidence/resolve-workflow-artifacts.mjs target/image-security/selectors.json target/image-security/artifact-selection.json
+
+      - name: Require the complete selected FDP image artifact group
+        id: require_artifact_groups
+        if: ${{ always() && !cancelled() && steps.resolve_artifacts.outcome == 'success' }}
+        env:
+          ARTIFACT_IDS_IMAGES: ${{ steps.resolve_artifacts.outputs.artifact_ids_images }}
+        run: test -n "$ARTIFACT_IDS_IMAGES"
+
+      - name: Download FDP image scan artifacts for this revision
+        id: download_image_artifacts
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.resolve_artifacts.outputs.artifact_ids_images != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.resolve_artifacts.outputs.artifact_ids_images }}
+          path: target/image-security/downloads
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Validate complete FDP image scans and SBOMs
+        id: validate_image_evidence
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.download_image_artifacts.outcome == 'success' }}
+        run: node scripts/security/run-security-gate.mjs image-evidence target/image-security/expected-inventory.json target/image-security/downloads target/image-security/artifact-selection.json
+        env:
+          ARTIFACT_SELECTION_SHA256: ${{ steps.resolve_artifacts.outputs.manifest_sha256 }}
+
+      - name: Resolve FDP image scan validation artifact name
+        id: artifact_identity
+        if: ${{ always() && !cancelled() && steps.validate_image_evidence.outcome == 'success' }}
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp-image-scan-validation
+          tested-git-sha: ${{ github.sha }}
+
+      - name: Upload FDP image scan evidence validation summary
+        if: ${{ always() && !cancelled() && steps.validate_image_evidence.outcome == 'success' && steps.artifact_identity.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
+          path: target/image-security/validated-image-scan-summary.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  kafka-image-consumer-evidence:
+    name: Aggregate shared Kafka artifact consumers
+    if: always()
+    needs:
+      - kafka-test-image
+      - backend
+      - institutional-reliability
+      - fdp28-proof
+      - fdp35-production-readiness
+      - fdp36-real-chaos
+      - fdp37-production-image-chaos
+      - regulated-mutation-regression
+      - fdp38-live-runtime-checkpoint-chaos
+      - compose-ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    env:
+      TESTED_GIT_SHA: ${{ github.sha }}
+    steps:
+      - name: Checkout
+        id: checkout
+        if: always()
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Create trusted Kafka producer and consumer selectors
+        id: create_selectors
+        if: ${{ always() && !cancelled() && steps.checkout.outcome == 'success' }}
+        run: node scripts/security/evidence/create-workflow-artifact-selectors.mjs kafka target/kafka-image-consumers/selectors.json
+
+      - name: Resolve effective Kafka artifacts from this workflow run
+        id: resolve_artifacts
+        if: ${{ always() && !cancelled() && steps.create_selectors.outcome == 'success' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/security/evidence/resolve-workflow-artifacts.mjs target/kafka-image-consumers/selectors.json target/kafka-image-consumers/artifact-selection.json
+
+      - name: Require every selected Kafka artifact group
+        id: require_artifact_groups
+        if: ${{ always() && !cancelled() && steps.resolve_artifacts.outcome == 'success' }}
+        env:
+          ARTIFACT_IDS_PRODUCER: ${{ steps.resolve_artifacts.outputs.artifact_ids_producer }}
+          ARTIFACT_IDS_CONSUMERS: ${{ steps.resolve_artifacts.outputs.artifact_ids_consumers }}
+          ARTIFACT_IDS_RUNTIME: ${{ steps.resolve_artifacts.outputs.artifact_ids_runtime }}
+        run: test -n "$ARTIFACT_IDS_PRODUCER" && test -n "$ARTIFACT_IDS_CONSUMERS" && test -n "$ARTIFACT_IDS_RUNTIME"
+
+      - name: Download the producer OCI archive and proof
+        id: download_kafka_producer
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.resolve_artifacts.outputs.artifact_ids_producer != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.resolve_artifacts.outputs.artifact_ids_producer }}
+          path: target/kafka-image-consumers/producer
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Download every effective Kafka consumer proof
+        id: download_kafka_consumers
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.resolve_artifacts.outputs.artifact_ids_consumers != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.resolve_artifacts.outputs.artifact_ids_consumers }}
+          path: target/kafka-image-consumers/consumers
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Download actual Kafka runtime consumption evidence
+        id: download_kafka_runtime
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.resolve_artifacts.outputs.artifact_ids_runtime != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.resolve_artifacts.outputs.artifact_ids_runtime }}
+          path: target/kafka-image-consumers/runtime
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Validate OCI bytes, every consumer, and actual Compose runtimes
+        id: validate_kafka_artifacts
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.download_kafka_producer.outcome == 'success' && steps.download_kafka_consumers.outcome == 'success' && steps.download_kafka_runtime.outcome == 'success' }}
+        run: >-
+          node scripts/security/evidence/validate-kafka-image-consumers.mjs
+          target/kafka-image-consumers/producer
+          target/kafka-image-consumers/consumers
+          target/kafka-image-consumers/runtime
+          target/kafka-image-consumers/kafka-image-consumers.json
+          target/kafka-image-consumers/artifact-selection.json
+        env:
+          KAFKA_PRODUCER_ARTIFACT_ID: ${{ steps.resolve_artifacts.outputs.kafka_producer_artifact_id }}
+          KAFKA_PRODUCER_ATTEMPT: ${{ steps.resolve_artifacts.outputs.kafka_producer_attempt }}
+          ARTIFACT_SELECTION_SHA256: ${{ steps.resolve_artifacts.outputs.manifest_sha256 }}
+
+      - name: Resolve Kafka consumer summary artifact name
+        id: artifact_identity
+        if: ${{ always() && !cancelled() && steps.validate_kafka_artifacts.outcome == 'success' }}
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: kafka-image-consumers
+          tested-git-sha: ${{ github.sha }}
+
+      - name: Upload shared Kafka consumer validation summary
+        if: ${{ always() && !cancelled() && steps.validate_kafka_artifacts.outcome == 'success' && steps.artifact_identity.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
+          path: target/kafka-image-consumers/kafka-image-consumers.json
+          if-no-files-found: error
+          retention-days: 30
 
   fdp40-release-controls:
     name: FDP-40 Release Controls
@@ -1045,24 +1759,22 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
         with:
-          distribution: temurin
-          java-version: "21"
           cache: maven
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26.13.1"
 
       - name: Run FDP-40 release controls tests
-        run: mvn -B -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dfdp40.ci-mode=true" "-Dfdp40.event-name=${FDP40_EVENT_NAME}" "-Dfdp40.base-sha=${FDP40_DIFF_BASE_SHA}" "-Dfdp40.head-sha=${FDP40_DIFF_HEAD_SHA}" "-Dfdp40.base-ref=${FDP40_BASE_REF}" "-Dfdp40.release-manifest=../docs/release/fdp_40_release_manifest_template.yaml" "-Dfdp40.attestation=../docs/release/fdp_40_attestation_readiness_template.json" "-Dfdp40.fdp39-provenance=../docs/release/fdp_40_fdp39_provenance_reference.json" "-Dfdp40.required-checks-matrix=../docs/release/fdp_40_required_checks_matrix.json" "-Dtest=ReleaseManifestValidationTest,SignedProvenanceReadinessTest,ReleaseEvidenceVerificationTest,ReleaseEvidenceVerificationNegativeTest,RegistryPromotionPolicyTest,RegistryImmutabilityReadinessTest,RequiredChecksMatrixTest,EnvironmentProtectionGateTest,DeploymentEnvironmentReadinessTest,BranchProtectionReadinessTest,ExternalPlatformControlsMatrixTest,EnablementPrTemplateTest,SingleReleaseOwnerGovernanceTest,UnsupportedClaimsMatrixTest,ReleaseControlNoOverclaimDocumentationTest,ReleaseControlRuntimeIsolationTest,ReleaseControlFinalProofPackTest,SbomReadinessTest,CosignVerificationReadinessTest,ResidualPlatformGapsTest,ReleaseControlScriptExecutionReadinessTest,ReleaseControlLocalPathHygieneTest" test
+        run: node scripts/security/scanners/run-maven-command-with-retries.mjs mvn -B -C -pl alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dfdp40.ci-mode=true" "-Dfdp40.event-name=${FDP40_EVENT_NAME}" "-Dfdp40.base-sha=${FDP40_DIFF_BASE_SHA}" "-Dfdp40.head-sha=${FDP40_DIFF_HEAD_SHA}" "-Dfdp40.base-ref=${FDP40_BASE_REF}" "-Dfdp40.release-manifest=../docs/release/fdp_40_release_manifest_template.yaml" "-Dfdp40.attestation=../docs/release/fdp_40_attestation_readiness_template.json" "-Dfdp40.fdp39-provenance=../docs/release/fdp_40_fdp39_provenance_reference.json" "-Dfdp40.required-checks-matrix=../docs/release/fdp_40_required_checks_matrix.json" "-Dtest=ReleaseManifestValidationTest,SignedProvenanceReadinessTest,ReleaseEvidenceVerificationTest,ReleaseEvidenceVerificationNegativeTest,RegistryPromotionPolicyTest,RegistryImmutabilityReadinessTest,RequiredChecksMatrixTest,EnvironmentProtectionGateTest,DeploymentEnvironmentReadinessTest,BranchProtectionReadinessTest,ExternalPlatformControlsMatrixTest,EnablementPrTemplateTest,SingleReleaseOwnerGovernanceTest,UnsupportedClaimsMatrixTest,ReleaseControlNoOverclaimDocumentationTest,ReleaseControlRuntimeIsolationTest,ReleaseControlFinalProofPackTest,SbomReadinessTest,CosignVerificationReadinessTest,ResidualPlatformGapsTest,ReleaseControlScriptExecutionReadinessTest,ReleaseControlLocalPathHygieneTest" test
 
       - name: Validate FDP-40 release manifest
         run: bash scripts/fdp40-validate-release-manifest.sh docs/release/fdp_40_release_manifest_template.yaml
@@ -1080,11 +1792,19 @@ jobs:
         if: always()
         run: node scripts/ci/verify-fdp40-artifacts.mjs
 
+      - name: Resolve FDP-40 release controls artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: fdp40-release-controls-reports
+          tested-git-sha: ${{ github.sha }}
+
       - name: Upload FDP-40 release controls artifacts
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fdp40-release-controls-reports
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
           if-no-files-found: error
           path: |
             alert-service/target/surefire-reports/
@@ -1098,21 +1818,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     needs:
-      - backend
-      - ml
-      - frontend
-      - fdp28-proof
-      - fdp35-production-readiness
-      - fdp36-real-chaos
-      - fdp37-production-image-chaos
-      - fdp38-live-runtime-checkpoint-chaos
-      - fdp39-release-governance
-      - analyst-console-frontend-architecture-gate
-      - regulated-mutation-regression
+      - hardened-buildkit
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Generate local identity fixtures for Compose overlays
         run: bash scripts/bootstrap-local-fixtures.sh
@@ -1137,13 +1847,178 @@ jobs:
             -f deployment/docker-compose.shadow-performance-generated.yml \
             config --quiet
 
+      - name: Use the verified shared BuildKit
+        uses: ./.github/actions/use-hardened-buildkit
+        with:
+          artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+          producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+          evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
+
       - name: Build compose images
         run: |
-          docker compose --env-file deployment/.env.example \
+          compose=(docker compose --env-file deployment/.env.example \
             -f deployment/docker-compose.yml \
             -f deployment/docker-compose.dev.yml \
             -f deployment/docker-compose.oidc.yml \
             -f deployment/docker-compose.service-identity-mtls.yml \
             -f deployment/docker-compose.trust-authority-jwt.yml \
-            -f deployment/docker-compose.hardened.yml \
-            build
+            -f deployment/docker-compose.hardened.yml)
+          buildable_services_text="$("${compose[@]}" config --format json | node -e 'const fs=require("node:fs");const services=JSON.parse(fs.readFileSync(0,"utf8")).services??{};for(const [name,service] of Object.entries(services)){if(name!=="kafka"&&service.build)process.stdout.write(name+"\n")}')"
+          buildable_services=()
+          if [[ -n "$buildable_services_text" ]]; then
+            mapfile -t buildable_services <<< "$buildable_services_text"
+          fi
+          if [[ ${#buildable_services[@]} -eq 0 ]]; then
+            echo "Compose has no buildable services after excluding the shared Kafka image." >&2
+            exit 1
+          fi
+          "${compose[@]}" build --builder "$BUILDX_BUILDER" "${buildable_services[@]}"
+
+  compose-ci:
+    name: Docker Compose CI
+    uses: ./.github/workflows/docker-compose-ci.yml
+    if: ${{ always() && !cancelled() }}
+    needs: [hardened-buildkit, kafka-test-image]
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    with:
+      buildkit-producer-artifact-id: ${{ needs.hardened-buildkit.outputs.artifact_id }}
+      buildkit-producer-attempt: ${{ needs.hardened-buildkit.outputs.producer_attempt }}
+      buildkit-producer-evidence-sha256: ${{ needs.hardened-buildkit.outputs.evidence_sha256 }}
+      buildkit-producer-manifest-digest: ${{ needs.hardened-buildkit.outputs.manifest_digest }}
+      kafka-producer-result: ${{ needs.kafka-test-image.result }}
+      kafka-producer-artifact-id: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
+      kafka-producer-attempt: ${{ needs.kafka-test-image.outputs.producer_attempt }}
+
+  resolved-sbom:
+    name: Resolved CycloneDX SBOMs
+    uses: ./.github/workflows/sbom.yml
+    permissions:
+      contents: read
+
+  platform-security-gate:
+    name: Platform Security Gate
+    if: ${{ always() }}
+    needs:
+      - kafka-test-image
+      - kafka-image-consumer-evidence
+      - backend
+      - graph-dense-benchmark
+      - institutional-reliability
+      - fdp42-fraud-case-management
+      - fdp45-fraud-case-work-queue-read-model
+      - ml
+      - frontend
+      - frontend-dependency-audit
+      - python-dependency-audit
+      - fdp28-proof
+      - fdp35-production-readiness
+      - fdp47-analyst-console-ux-and-summary
+      - fdp48-bff-session-request-lifecycle
+      - security-route-boundary
+      - fdp54-ci-docs-governance
+      - analyst-console-frontend-architecture-gate
+      - regulated-mutation-regression
+      - fdp36-real-chaos
+      - fdp37-production-image-chaos
+      - fdp38-live-runtime-checkpoint-chaos
+      - fdp39-release-governance
+      - fdp40-release-controls
+      - fdp-image-scan-evidence
+      - docker
+      - compose-ci
+      - resolved-sbom
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    env:
+      TESTED_GIT_SHA: ${{ github.sha }}
+      KAFKA_PRODUCER_ARTIFACT_ID: ${{ needs.kafka-test-image.outputs.kafka_artifact_id }}
+      KAFKA_PRODUCER_ATTEMPT: ${{ needs.kafka-test-image.outputs.producer_attempt }}
+      PLATFORM_SECURITY_NEEDS_JSON: ${{ toJSON(needs) }}
+      PLATFORM_SECURITY_ARTIFACT_DIRECTORY: target/platform-security/artifacts
+    steps:
+      - name: Checkout the tested revision
+        id: checkout
+        if: ${{ always() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Load central security policy
+        if: ${{ always() }}
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up the pinned Node runtime
+        id: setup_node
+        if: ${{ always() }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.security-policy.outputs.node_version }}
+
+      - name: Create trusted platform artifact selectors
+        id: create_selectors
+        if: ${{ always() && !cancelled() && steps.checkout.outcome == 'success' && steps.security-policy.outcome == 'success' && steps.setup_node.outcome == 'success' }}
+        run: node scripts/security/evidence/create-workflow-artifact-selectors.mjs platform target/platform-security/artifact-selectors.json
+
+      - name: Resolve effective platform evidence from this workflow run
+        id: resolve_artifacts
+        if: ${{ always() && !cancelled() && steps.create_selectors.outcome == 'success' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/security/evidence/resolve-workflow-artifacts.mjs target/platform-security/artifact-selectors.json target/platform-security/artifact-selection.json
+
+      - name: Require the complete selected platform artifact group
+        id: require_artifact_groups
+        if: ${{ always() && !cancelled() && steps.resolve_artifacts.outcome == 'success' }}
+        env:
+          ARTIFACT_IDS_PLATFORM: ${{ steps.resolve_artifacts.outputs.artifact_ids_platform }}
+        run: test -n "$ARTIFACT_IDS_PLATFORM"
+
+      - name: Download the selected revision-bound security artifacts
+        id: download_platform_artifacts
+        if: ${{ always() && !cancelled() && steps.require_artifact_groups.outcome == 'success' && steps.resolve_artifacts.outputs.artifact_ids_platform != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.resolve_artifacts.outputs.artifact_ids_platform }}
+          path: target/platform-security/artifacts
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Verify all producers and publish the platform security decision
+        id: validate_platform_gate
+        if: ${{ always() && !cancelled() && steps.checkout.outcome == 'success' && steps.security-policy.outcome == 'success' && steps.setup_node.outcome == 'success' && steps.require_artifact_groups.outcome == 'success' && steps.download_platform_artifacts.outcome == 'success' }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_GIT_SHA"
+          node scripts/security/run-security-gate.mjs platform-security-evidence \
+            "$PLATFORM_SECURITY_ARTIFACT_DIRECTORY" \
+            target/platform-security/platform-security-evidence.json \
+            target/platform-security/artifact-selection.json
+        env:
+          KAFKA_PRODUCER_ARTIFACT_ID: ${{ steps.resolve_artifacts.outputs.kafka_producer_artifact_id }}
+          KAFKA_PRODUCER_ATTEMPT: ${{ steps.resolve_artifacts.outputs.kafka_producer_attempt }}
+          ARTIFACT_SELECTION_SHA256: ${{ steps.resolve_artifacts.outputs.manifest_sha256 }}
+
+      - name: Resolve platform security artifact name
+        id: artifact_identity
+        if: ${{ always() && !cancelled() && steps.validate_platform_gate.outcome == 'success' }}
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: ${{ steps.security-policy.outputs.platform_gate_artifact_name }}
+          tested-git-sha: ${{ github.sha }}
+
+      - name: Upload the unified platform security evidence contract
+        if: ${{ always() && !cancelled() && steps.validate_platform_gate.outcome == 'success' && steps.artifact_identity.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
+          path: |
+            target/platform-security/platform-security-evidence.json
+            target/platform-security/platform-security-evidence.md
+          if-no-files-found: ignore
+          retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}

@@ -1,0 +1,180 @@
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+FROM moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c AS upstream
+FROM moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be AS rootless-runtime
+
+FROM upstream AS go-toolchain
+ARG GO_URL
+ARG GO_SHA256
+ARG GO_VERSION
+ADD --checksum=sha256:${GO_SHA256} ${GO_URL} /tmp/go.tar.gz
+RUN --network=none tar -xzf /tmp/go.tar.gz -C /usr/local \
+    && test "$(/usr/local/go/bin/go version)" = "go version go${GO_VERSION} linux/amd64"
+ENV PATH="/usr/local/go/bin:$PATH" GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+
+FROM go-toolchain AS cni
+ARG CNI_REPOSITORY
+ARG CNI_TAG
+ARG CNI_REVISION
+ADD --keep-git-dir=true --checksum=${CNI_REVISION} ${CNI_REPOSITORY}#${CNI_TAG} /src
+WORKDIR /src
+RUN --network=none set -eu; \
+    test "$(git rev-parse HEAD)" = "$CNI_REVISION"; \
+    test -z "$(git status --porcelain)"; \
+    test -s vendor/modules.txt; \
+    export GOPROXY=off; \
+    mkdir /out; \
+    for spec in bridge:main/bridge firewall:meta/firewall host-local:ipam/host-local loopback:main/loopback; do \
+        bin="/out/buildkit-cni-${spec%%:*}"; \
+        go build -mod=vendor -trimpath -o "$bin" "./plugins/${spec#*:}"; \
+        go version -m "$bin"; \
+        CNI_COMMAND=VERSION "$bin"; \
+    done; \
+    test -z "$(git status --porcelain)"
+
+FROM go-toolchain AS daemon
+ARG BUILDKIT_REPOSITORY
+ARG BUILDKIT_TAG
+ARG BUILDKIT_REVISION
+ARG BUILDKIT_VERSION
+ARG BUILDKIT_TAGS
+ARG GO_ARCHIVE_MODULE
+ARG GO_ARCHIVE_FROM
+ARG GO_ARCHIVE_VERSION
+ARG GO_ARCHIVE_SUM
+ARG GO_ARCHIVE_MOD_SUM
+ENV GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
+ADD --keep-git-dir=true --checksum=${BUILDKIT_REVISION} ${BUILDKIT_REPOSITORY}#${BUILDKIT_TAG} /src
+WORKDIR /src
+RUN set -eu; \
+    test "$(git rev-parse HEAD)" = "$BUILDKIT_REVISION"; \
+    test -z "$(git status --porcelain)"; \
+    go mod download -json "$GO_ARCHIVE_MODULE@$GO_ARCHIVE_VERSION" > /tmp/archive-module.json; \
+    grep -F "\"Sum\": \"$GO_ARCHIVE_SUM\"" /tmp/archive-module.json; \
+    grep -F "\"GoModSum\": \"$GO_ARCHIVE_MOD_SUM\"" /tmp/archive-module.json; \
+    expected=$(sed "s|$GO_ARCHIVE_MODULE $GO_ARCHIVE_FROM$|$GO_ARCHIVE_MODULE $GO_ARCHIVE_VERSION|" go.mod); \
+    test "$expected" != "$(cat go.mod)"; \
+    GOFLAGS=-mod=mod go get "$GO_ARCHIVE_MODULE@$GO_ARCHIVE_VERSION"; \
+    test "$(cat go.mod)" = "$expected"; \
+    GOFLAGS=-mod=mod go mod verify; \
+    go mod vendor
+RUN --network=none set -eu; \
+    export GOPROXY=off; \
+    mkdir /out; \
+    go build -mod=vendor -trimpath -tags "$BUILDKIT_TAGS" \
+        -ldflags "-X github.com/moby/buildkit/version.Version=$BUILDKIT_VERSION -X github.com/moby/buildkit/version.Revision=$BUILDKIT_REVISION.fdp -X github.com/moby/buildkit/version.Package=github.com/moby/buildkit -extldflags '-static'" \
+        -o /out/buildkitd ./cmd/buildkitd; \
+    go version -m /out/buildkitd | tee /tmp/buildkitd-go.txt; \
+    grep -E "dep[[:space:]]+$GO_ARCHIVE_MODULE[[:space:]]+$GO_ARCHIVE_VERSION[[:space:]]" /tmp/buildkitd-go.txt
+
+FROM go-toolchain AS runtime-executor
+ARG RUNC_REPOSITORY
+ARG RUNC_TAG
+ARG RUNC_REVISION
+ARG RUNC_X_NET
+ARG RUNC_TAGS
+ARG RUNC_COMPILER_PACKAGES
+RUN set -eu; \
+    set -- $RUNC_COMPILER_PACKAGES; \
+    test "$#" -eq 7; \
+    apk add --no-cache "$@"
+ADD --keep-git-dir=true --checksum=${RUNC_REVISION} ${RUNC_REPOSITORY}#${RUNC_TAG} /src
+WORKDIR /src
+RUN --network=none set -eu; \
+    test "$(git rev-parse HEAD)" = "$RUNC_REVISION"; \
+    test -z "$(git status --porcelain)"; \
+    test -s vendor/modules.txt; \
+    mkdir /out; \
+    GOPROXY=off CGO_ENABLED=1 go build -mod=vendor -trimpath -tags "$RUNC_TAGS" \
+        -ldflags '-linkmode=external -extldflags=-static' -o /out/buildkit-runc ./; \
+    readelf -l /out/buildkit-runc > /tmp/runc-elf.txt; \
+    ! grep -F 'Requesting program interpreter' /tmp/runc-elf.txt; \
+    go version -m /out/buildkit-runc > /tmp/runc-go.txt; \
+    grep -E "golang.org/x/net[[:space:]]+$RUNC_X_NET[[:space:]]" /tmp/runc-go.txt; \
+    grep -F "vcs.revision=$RUNC_REVISION" /tmp/runc-go.txt; \
+    grep -F 'CGO_ENABLED=1' /tmp/runc-go.txt; \
+    /out/buildkit-runc --version | grep -Fx "runc version ${RUNC_TAG#v}"
+
+FROM go-toolchain AS rootlesskit
+ARG ROOTLESSKIT_REPOSITORY
+ARG ROOTLESSKIT_TAG
+ARG ROOTLESSKIT_REVISION
+ARG ROOTLESSKIT_GO_NET_VERSION
+ARG ROOTLESSKIT_GO_NET_SUM
+ARG ROOTLESSKIT_GO_NET_MOD_SUM
+ENV GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
+ADD --keep-git-dir=true --checksum=${ROOTLESSKIT_REVISION} ${ROOTLESSKIT_REPOSITORY}#${ROOTLESSKIT_TAG} /src
+WORKDIR /src
+RUN set -eu; \
+    test "$(git rev-parse HEAD)" = "$ROOTLESSKIT_REVISION"; \
+    test -z "$(git status --porcelain)"; \
+    go mod download -json "golang.org/x/net@$ROOTLESSKIT_GO_NET_VERSION" > /tmp/net-module.json; \
+    grep -F "\"Sum\": \"$ROOTLESSKIT_GO_NET_SUM\"" /tmp/net-module.json; \
+    grep -F "\"GoModSum\": \"$ROOTLESSKIT_GO_NET_MOD_SUM\"" /tmp/net-module.json; \
+    go get "golang.org/x/net@$ROOTLESSKIT_GO_NET_VERSION"; \
+    go mod verify; \
+    go mod vendor
+RUN --network=none set -eu; \
+    mkdir /out; \
+    GOPROXY=off go build -mod=vendor -trimpath -o /out/rootlesskit ./cmd/rootlesskit; \
+    go version -m /out/rootlesskit > /tmp/rootlesskit-go.txt; \
+    grep -E "golang.org/x/net[[:space:]]+$ROOTLESSKIT_GO_NET_VERSION[[:space:]]" /tmp/rootlesskit-go.txt; \
+    grep -F "vcs.revision=$ROOTLESSKIT_REVISION" /tmp/rootlesskit-go.txt; \
+    /out/rootlesskit --version
+
+FROM scratch AS signed-packages
+ARG APK_REPOSITORY
+ARG LIBCRYPTO3_VERSION
+ARG LIBCRYPTO3_SHA256
+ARG LIBSSL3_VERSION
+ARG LIBSSL3_SHA256
+ARG OPENSSL_VERSION
+ARG OPENSSL_SHA256
+ARG BUSYBOX_VERSION
+ARG BUSYBOX_SHA256
+ARG BUSYBOX_BINSH_VERSION
+ARG BUSYBOX_BINSH_SHA256
+ARG SSL_CLIENT_VERSION
+ARG SSL_CLIENT_SHA256
+ADD --checksum=sha256:${LIBCRYPTO3_SHA256} ${APK_REPOSITORY}/libcrypto3-${LIBCRYPTO3_VERSION}.apk /apk/
+ADD --checksum=sha256:${LIBSSL3_SHA256} ${APK_REPOSITORY}/libssl3-${LIBSSL3_VERSION}.apk /apk/
+ADD --checksum=sha256:${OPENSSL_SHA256} ${APK_REPOSITORY}/openssl-${OPENSSL_VERSION}.apk /apk/
+ADD --checksum=sha256:${BUSYBOX_SHA256} ${APK_REPOSITORY}/busybox-${BUSYBOX_VERSION}.apk /apk/
+ADD --checksum=sha256:${BUSYBOX_BINSH_SHA256} ${APK_REPOSITORY}/busybox-binsh-${BUSYBOX_BINSH_VERSION}.apk /apk/
+ADD --checksum=sha256:${SSL_CLIENT_SHA256} ${APK_REPOSITORY}/ssl_client-${SSL_CLIENT_VERSION}.apk /apk/
+
+FROM rootless-runtime AS hardened
+USER root
+ARG SOURCE_LOCK_SHA256
+ARG ROOTLESSKIT_APK_REPOSITORY
+ARG ROOTLESSKIT_APK_PACKAGES
+LABEL org.fdp.buildkit.source-lock.sha256=$SOURCE_LOCK_SHA256
+RUN set -eu; \
+    set -- $ROOTLESSKIT_APK_PACKAGES; \
+    test "$#" -gt 0; \
+    apk add --repositories-file /dev/null --no-cache \
+        --repository "$ROOTLESSKIT_APK_REPOSITORY/main" \
+        --repository "$ROOTLESSKIT_APK_REPOSITORY/community" "$@"; \
+    test -x /usr/bin/slirp4netns; \
+    install -d -o 1000 -g 1000 -m 0750 /var/lib/cni
+RUN --mount=type=bind,from=signed-packages,source=/apk,target=/verified-apk,readonly --network=none set -eu; \
+    apk verify /verified-apk/*.apk; \
+    apk add --repositories-file /dev/null --no-network --no-cache --simulate --upgrade /verified-apk/*.apk; \
+    apk add --repositories-file /dev/null --no-network --no-cache --upgrade /verified-apk/*.apk; \
+    installed="$(apk info --repositories-file /dev/null --no-network -v)"; \
+    for archive in /verified-apk/*.apk; do \
+        package="${archive##*/}"; \
+        printf '%s\n' "$installed" | grep -Fx "${package%.apk}"; \
+    done
+COPY --from=cni --chmod=0755 /out/ /usr/bin/
+COPY --from=daemon --chmod=0755 /out/buildkitd /usr/bin/buildkitd
+COPY --from=runtime-executor --chmod=0755 /out/buildkit-runc /usr/bin/buildkit-runc
+COPY --from=rootlesskit --chmod=0755 /out/rootlesskit /usr/bin/rootlesskit
+RUN --mount=type=bind,from=go-toolchain,source=/usr/local/go,target=/opt/go,readonly --network=none set -eu; \
+    mkdir -p /usr/share/fdp-buildkit; \
+    for bin in buildctl buildkitd buildkit-runc buildkit-cni-bridge buildkit-cni-firewall buildkit-cni-host-local buildkit-cni-loopback rootlesskit; do \
+        test -x "/usr/bin/$bin"; \
+        sha256sum "/usr/bin/$bin"; \
+        /opt/go/bin/go version -m "/usr/bin/$bin"; \
+    done > /usr/share/fdp-buildkit/binary-provenance.txt
+USER 1000:1000
+ENTRYPOINT ["rootlesskit", "--net=slirp4netns", "--copy-up=/etc", "--disable-host-loopback", "buildkitd"]

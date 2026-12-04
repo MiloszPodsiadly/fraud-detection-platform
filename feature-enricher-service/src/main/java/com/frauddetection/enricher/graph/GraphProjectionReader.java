@@ -1,5 +1,6 @@
 package com.frauddetection.enricher.graph;
 
+import com.frauddetection.common.events.source.MongoOperationBudget;
 import com.mongodb.MongoException;
 
 import java.nio.ByteBuffer;
@@ -20,7 +21,6 @@ import java.util.function.LongSupplier;
 
 /** Internal, read-only and deliberately unwired bounded Graph projection reader. */
 final class GraphProjectionReader {
-    private static final int MONGO_MAX_TIME_MS_EXPIRED = 50;
     private final GraphProjectionDao store;
     private final GraphRelationAuthority ownerAuthority;
     private final GraphPrivateReadGrantVerifier grantVerifier;
@@ -238,11 +238,9 @@ final class GraphProjectionReader {
         try {
             rootRows = store.findOccurrenceNeighbors(exactScope, typedRoot, diagnosticReadAt,
                     limits.maxEdges() + 1, limits.maxPageSize(), twoHopRemainingBudget(started));
-        } catch (MongoException unavailable) {
+        } catch (MongoException | IllegalStateException unavailable) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     twoHopReadFailure(started, unavailable));
-        } catch (IllegalStateException unavailable) {
-            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE, twoHopReadFailure(started));
         } catch (IllegalArgumentException invalid) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE, GraphReadReason.REFERENCE_INVALID);
         }
@@ -317,11 +315,9 @@ final class GraphProjectionReader {
             deviceRows = store.findDeviceOccurrenceNeighbors(exactScope, hubs, fromInclusive,
                     typedRoot.eventTime(), diagnosticReadAt, deviceLimit, limits.maxPageSize(),
                     twoHopRemainingBudget(started));
-        } catch (MongoException unavailable) {
+        } catch (MongoException | IllegalStateException unavailable) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     twoHopReadFailure(started, unavailable));
-        } catch (IllegalStateException unavailable) {
-            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE, twoHopReadFailure(started));
         } catch (IllegalArgumentException invalid) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE, GraphReadReason.REFERENCE_INVALID);
         }
@@ -386,11 +382,9 @@ final class GraphProjectionReader {
             deviceAfterFirstOwnerPass = store.findDeviceOccurrenceNeighbors(exactScope, hubs, fromInclusive,
                     typedRoot.eventTime(), diagnosticReadAt, deviceLimit, limits.maxPageSize(),
                     twoHopRemainingBudget(started));
-        } catch (MongoException unavailable) {
+        } catch (MongoException | IllegalStateException unavailable) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     twoHopReadFailure(started, unavailable));
-        } catch (IllegalStateException unavailable) {
-            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE, twoHopReadFailure(started));
         } catch (IllegalArgumentException invalid) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE, GraphReadReason.REFERENCE_INVALID);
         }
@@ -426,11 +420,9 @@ final class GraphProjectionReader {
             deviceAfterSecondOwnerPass = store.findDeviceOccurrenceNeighbors(exactScope, hubs, fromInclusive,
                     typedRoot.eventTime(), diagnosticReadAt, deviceLimit, limits.maxPageSize(),
                     twoHopRemainingBudget(started));
-        } catch (MongoException unavailable) {
+        } catch (MongoException | IllegalStateException unavailable) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     twoHopReadFailure(started, unavailable));
-        } catch (IllegalStateException unavailable) {
-            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE, twoHopReadFailure(started));
         } catch (IllegalArgumentException invalid) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE, GraphReadReason.REFERENCE_INVALID);
         }
@@ -493,7 +485,9 @@ final class GraphProjectionReader {
         try {
             owner = ownerAuthority.revalidate(row.edge().evidence(), requestingPrincipal, remaining);
         } catch (RuntimeException unavailable) {
-            return OwnerValidation.failed(GraphReadOutcome.unavailable(GraphReadReason.OWNER_UNAVAILABLE));
+            GraphReadReason reason = MongoOperationBudget.isDeadlineFailure(unavailable)
+                    ? GraphReadReason.DEADLINE_EXCEEDED : GraphReadReason.OWNER_UNAVAILABLE;
+            return OwnerValidation.failed(GraphReadOutcome.unavailable(reason));
         }
         if (twoHopExpired(started)) { return OwnerValidation.failed(GraphReadOutcome.unavailable(GraphReadReason.DEADLINE_EXCEEDED)); }
         if (owner == null || owner.state() != GraphRelationResolution.State.VERIFIED) {
@@ -587,12 +581,8 @@ final class GraphProjectionReader {
         return remainingBudget(started);
     }
 
-    private GraphReadReason twoHopReadFailure(long started) {
-        return twoHopExpired(started) ? GraphReadReason.DEADLINE_EXCEEDED : GraphReadReason.SOURCE_UNAVAILABLE;
-    }
-
-    private GraphReadReason twoHopReadFailure(long started, MongoException failure) {
-        return twoHopExpired(started) || failure.getCode() == MONGO_MAX_TIME_MS_EXPIRED
+    private GraphReadReason twoHopReadFailure(long started, RuntimeException failure) {
+        return twoHopExpired(started) || MongoOperationBudget.isDeadlineFailure(failure)
                 ? GraphReadReason.DEADLINE_EXCEEDED : GraphReadReason.SOURCE_UNAVAILABLE;
     }
 

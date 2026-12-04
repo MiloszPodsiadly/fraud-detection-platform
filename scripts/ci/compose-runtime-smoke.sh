@@ -14,6 +14,7 @@ case "$variant" in
 esac
 
 project="fdp86-${variant}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-${COMPOSE_SMOKE_ID:-$$}"
+runtime_evidence_tmp=""
 compose=(docker compose -p "$project" --env-file deployment/.env -f deployment/docker-compose.yml -f deployment/docker-compose.dev.yml)
 if [[ "$variant" == "app-hardening" ]]; then
   compose+=(-f deployment/docker-compose.hardened.yml)
@@ -26,6 +27,8 @@ elif [[ "$variant" == "full-security-hardened" ]]; then
     -f deployment/docker-compose.model-promotion-policy-trust.yml
   )
 fi
+
+KAFKA_RUNTIME_EXPECTED_PROJECT="$project" node scripts/security/run-security-gate.mjs kafka-runtime-preflight "$project"
 
 services=(mongodb redis kafka ml-inference-service audit-trust-authority transaction-ingest-service feature-enricher-service alert-service analyst-console-ui)
 health_services=(ml-inference-service audit-trust-authority transaction-ingest-service feature-enricher-service alert-service analyst-console-ui)
@@ -71,12 +74,16 @@ cleanup() {
     if [[ -n "$failed_service" ]]; then
       container_id="$("${compose[@]}" ps -q "$failed_service" 2>/dev/null || true)"
       if [[ -n "$container_id" ]]; then
-        echo "Container inspect for failed service $failed_service:" >&2
-        docker inspect "$container_id" || true
+        echo "Sanitized container state for failed service $failed_service:" >&2
+        docker inspect "$container_id" \
+          | node scripts/security/evidence/project-docker-runtime-inspect.mjs "$failed_service" "$project" >&2 || true
       fi
     fi
   else
     "${compose[@]}" ps || true
+  fi
+  if [[ -n "$runtime_evidence_tmp" ]]; then
+    rm -rf "$runtime_evidence_tmp" || true
   fi
   "${compose[@]}" down --remove-orphans || true
   exit "$status"
@@ -121,14 +128,52 @@ fi
 # Keep runtime smoke deterministic by default while allowing an explicit faster local override.
 compose_parallel_limit="${COMPOSE_PARALLEL_LIMIT:-1}"
 echo "Using Docker Compose parallel limit for runtime smoke: $compose_parallel_limit"
-"${compose[@]}" --parallel "$compose_parallel_limit" up --build -d "${services[@]}"
+if [[ "${KAFKA_PRELOADED_IMAGE:-false}" == "true" ]]; then
+  kafka_image="$KAFKA_VERIFIED_IMAGE_REF"
+  expected_kafka_id="$(node -e 'const fs=require("node:fs");process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).imageIdDigest)' target/kafka-test-image-evidence.json)"
+  actual_kafka_id="$(docker image inspect "$kafka_image" --format '{{.Id}}')"
+  if [[ -z "$expected_kafka_id" || "$actual_kafka_id" != "$expected_kafka_id" \
+    || "$KAFKA_VERIFIED_IMAGE_ID" != "$expected_kafka_id" \
+    || "$KAFKA_VERIFIED_IMAGE_PLATFORM" != "linux/amd64" ]]; then
+    echo "Compose Kafka image differs from the verified same-run shared artifact." >&2
+    exit 1
+  fi
+  export KAFKA_PULL_POLICY=never
+  compose_config="$("${compose[@]}" config --format json)"
+  if ! printf '%s' "$compose_config" | node -e 'const c=JSON.parse(require("node:fs").readFileSync(0,"utf8"));if(c.services?.kafka?.pull_policy!=="never"||c.services?.["kafka-topics-init"]?.pull_policy!=="never")process.exit(1)'; then
+    echo "Preloaded Compose config must set pull_policy: never for the broker and topic initializer." >&2
+    exit 1
+  fi
+  buildable_services_text="$(printf '%s' "$compose_config" | node -e 'const fs=require("node:fs");const services=JSON.parse(fs.readFileSync(0,"utf8")).services??{};const wanted=new Set(process.argv.slice(1));for(const [name,service] of Object.entries(services)){if(name!=="kafka"&&wanted.has(name)&&service.build)process.stdout.write(`${name}\n`)}' "${services[@]}")"
+  buildable_services=()
+  if [[ -n "$buildable_services_text" ]]; then
+    mapfile -t buildable_services <<< "$buildable_services_text"
+  fi
+  if [[ ${#buildable_services[@]} -gt 0 ]]; then
+    builder_args=()
+    if [[ -n ${BUILDX_BUILDER:-} ]]; then builder_args=(--builder "$BUILDX_BUILDER"); fi
+    "${compose[@]}" --parallel "$compose_parallel_limit" build "${builder_args[@]}" "${buildable_services[@]}"
+  fi
+  actual_kafka_id="$(docker image inspect "$kafka_image" --format '{{.Id}}')"
+  if [[ "$actual_kafka_id" != "$expected_kafka_id" ]]; then
+    echo "The verified Kafka image identity changed while other Compose services were built." >&2
+    exit 1
+  fi
+  "${compose[@]}" --parallel "$compose_parallel_limit" up --no-build -d "${services[@]}"
+else
+  export KAFKA_PULL_POLICY=build
+  "${compose[@]}" --parallel "$compose_parallel_limit" up --build -d "${services[@]}"
+fi
 
 for service in "${health_services[@]}"; do
   healthy=false
   for attempt in {1..60}; do
     container_id="$("${compose[@]}" ps -q "$service")"
     if [[ -n "$container_id" ]]; then
-      state="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container_id")"
+      runtime_projection="$(docker inspect "$container_id" \
+        | node scripts/security/evidence/project-docker-runtime-inspect.mjs "$service" "$project")"
+      state="$(printf '%s' "$runtime_projection" \
+        | node -e 'const projection=JSON.parse(require("node:fs").readFileSync(0,"utf8"));process.stdout.write(projection.state.health??projection.state.status)')"
       echo "Waiting for $service health: state=$state attempt=$attempt/60"
       if [[ "$state" == "healthy" ]]; then
         healthy=true
@@ -259,7 +304,7 @@ if [[ "$variant" == "full-security-hardened" ]]; then
     echo "Read-only audit trust key volume is writable by the authority." >&2
     exit 1
   fi
-  if ! node scripts/ci/verify-audit-trust-runtime.mjs "$project"; then
+  if ! node scripts/security/run-security-gate.mjs audit-trust-runtime "$project"; then
     failed_service="audit-trust-authority"
     exit 1
   fi
@@ -292,4 +337,24 @@ else
     failed_service="ml-inference-service"
     exit 1
   fi
+fi
+
+if [[ "${KAFKA_PRELOADED_IMAGE:-false}" == "true" ]]; then
+  mapfile -t broker_ids <<< "$("${compose[@]}" ps -q kafka)"
+  mapfile -t initializer_ids <<< "$("${compose[@]}" ps -a -q kafka-topics-init)"
+  if [[ ${#broker_ids[@]} -ne 1 || -z "${broker_ids[0]}" \
+    || ${#initializer_ids[@]} -ne 1 || -z "${initializer_ids[0]}" ]]; then
+    echo "Compose must retain exactly one Kafka broker and one topic initializer container." >&2
+    exit 1
+  fi
+  runtime_evidence_tmp="$(mktemp -d)"
+  broker_projection="$runtime_evidence_tmp/broker.json"
+  initializer_projection="$runtime_evidence_tmp/initializer.json"
+  docker inspect "${broker_ids[0]}" \
+    | node scripts/security/evidence/project-docker-runtime-inspect.mjs kafka "$project" > "$broker_projection"
+  docker inspect "${initializer_ids[0]}" \
+    | node scripts/security/evidence/project-docker-runtime-inspect.mjs kafka-topics-init "$project" > "$initializer_projection"
+  KAFKA_RUNTIME_EXPECTED_PROJECT="$project" \
+    node scripts/security/run-security-gate.mjs kafka-runtime-evidence \
+    "$variant" "$broker_projection" "$initializer_projection"
 fi

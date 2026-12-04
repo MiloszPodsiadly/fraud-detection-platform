@@ -8,6 +8,8 @@ import com.frauddetection.common.events.source.*;
 import com.frauddetection.enricher.domain.EnrichedTransactionFeatures;
 import com.frauddetection.enricher.mapper.TransactionEnrichedEventMapper;
 import com.frauddetection.ingest.source.DeviceTestSourceReceipts;
+import com.mongodb.MongoException;
+import com.mongodb.MongoExecutionTimeoutException;
 import com.mongodb.client.MongoClient;
 import org.bson.Document;
 import org.junit.jupiter.api.*;
@@ -20,6 +22,13 @@ import java.util.concurrent.*;
 
 import static com.mongodb.client.model.Filters.*;
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /** Real authenticated Mongo replica set, genuine receipt owner and Ed25519 test issuers; no production trust claim. */
 @Tag("UNTRUSTED_TEST_ONLY")
@@ -65,6 +74,41 @@ class VerifiedDeviceAdmissionIntegrationTest {
         MongoClient cleanupClient = MONGO.ownerForCleanup();
         try { cleanupClient.getDatabase(database).drop(); }
         finally { cleanupClient.close(); }
+    }
+
+
+    @Test void boundedSourceReadPreservesACommitDeadlineWithAnUnknownResultLabel() {
+        var deadline = new MongoExecutionTimeoutException(50, "operation deadline");
+        deadline.addLabel(MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL);
+        var client = mock(MongoClient.class, delegatesTo(sourceReaderClient));
+        var lineage = new MongoSourceLineage(client, database, "scorer",
+                MongoSourceLineage.Stage.SCORER, originVerifier, CLOCK);
+        try (var session = spy(sourceReaderClient.startSession())) {
+            doReturn(session).when(client).startSession();
+            doThrow(deadline).when(session).commitTransaction();
+
+            assertThatThrownBy(() -> lineage.enrichedBinding("a".repeat(64), "b".repeat(64),
+                    "c".repeat(64), Duration.ofSeconds(5))).isSameAs(deadline);
+            verify(session).commitTransaction();
+            verify(session).close();
+        }
+    }
+
+    @Test void aGenuineUnknownCommitResultRemainsUnavailableDuringALiveBudget() {
+        var unavailable = new MongoException(91, "dependency unavailable");
+        unavailable.addLabel(MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL);
+        var client = mock(MongoClient.class, delegatesTo(sourceReaderClient));
+        var lineage = new MongoSourceLineage(client, database, "scorer",
+                MongoSourceLineage.Stage.SCORER, originVerifier, CLOCK);
+        try (var session = spy(sourceReaderClient.startSession())) {
+            doReturn(session).when(client).startSession();
+            doThrow(unavailable).when(session).commitTransaction();
+
+            assertThat(lineage.enrichedBinding("a".repeat(64), "b".repeat(64),
+                    "c".repeat(64), Duration.ofSeconds(5)).state()).isEqualTo(SourceLineage.State.UNAVAILABLE);
+            verify(session, times(3)).commitTransaction();
+            verify(session).close();
+        }
     }
 
     @Test void actualReceiptRawEnrichedAndIndependentDeviceProofCommitAnImmutablePreEventSnapshot() {

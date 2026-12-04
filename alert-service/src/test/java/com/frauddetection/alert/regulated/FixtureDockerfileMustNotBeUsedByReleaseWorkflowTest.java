@@ -11,6 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -19,23 +21,39 @@ class FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest {
 
     private static final String FIXTURE_DOCKERFILE = "Dockerfile.alert-service-fdp38-fixture";
     private static final Path OUTPUT_DIR = Path.of("target", "fdp39-governance");
+    private static final Set<String> TEXT_FILE_EXTENSIONS = Set.of(
+            ".bat", ".cmd", ".conf", ".css", ".env", ".example", ".html", ".java", ".js", ".json",
+            ".md", ".mjs", ".properties", ".ps1", ".py", ".sh", ".sql", ".svg", ".toml", ".ts",
+            ".tsx", ".txt", ".xml", ".yaml", ".yml"
+    );
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
-    void fixtureDockerfileIsAbsentFromReleaseComposeScriptsAndReadme() throws Exception {
+    void fixtureDockerfileIsStructurallyIsolatedFromReleaseImageBuilds() throws Exception {
         assertFilesDoNotContain(Path.of("../deployment"), List.of(
                 "Dockerfile.alert-service-fdp38-fixture"
         ));
         assertFilesDoNotContain(Path.of("../scripts"), List.of(
                 "fdp39-generate-governance-artifacts.sh",
-                "verify-fdp38-artifacts.mjs"
+                "verify-fdp38-artifacts.mjs",
+                "validate-github-workflows.py",
+                "fdp37-workflow-contract.test.mjs",
+                "test_validate_github_workflows.py"
         ));
         assertThat(Files.readString(Path.of("../README.md"))).doesNotContain(FIXTURE_DOCKERFILE);
 
         String ci = Files.readString(Path.of("../.github/workflows/ci.yml"));
-        String liveCheckpointJob = jobSection(ci, "fdp38-live-runtime-checkpoint-chaos");
-        assertThat(liveCheckpointJob).contains("docker build -f deployment/" + FIXTURE_DOCKERFILE);
-        assertThat(ci).contains("deployment/Dockerfile.backend");
+        Map<String, Object> workflow = CiBuildxWorkflowPolicy.parse(ci);
+        assertThat(CiBuildxWorkflowPolicy.fixtureBuildViolations(workflow)).isEmpty();
+        assertThat(CiBuildxWorkflowPolicy.buildViolations(workflow,
+                new CiBuildxWorkflowPolicy.BuildExpectation(
+                        "fdp39-release-governance",
+                        "build-fdp39-release-image",
+                        "deployment/Dockerfile.backend",
+                        "fdp39-alert-service:${{ github.sha }}",
+                        "MODULE_NAME=alert-service",
+                        true
+                ))).isEmpty();
 
         writeUsageArtifact(findOccurrences());
     }
@@ -46,6 +64,7 @@ class FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest {
         }
         try (Stream<Path> stream = Files.walk(root)) {
             List<Path> files = stream.filter(Files::isRegularFile)
+                    .filter(this::isTextFile)
                     .filter(path -> excludedFileNames.stream().noneMatch(name -> path.getFileName().toString().equals(name)))
                     .toList();
             for (Path file : files) {
@@ -75,17 +94,28 @@ class FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest {
                 continue;
             }
             try (Stream<Path> stream = Files.walk(root)) {
-                for (Path file : stream.filter(Files::isRegularFile).toList()) {
+                for (Path file : stream.filter(Files::isRegularFile).filter(this::isTextFile).toList()) {
                     String normalized = normalize(file);
                     if (normalized.contains("/target/")) {
                         continue;
                     }
                     String content = Files.readString(file);
+                    if (normalized.equals(".github/workflows/ci.yml")) {
+                        Map<String, Object> workflow = CiBuildxWorkflowPolicy.parse(content);
+                        for (CiBuildxWorkflowPolicy.BuildUse use : CiBuildxWorkflowPolicy.buildUses(
+                                workflow, "deployment/" + FIXTURE_DOCKERFILE)) {
+                            boolean allowed = isAllowed(normalized, use.jobId());
+                            occurrences.add(new Occurrence(normalized, use.jobId(), allowed));
+                            assertThat(allowed)
+                                    .as("Fixture Dockerfile Buildx invocation is not structurally allowlisted: "
+                                            + normalized + "#" + use.jobId())
+                                    .isTrue();
+                        }
+                        continue;
+                    }
                     int index = content.indexOf(FIXTURE_DOCKERFILE);
                     while (index >= 0) {
-                        String jobName = normalized.equals(".github/workflows/ci.yml")
-                                ? jobNameAt(content, index)
-                                : "";
+                        String jobName = "";
                         boolean allowed = isAllowed(normalized, jobName);
                         occurrences.add(new Occurrence(normalized, jobName, allowed));
                         assertThat(allowed)
@@ -106,6 +136,9 @@ class FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest {
         }
         return path.equals("scripts/fdp39-generate-governance-artifacts.sh")
                 || path.equals("scripts/ci/verify-fdp38-artifacts.mjs")
+                || path.equals("scripts/ci/validate-github-workflows.py")
+                || path.equals("scripts/ci/fdp37-workflow-contract.test.mjs")
+                || path.equals("scripts/ci/test_validate_github_workflows.py")
                 || path.equals("deployment/Dockerfile.alert-service-fdp38-fixture")
                 || path.matches("docs/fdp/fdp_38_.*\\.md")
                 || path.matches("docs/adr/fdp_39_.*\\.md")
@@ -113,32 +146,13 @@ class FixtureDockerfileMustNotBeUsedByReleaseWorkflowTest {
                 || path.startsWith("alert-service/src/test/");
     }
 
-    private String jobSection(String ci, String jobName) {
-        int start = ci.indexOf("\n  " + jobName + ":");
-        if (start < 0) {
-            return "";
+    private boolean isTextFile(Path path) {
+        String fileName = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+        if (fileName.equals("makefile") || fileName.startsWith("dockerfile")) {
+            return true;
         }
-        int end = ci.indexOf("\n  ", start + jobName.length() + 4);
-        while (end >= 0 && end + 3 < ci.length() && Character.isWhitespace(ci.charAt(end + 3))) {
-            end = ci.indexOf("\n  ", end + 1);
-        }
-        return end < 0 ? ci.substring(start) : ci.substring(start, end);
-    }
-
-    private String jobNameAt(String ci, int index) {
-        int search = index;
-        while (search >= 0) {
-            int lineStart = ci.lastIndexOf('\n', search - 1);
-            lineStart = lineStart < 0 ? 0 : lineStart + 1;
-            int lineEnd = ci.indexOf('\n', lineStart);
-            lineEnd = lineEnd < 0 ? ci.length() : lineEnd;
-            String line = ci.substring(lineStart, lineEnd);
-            if (line.startsWith("  ") && !line.startsWith("    ") && line.trim().endsWith(":")) {
-                return line.trim().replace(":", "");
-            }
-            search = lineStart - 1;
-        }
-        return "";
+        int extensionSeparator = fileName.lastIndexOf('.');
+        return extensionSeparator >= 0 && TEXT_FILE_EXTENSIONS.contains(fileName.substring(extensionSeparator));
     }
 
     private void writeUsageArtifact(List<Occurrence> occurrences) throws IOException {

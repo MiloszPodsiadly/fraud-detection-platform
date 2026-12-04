@@ -1,7 +1,18 @@
+x-ollama-hardening: &ollama-hardening
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
 services:
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
     restart: unless-stopped
+    <<: *ollama-hardening
+    pids_limit: 512
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     environment:
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-5m}
     ports:
@@ -20,13 +31,16 @@ services:
         max-file: "3"
     networks:
       - backend
-      - edge
 
   ollama-model-init:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    <<: *ollama-hardening
     depends_on:
       ollama:
         condition: service_healthy
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
     environment:
       OLLAMA_HOST: http://ollama:11434
       OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
@@ -43,7 +57,6 @@ services:
         max-file: "3"
     networks:
       - backend
-      - edge
 
   alert-service:
     depends_on:

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const REVIEWED_BACKEND_FILES = [
@@ -246,6 +246,57 @@ describe("api client boundary", () => {
     }, "runtimeOwnership");
 
     expect(failure).toContain("workspace runtime ownership is frontend-only; backend production code/resources must not change.");
+  });
+
+  it("keeps workspace domain checks on UI code while reviewing security tooling by path", () => {
+    const securityFiles = [
+      "scripts/security/evidence/resolve-workflow-artifacts.mjs",
+      "scripts/security/evidence/verify-audit-trust-runtime.mjs",
+      "scripts/security/evidence/acquire-pinned-syft.test.mjs"
+    ];
+    const apiClientBoundaryTest = "analyst-console-ui/src/api/apiClientBoundary.test.js";
+
+    expect(() => runScopeGuard({
+      WORKSPACE_DETAIL_SCOPE_CHANGED_FILES: securityFiles.join(",")
+    }, "workspaceDetail")).not.toThrow();
+    expect(() => runScopeGuard({
+      WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES: securityFiles.join(",")
+    }, "runtimeOwnership")).not.toThrow();
+    expect(() => runScopeGuard({
+      WORKSPACE_DETAIL_SCOPE_CHANGED_FILES: apiClientBoundaryTest
+    }, "workspaceDetail")).not.toThrow();
+    expect(() => runScopeGuard({
+      WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES: apiClientBoundaryTest
+    }, "runtimeOwnership")).not.toThrow();
+
+    const fixtureDirectory = mkdtempSync(join(process.cwd(), "../scripts/workspace-scope-fixture-"));
+    const fixtureFile = join(fixtureDirectory, "unknown-feature-script.mjs");
+    const changedFile = relative(join(process.cwd(), ".."), fixtureFile).replaceAll("\\", "/");
+    writeFileSync(fixtureFile, "const policy = 'export workflow';\n");
+    try {
+      const failure = captureScopeFailure({
+        WORKSPACE_DETAIL_SCOPE_CHANGED_FILES: changedFile
+      }, "workspaceDetail");
+      expect(failure).toContain(`${changedFile}: workspace detail UX must not introduce`);
+    } finally {
+      rmSync(fixtureDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it("still rejects forbidden workspace detail UI changes and direct routes", () => {
+    const fixtureDirectory = mkdtempSync(join(process.cwd(), "src/components/workspace-scope-fixture-"));
+    const fixtureFile = join(fixtureDirectory, "WorkspaceDetailFixture.jsx");
+    const changedFile = relative(join(process.cwd(), ".."), fixtureFile).replaceAll("\\", "/");
+    writeFileSync(fixtureFile, "export function WorkspaceDetailFixture() {\n  return 'export button';\n  return fetch('/api/v1/alerts');\n}\n");
+    try {
+      const failure = captureScopeFailure({
+        WORKSPACE_DETAIL_SCOPE_CHANGED_FILES: changedFile
+      }, "workspaceDetail");
+      expect(failure).toContain(`${changedFile}: new endpoint strings must stay behind the API client boundary.`);
+      expect(failure).toContain(`${changedFile}: workspace detail UX must not introduce`);
+    } finally {
+      rmSync(fixtureDirectory, { recursive: true, force: true });
+    }
   });
 
   it("allows only approved backend production files in the API client scope guard", () => {

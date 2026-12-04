@@ -1,34 +1,10 @@
 name: Resolved SBOM
 
 on:
-  pull_request:
-    paths:
-      - .github/workflows/sbom.yml
-      - scripts/ci/validate-sbom-artifacts.mjs
-      - pom.xml
-      - '**/pom.xml'
-      - analyst-console-ui/package.json
-      - analyst-console-ui/package-lock.json
-      - ml-inference-service/requirements.txt
-  push:
-    branches:
-      - master
-    paths:
-      - .github/workflows/sbom.yml
-      - scripts/ci/validate-sbom-artifacts.mjs
-      - pom.xml
-      - '**/pom.xml'
-      - analyst-console-ui/package.json
-      - analyst-console-ui/package-lock.json
-      - ml-inference-service/requirements.txt
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: sbom-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   resolved-sbom:
@@ -36,74 +12,129 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
+      - name: Load central security policy
+        id: security-policy
+        run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up patched Java
+        uses: ./.github/actions/setup-patched-java
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version: ${{ steps.security-policy.outputs.node_version }}
           cache: npm
-          cache-dependency-path: analyst-console-ui/package-lock.json
+          cache-dependency-path: |
+            analyst-console-ui/package-lock.json
+            scripts/security/sbom/npm-sbom-tools/package-lock.json
+
+      - name: Install verified patched npm
+        run: node scripts/security/run-security-gate.mjs pinned-npm-install
+
+      - name: Install locked npm SBOM generator and schema validator
+        working-directory: scripts/security/sbom/npm-sbom-tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Audit the complete locked npm SBOM toolchain
+        working-directory: scripts/security/sbom/npm-sbom-tools
+        run: >-
+          node "$GITHUB_WORKSPACE/scripts/security/run-security-gate.mjs"
+          npm-sbom-audit
+          "$GITHUB_WORKSPACE/target/sbom/npm-sbom-toolchain-audit.json"
+          "$GITHUB_WORKSPACE/scripts/security/sbom/npm-sbom-tools"
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: ml-inference-service/requirements.txt
+          python-version: ${{ steps.security-policy.outputs.python_version }}
+          pip-version: ${{ steps.security-policy.outputs.pip_version }}
+
+      - name: Install pinned pip-audit CLI with its complete hash lock
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          PYTHON_TOOLCHAIN_KIND: pip-audit
+        run: node scripts/security/run-security-gate.mjs pip-audit-install
+
+      - name: Add isolated pip-audit CLI to PATH
+        run: printf '%s\n' "$RUNNER_TEMP/pip-audit-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Audit the complete CycloneDX Python toolchain
+        run: >-
+          node scripts/security/run-security-gate.mjs pip-dependency-audit
+          scripts/security/config/cyclonedx-bom-requirements.txt
+          target/sbom/cyclonedx-python-toolchain-audit.json
+          target/sbom/cyclonedx-python-toolchain-audit-runner.txt
+
+      - name: Audit the complete pip-audit toolchain
+        run: >-
+          node scripts/security/run-security-gate.mjs pip-dependency-audit
+          scripts/security/config/pip-audit-requirements.txt
+          target/sbom/pip-audit-toolchain-audit.json
+          target/sbom/pip-audit-toolchain-audit-runner.txt
+
+      - name: Install hash-locked CycloneDX generator in its isolated environment
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          PYTHON_TOOLCHAIN_KIND: cyclonedx-bom
+          TOOLCHAIN_TARGET_VENV: ${{ github.workspace }}/.venv-sbom-tools
+        run: node scripts/security/run-security-gate.mjs pinned-cyclonedx-install
 
       - name: Generate Maven resolved SBOM
-        run: |
-          mkdir -p target/sbom
-          mvn -B -DskipTests \
-            -Dproject.build.outputTimestamp=0 \
-            org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
-            -DschemaVersion=1.6 \
-            -DoutputFormat=json \
-            -DoutputName=maven-resolved \
-            -DoutputDirectory=target/sbom \
-            -DincludeBomSerialNumber=false \
-            -DincludeTestScope=true \
-            -DoutputReactorProjects=false
-          mv target/sbom/maven-resolved.json target/sbom/maven-resolved.cdx.json
+        run: node scripts/security/run-security-gate.mjs maven-sbom-generation
 
       - name: Generate npm resolved SBOM
         working-directory: analyst-console-ui
         run: |
-          npx --yes @cyclonedx/cyclonedx-npm@6.0.0 \
+          npm ci --ignore-scripts --no-audit --no-fund
+          ../scripts/security/sbom/npm-sbom-tools/node_modules/.bin/cyclonedx-npm \
             --package-lock-only \
             --output-reproducible \
             --spec-version 1.6 \
             --output-format JSON \
+            --validate \
             --output-file ../target/sbom/npm-analyst-console-ui.cdx.json \
             package.json
 
       - name: Generate Python resolved SBOM
         run: |
           python -m venv .venv-sbom-ml
-          .venv-sbom-ml/bin/python -m pip install --upgrade pip
-          .venv-sbom-ml/bin/python -m pip install -r ml-inference-service/requirements.txt
-          python -m pip install cyclonedx-bom==7.3.1
-          cyclonedx-py environment \
+          .venv-sbom-ml/bin/python -m pip install --upgrade --require-hashes --no-deps -r deployment/python-build-tools-requirements.txt
+          .venv-sbom-ml/bin/python -m pip install --require-hashes --only-binary=:all: -r ml-inference-service/requirements.txt
+          .venv-sbom-ml/bin/python -m pip check
+          "$GITHUB_WORKSPACE/.venv-sbom-tools/bin/cyclonedx-py" environment \
             --output-reproducible \
+            --validate \
             --sv 1.6 \
             --of JSON \
             -o target/sbom/python-ml-inference-service.cdx.json \
             .venv-sbom-ml/bin/python
 
       - name: Validate SBOM artifacts
-        run: node scripts/ci/validate-sbom-artifacts.mjs target/sbom/*.cdx.json
+        env:
+          TESTED_GIT_SHA: ${{ github.sha }}
+          SBOM_PYTHON: ${{ github.workspace }}/.venv-sbom-ml/bin/python
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_GIT_SHA"
+          node scripts/security/run-security-gate.mjs sbom-validation target/sbom/*.cdx.json
+
+      - name: Resolve resolved SBOM artifact name
+        id: artifact_identity
+        if: always()
+        uses: ./.github/actions/workflow-artifact-identity
+        with:
+          artifact-base: resolved-cyclonedx-sbom
+          tested-git-sha: ${{ github.sha }}
 
       - name: Upload resolved SBOM artifacts
-        uses: actions/upload-artifact@v7
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: resolved-cyclonedx-sbom-${{ github.sha }}
-          path: target/sbom/*.json
-          retention-days: 30
+          name: ${{ steps.artifact_identity.outputs.artifact_name }}
+          path: |
+            target/sbom/*.json
+            **/target/maven-dependency-tree.json
+            **/target/maven-plugin-dependencies.txt
+          if-no-files-found: warn
+          retention-days: ${{ steps.security-policy.outputs.artifact_retention_days }}

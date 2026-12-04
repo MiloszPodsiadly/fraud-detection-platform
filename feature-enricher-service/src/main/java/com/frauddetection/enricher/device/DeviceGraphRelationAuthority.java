@@ -143,9 +143,7 @@ final class DeviceGraphRelationAuthority implements DeviceGraphRelationPort {
             read.cancel(true);
             return DeviceGraphRelationResolution.unavailable(GraphReadReason.DEADLINE_EXCEEDED);
         } catch (InterruptedException interrupted) {
-            read.cancel(true);
-            Thread.currentThread().interrupt();
-            return DeviceGraphRelationResolution.unavailable(GraphReadReason.OWNER_UNAVAILABLE);
+            return DeviceGraphRelationResolution.unavailable(cancelInterruptedOwnerRead(read, ownerBudget.expired()));
         } catch (ExecutionException failed) {
             return DeviceGraphRelationResolution.unavailable(ownerBudget.expired()
                     || MongoOperationBudget.isDeadlineFailure(failed.getCause())
@@ -156,6 +154,16 @@ final class DeviceGraphRelationAuthority implements DeviceGraphRelationPort {
                     || MongoOperationBudget.isDeadlineFailure(expired)
                     ? GraphReadReason.DEADLINE_EXCEEDED : GraphReadReason.OWNER_UNAVAILABLE);
         }
+    }
+
+    static GraphReadReason interruptedOwnerReadReason(boolean budgetExpired) {
+        return budgetExpired ? GraphReadReason.DEADLINE_EXCEEDED : GraphReadReason.OWNER_UNAVAILABLE;
+    }
+
+    static GraphReadReason cancelInterruptedOwnerRead(Future<?> read, boolean budgetExpired) {
+        read.cancel(true);
+        Thread.currentThread().interrupt();
+        return interruptedOwnerReadReason(budgetExpired);
     }
 
     private DeviceGraphRelationResolution resolveCurrentOnWorker(String ownerReference, GraphEvidenceRef expected,

@@ -239,7 +239,9 @@ public final class RegulatedMutationProductionImageChaosHarness implements AutoC
                 .withNetwork(FraudPlatformContainers.network())
                 .withNetworkAliases("alert-service-fdp37")
                 .withExposedPorts(8080)
-                .withCommand(args.toArray(String[]::new));
+                .withEnv("REDIS_USERNAME", FraudPlatformContainers.redisAlertUsername())
+                .withEnv("REDIS_PASSWORD", FraudPlatformContainers.redisAlertPassword())
+                .withCommand(applicationCommand(args).toArray(String[]::new));
         try {
             Files.createDirectories(logDirectory);
         } catch (IOException exception) {
@@ -606,6 +608,16 @@ public final class RegulatedMutationProductionImageChaosHarness implements AutoC
         args.add("--logging.level.root=WARN");
         args.addAll(additionalArgs);
         return args;
+    }
+
+    static List<String> applicationCommand(List<String> applicationArgs) {
+        List<String> command = new ArrayList<>(List.of(
+                "/usr/local/bin/exec-with-verified-temurin-java",
+                "-jar",
+                "/app/app.jar"
+        ));
+        command.addAll(applicationArgs);
+        return List.copyOf(command);
     }
 
     private JsonNode requestJson(HttpRequest request) {

@@ -1,0 +1,6 @@
+[
+  { "group": "com.google.inject", "name": "guice", "version": "5.1.0", "classifier": "classes", "sha256": "142ad4475e19524d2fe3ac995b3f7cbc962fc726f2edb9dbdccc61feab9b2bf9" },
+  { "group": "org.graalvm.buildtools", "name": "graalvm-reachability-metadata", "version": "1.1.18", "sha256": "682a475d09b3ac1152672b2f706c88f54b6048f6c88a33a6965f7bdf24da804a" },
+  { "group": "org.jetbrains", "name": "annotations", "version": "26.0.2-1", "sha256": "2037be378980d3ba9333e97955f3b2cde392aa124d04ca73ce2eee6657199297" },
+  { "group": "org.jetbrains.kotlin", "name": "kotlin-tooling-core", "version": "2.4.21", "sha256": "5fc5db083803232857408ed5c25bcc307c703b04bdef6cb2c34ebf4db611a622" }
+]

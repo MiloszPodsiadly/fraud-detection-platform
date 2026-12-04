@@ -1,0 +1,15 @@
+{
+  "imageRef": "testcontainers/ryuk:0.14.0@sha256:7c1a8a9a47c780ed0f983770a662f80deb115d95cce3e2daa3d12115b8cd28f0",
+  "upstreamReleaseRevision": "b3726afd6cc2c36628abcc08e9cabac43f587384",
+  "mainModule": "github.com/testcontainers/moby-ryuk",
+  "compiler": "go1.23.12",
+  "packedSha256": "5aa022d7dcdc90eb4072a44b6f54b9b62d5fbd126de320cd56e04db4938e4e38",
+  "decodedSha256": "54b194bbf7e39ffc7faf132ccf7dc694a409a4db3c1cfb9a889299827078fae8",
+  "decodedSize": 6975640,
+  "upx": {
+    "version": "5.3.1",
+    "archiveUrl": "https://github.com/upx/upx/releases/download/v5.3.1/upx-5.3.1-amd64_linux.tar.xz",
+    "archiveSha256": "a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad",
+    "binarySha256": "8cdbad936829094c42bec43270e94449e2e45c0dea9b263bb539b23fe63af1e1"
+  }
+}

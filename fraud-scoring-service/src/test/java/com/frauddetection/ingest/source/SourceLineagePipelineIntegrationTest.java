@@ -5,6 +5,7 @@ import com.frauddetection.common.events.kafka.JacksonKafkaDeserializer;
 import com.frauddetection.common.events.kafka.JacksonKafkaSerializer;
 import com.frauddetection.common.events.source.*;
 import com.frauddetection.common.testsupport.container.FraudPlatformContainers;
+import com.frauddetection.common.testsupport.container.RedisTestSupport;
 import com.frauddetection.enricher.domain.FeatureStoreSnapshot;
 import com.frauddetection.enricher.config.FeatureStoreProperties;
 import com.frauddetection.enricher.config.SourceEnrichedPublicationRecoveryProperties;
@@ -161,9 +162,10 @@ class SourceLineagePipelineIntegrationTest {
         var os = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
         var allocationBean = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
         System.out.printf("BUSINESS_IDENTITY_STARTUP_ENV jdk=%s maxHeapBytes=%d hostTotalMemoryBytes=%d "
-                        + "hostFreeMemoryBytes=%d mongoImage=mongo:7.0%n",
+                        + "hostFreeMemoryBytes=%d mongoImage=%s%n",
                 System.getProperty("java.version"), Runtime.getRuntime().maxMemory(),
-                os.getTotalMemorySize(), os.getFreeMemorySize());
+                os.getTotalMemorySize(), os.getFreeMemorySize(),
+                com.frauddetection.common.testsupport.container.MongoTestSupport.MONGODB_IMAGE_REFERENCE);
 
         for (int fenceCount : List.of(0, 10_000, 100_000)) {
             identities.deleteMany(new Document("_id", new Document("$ne", "0".repeat(64))));
@@ -941,12 +943,12 @@ class SourceLineagePipelineIntegrationTest {
                     .all().get(30, TimeUnit.SECONDS);
         }
 
-        LettuceConnectionFactory redisFactory = new LettuceConnectionFactory(
-                FraudPlatformContainers.redis().getHost(), FraudPlatformContainers.redis().getMappedPort(6379));
-        redisFactory.afterPropertiesSet();
+        LettuceConnectionFactory redisFactory = RedisTestSupport.newConnectionFactory(FraudPlatformContainers.redis(),
+                RedisTestSupport.featureUsername(), RedisTestSupport.featurePassword());
         StringRedisTemplate realRedis = new StringRedisTemplate(redisFactory);
         realRedis.afterPropertiesSet();
-        realRedis.getConnectionFactory().getConnection().serverCommands().flushAll();
+        StringRedisTemplate observerRedis = RedisTestSupport.newAdminTemplate(FraudPlatformContainers.redis());
+        RedisTestSupport.flushAll(FraudPlatformContainers.redis());
 
         Map<String, Object> producerProperties = new HashMap<>();
         producerProperties.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, FraudPlatformContainers.kafka().getBootstrapServers());
@@ -1059,16 +1061,18 @@ class SourceLineagePipelineIntegrationTest {
             assertThat(initialOutbox.published()).isFalse();
             TransactionEnrichedEvent canonical = initialOutbox.event();
             FeatureNamespace namespace = FeatureNamespace.attested(enricher.raw(raw));
-            Set<String> historyKeys = realRedis.keys("feature:v3:attested:*");
+            Set<String> historyKeys = RedisTestSupport.keys(FraudPlatformContainers.redis(), "feature:v3:attested:*");
             assertThat(historyKeys).hasSize(6);
-            assertThat(realRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":customer:transactions")).findFirst().orElseThrow()))
+            assertThat(observerRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":customer:transactions")).findFirst().orElseThrow()))
                     .isEqualTo(1L);
-            assertThat(realRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":transactions") && k.contains(":merchant:")).findFirst().orElseThrow()))
+            assertThat(observerRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":transactions") && k.contains(":merchant:")).findFirst().orElseThrow()))
                     .isEqualTo(1L);
-            assertThat(realRedis.opsForHash().size(historyKeys.stream().filter(k -> k.endsWith(":customer:processed-transactions")).findFirst().orElseThrow()))
-                    .isEqualTo(1L);
-            assertThat(realRedis.opsForSet().size(historyKeys.stream().filter(k -> k.endsWith(":customer:transaction-ids")).findFirst().orElseThrow()))
-                    .isEqualTo(1L);
+            assertThat(observerRedis.opsForHash().get(historyKeys.stream()
+                    .filter(k -> k.endsWith(":customer:processed-transactions")).findFirst().orElseThrow(), raw.transactionId()))
+                    .isNotNull();
+            assertThat(observerRedis.opsForSet().members(historyKeys.stream()
+                    .filter(k -> k.endsWith(":customer:transaction-ids")).findFirst().orElseThrow()))
+                    .containsExactlyInAnyOrder(raw.transactionId());
 
             // Advance the customer's one-minute velocity window with a distinct, authenticated observation.
             byte[] laterPayload = payload(raw.transactionId() + "-later", raw.transactionTimestamp().plus(Duration.ofMinutes(2)));
@@ -1087,15 +1091,19 @@ class SourceLineagePipelineIntegrationTest {
             assertThat(laterOutbox).isNotNull();
             assertThat(laterOutbox.historyApplied()).isTrue();
             assertThat(laterOutbox.published()).isTrue();
-            historyKeys = realRedis.keys("feature:v3:attested:*");
-            assertThat(realRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":customer:transactions")).findFirst().orElseThrow()))
+            historyKeys = RedisTestSupport.keys(FraudPlatformContainers.redis(), "feature:v3:attested:*");
+            assertThat(observerRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":customer:transactions")).findFirst().orElseThrow()))
                     .isEqualTo(1L);
-            assertThat(realRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":transactions") && k.contains(":merchant:")).findFirst().orElseThrow()))
+            assertThat(observerRedis.opsForZSet().zCard(historyKeys.stream().filter(k -> k.endsWith(":transactions") && k.contains(":merchant:")).findFirst().orElseThrow()))
                     .isEqualTo(2L);
-            assertThat(realRedis.opsForHash().size(historyKeys.stream().filter(k -> k.endsWith(":customer:processed-transactions")).findFirst().orElseThrow()))
-                    .isEqualTo(2L);
-            assertThat(realRedis.opsForSet().size(historyKeys.stream().filter(k -> k.endsWith(":customer:transaction-ids")).findFirst().orElseThrow()))
-                    .isEqualTo(2L);
+            String processedTransactionsKey = historyKeys.stream()
+                    .filter(k -> k.endsWith(":customer:processed-transactions")).findFirst().orElseThrow();
+            assertThat(observerRedis.opsForHash().get(processedTransactionsKey, raw.transactionId())).isNotNull();
+            assertThat(observerRedis.opsForHash().get(processedTransactionsKey, laterRaw.transactionId())).isNotNull();
+            String transactionIdsKey = historyKeys.stream()
+                    .filter(k -> k.endsWith(":customer:transaction-ids")).findFirst().orElseThrow();
+            assertThat(observerRedis.opsForSet().members(transactionIdsKey))
+                    .containsExactlyInAnyOrder(raw.transactionId(), laterRaw.transactionId());
 
             int callsAtDlt = serviceCalls.get();
             Document pendingRecovery = ownerClient.getDatabase(db).getCollection("source_enriched_publications")
@@ -1191,7 +1199,8 @@ class SourceLineagePipelineIntegrationTest {
                     .countDocuments(eq("receiptId", lateLineage.receiptId()))).isZero();
         } finally {
             container.stop();
-            realRedis.getConnectionFactory().getConnection().serverCommands().flushAll();
+            RedisTestSupport.flushAll(FraudPlatformContainers.redis());
+            RedisTestSupport.close(observerRedis);
             redisFactory.destroy();
             rawFactory.destroy();
             enrichedFactory.destroy();
@@ -1201,12 +1210,12 @@ class SourceLineagePipelineIntegrationTest {
 
     @Test void durableBusinessIdentityFenceRejectsReusedTransactionIdAfterRedisMarkerLoss() throws Exception {
         FraudPlatformContainers.startAll();
-        LettuceConnectionFactory redisFactory = new LettuceConnectionFactory(
-                FraudPlatformContainers.redis().getHost(), FraudPlatformContainers.redis().getMappedPort(6379));
-        redisFactory.afterPropertiesSet();
+        LettuceConnectionFactory redisFactory = RedisTestSupport.newConnectionFactory(FraudPlatformContainers.redis(),
+                RedisTestSupport.featureUsername(), RedisTestSupport.featurePassword());
         StringRedisTemplate realRedis = new StringRedisTemplate(redisFactory);
         realRedis.afterPropertiesSet();
-        realRedis.getConnectionFactory().getConnection().serverCommands().flushAll();
+        StringRedisTemplate observerRedis = RedisTestSupport.newAdminTemplate(FraudPlatformContainers.redis());
+        RedisTestSupport.flushAll(FraudPlatformContainers.redis());
         try {
             FeatureStore realFeatureStore = new RedisFeatureStore(realRedis,
                     new FeatureStoreProperties(Duration.ofMinutes(1), Duration.ofDays(7), Duration.ofDays(8),
@@ -1241,10 +1250,10 @@ class SourceLineagePipelineIntegrationTest {
                     .countDocuments(eq("recordType", "FENCE"))).isEqualTo(1L);
 
             FeatureNamespace namespace = FeatureNamespace.attested(enricher.raw(a));
-            Set<String> keys = realRedis.keys("feature:v3:attested:*");
+            Set<String> keys = RedisTestSupport.keys(FraudPlatformContainers.redis(), "feature:v3:attested:*");
             String commitmentHash = keys.stream().filter(key -> key.endsWith(":customer:processed-transactions")).findFirst().orElseThrow();
             String businessIds = keys.stream().filter(key -> key.endsWith(":customer:transaction-ids")).findFirst().orElseThrow();
-            realRedis.delete(List.of(commitmentHash, businessIds));
+            RedisTestSupport.delete(FraudPlatformContainers.redis(), List.of(commitmentHash, businessIds));
             assertThat(realFeatureStore.hasRecordedTransaction(b, namespace)).isFalse();
 
             assertThat(enricher.prepareEnrichedPublication(b, enrichedCandidate(b)).authority().state()).isEqualTo(CONFLICT);
@@ -1279,13 +1288,14 @@ class SourceLineagePipelineIntegrationTest {
             // The published canonical A is recognized durably even though both Redis identity markers are gone.
             assertThatCode(() -> institutionAwareEnricher.enrich(a, proofA)).doesNotThrowAnyException();
             assertThat(published).hasSize(2);
-            assertThat(realRedis.opsForZSet().zCard(keys.stream().filter(key -> key.endsWith(":customer:transactions"))
+            assertThat(observerRedis.opsForZSet().zCard(keys.stream().filter(key -> key.endsWith(":customer:transactions"))
                     .findFirst().orElseThrow())).isEqualTo(1L);
             List<String> merchantHistory = keys.stream().filter(key -> key.endsWith(":transactions") && key.contains(":merchant:")).toList();
             assertThat(merchantHistory).hasSize(1);
-            assertThat(realRedis.opsForZSet().zCard(merchantHistory.getFirst())).isEqualTo(1L);
+            assertThat(observerRedis.opsForZSet().zCard(merchantHistory.getFirst())).isEqualTo(1L);
         } finally {
-            realRedis.getConnectionFactory().getConnection().serverCommands().flushAll();
+            RedisTestSupport.flushAll(FraudPlatformContainers.redis());
+            RedisTestSupport.close(observerRedis);
             redisFactory.destroy();
         }
     }
@@ -2172,11 +2182,11 @@ class SourceLineagePipelineIntegrationTest {
 
         var redis = FraudPlatformContainers.redis();
         if (!redis.isRunning()) { redis.start(); }
-        var connectionFactory = new LettuceConnectionFactory(redis.getHost(), redis.getMappedPort(6379));
+        var connectionFactory = RedisTestSupport.newConnectionFactory(redis, RedisTestSupport.featureUsername(), RedisTestSupport.featurePassword());
         connectionFactory.afterPropertiesSet();
         var redisTemplate = new StringRedisTemplate(connectionFactory);
         redisTemplate.afterPropertiesSet();
-        redisTemplate.getConnectionFactory().getConnection().serverCommands().flushAll();
+        RedisTestSupport.flushAll(redis);
         try {
             var store = new RedisFeatureStore(redisTemplate, new com.frauddetection.enricher.config.FeatureStoreProperties(
                     Duration.ofMinutes(1), Duration.ofDays(7), Duration.ofDays(8), Duration.ofDays(180), Duration.ofDays(30)),
@@ -2226,7 +2236,7 @@ class SourceLineagePipelineIntegrationTest {
             }
             assertThat(store.loadSnapshot(first, firstNamespace).recentTransactionCount()).isEqualTo(1);
         } finally {
-            redisTemplate.getConnectionFactory().getConnection().serverCommands().flushAll();
+            RedisTestSupport.flushAll(redis);
             connectionFactory.destroy();
         }
 
@@ -2237,11 +2247,11 @@ class SourceLineagePipelineIntegrationTest {
     @Test void lateRejectedObservationRetainsTerminalDispositionAfterAnotherAdmissionReusesGate() throws Exception {
         var redis = FraudPlatformContainers.redis();
         if (!redis.isRunning()) { redis.start(); }
-        var connectionFactory = new LettuceConnectionFactory(redis.getHost(), redis.getMappedPort(6379));
+        var connectionFactory = RedisTestSupport.newConnectionFactory(redis, RedisTestSupport.featureUsername(), RedisTestSupport.featurePassword());
         connectionFactory.afterPropertiesSet();
         var redisTemplate = new StringRedisTemplate(connectionFactory);
         redisTemplate.afterPropertiesSet();
-        redisTemplate.getConnectionFactory().getConnection().serverCommands().flushAll();
+        RedisTestSupport.flushAll(redis);
         try {
             var store = new RedisFeatureStore(redisTemplate, new FeatureStoreProperties(Duration.ofMinutes(1), Duration.ofDays(7),
                     Duration.ofDays(8), Duration.ofDays(180), Duration.ofDays(30)), new CurrencyAmountConverter());
@@ -2384,7 +2394,7 @@ class SourceLineagePipelineIntegrationTest {
             assertThat(published).extracting(TransactionEnrichedEvent::transactionId)
                     .containsExactly(first.transactionId(), later.transactionId(), next.transactionId());
 
-            redisTemplate.getConnectionFactory().getConnection().serverCommands().flushAll();
+            RedisTestSupport.flushAll(redis);
             assertThatThrownBy(() -> restartedService.enrich(delayed, delayedProof))
                     .isInstanceOf(com.frauddetection.enricher.exception.OutOfOrderFeatureEventException.class)
                     .hasMessage("FEATURE_EVENT_TIME_OUT_OF_ORDER");
@@ -2466,7 +2476,7 @@ class SourceLineagePipelineIntegrationTest {
                             ackLater.transactionId())
                     .doesNotContain(ackDelayed.transactionId());
         } finally {
-            redisTemplate.getConnectionFactory().getConnection().serverCommands().flushAll();
+            RedisTestSupport.flushAll(redis);
             connectionFactory.destroy();
         }
     }
@@ -2474,11 +2484,11 @@ class SourceLineagePipelineIntegrationTest {
     @Test void pendingEarlierRawCannotBeOvertakenBySameCustomerAdmissionOrRecovery() throws Exception {
         var redis = FraudPlatformContainers.redis();
         if (!redis.isRunning()) { redis.start(); }
-        var connectionFactory = new LettuceConnectionFactory(redis.getHost(), redis.getMappedPort(6379));
+        var connectionFactory = RedisTestSupport.newConnectionFactory(redis, RedisTestSupport.featureUsername(), RedisTestSupport.featurePassword());
         connectionFactory.afterPropertiesSet();
         var redisTemplate = new StringRedisTemplate(connectionFactory);
         redisTemplate.afterPropertiesSet();
-        redisTemplate.getConnectionFactory().getConnection().serverCommands().flushAll();
+        RedisTestSupport.flushAll(redis);
         try {
             var store = new RedisFeatureStore(redisTemplate, new FeatureStoreProperties(Duration.ofMinutes(1), Duration.ofDays(7),
                     Duration.ofDays(8), Duration.ofDays(180), Duration.ofDays(30)), new CurrencyAmountConverter());
@@ -2590,7 +2600,7 @@ class SourceLineagePipelineIntegrationTest {
                     .isEqualTo(new BigDecimal("62.00"));
             assertThat(score(completeB).event()).isNotNull();
         } finally {
-            redisTemplate.getConnectionFactory().getConnection().serverCommands().flushAll();
+            RedisTestSupport.flushAll(redis);
             connectionFactory.destroy();
         }
     }

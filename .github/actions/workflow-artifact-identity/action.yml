@@ -1,0 +1,29 @@
+name: Resolve workflow artifact identity
+description: Build a validated artifact name or suffix for the current workflow run, attempt, and tested revision.
+inputs:
+  artifact-base:
+    description: Logical artifact base name. Omit when only the validated run suffix is needed.
+    required: false
+    default: ''
+  tested-git-sha:
+    description: Full Git SHA for the revision actually tested by this workflow.
+    required: true
+outputs:
+  artifact_name:
+    description: Validated physical artifact name when artifact-base is provided.
+    value: ${{ steps.identity.outputs.artifact_name }}
+  artifact_suffix:
+    description: Validated run ID, run attempt, and tested SHA suffix.
+    value: ${{ steps.identity.outputs.artifact_suffix }}
+runs:
+  using: composite
+  steps:
+    - name: Validate artifact identity inputs
+      id: identity
+      shell: bash
+      env:
+        ARTIFACT_BASE: ${{ inputs.artifact-base }}
+        GITHUB_RUN_ID: ${{ github.run_id }}
+        GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        TESTED_GIT_SHA: ${{ inputs.tested-git-sha }}
+      run: node scripts/security/evidence/workflow-artifact-name.mjs

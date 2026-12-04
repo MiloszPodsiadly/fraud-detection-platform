@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "platformArtifacts": {
+    "npm-audit": { "jobId": "frontend-dependency-audit", "jobName": "Frontend npm Audit" },
+    "pip-audit": { "jobId": "python-dependency-audit", "jobName": "Python pip-audit" },
+    "repository-config-scan": { "jobId": "repository-configuration-gate", "jobName": "Docker Compose CI / Docker and Compose Misconfiguration Gate" },
+    "repository-vulnerability-evidence": { "jobId": "repository-vulnerability-gate", "jobName": "Docker Compose CI / Repository High/Critical Vulnerability Gate" },
+    "repository-secret-proof": { "jobId": "repository-secret-gate", "jobName": "Docker Compose CI / Repository Secret Gate" },
+    "resolved-cyclonedx-sbom": { "jobId": "resolved-sbom", "jobName": "Resolved CycloneDX SBOMs / Generate resolved CycloneDX SBOMs" },
+    "image-scan-validation": { "jobId": "image-scan-evidence", "jobName": "Docker Compose CI / Aggregate image scan and SBOM evidence" },
+    "fdp-image-scan-validation": { "jobId": "fdp-image-scan-evidence", "jobName": "Aggregate FDP-37/38/39 image scan evidence" },
+    "kafka-image-consumers": { "jobId": "kafka-image-consumer-evidence", "jobName": "Aggregate shared Kafka artifact consumers" },
+    "kafka-test-image": { "jobId": "kafka-test-image", "jobName": "Build shared patched Kafka test image", "download": false }
+  },
+  "imageMatrixJobs": {
+    "backend-images": { "jobNamePrefix": "Docker Compose CI / Backend image / " },
+    "service-images": { "jobNamePrefix": "Docker Compose CI / Service image / " },
+    "infrastructure-images": { "jobNamePrefix": "Docker Compose CI / Infrastructure image / " }
+  },
+  "sharedImageProducers": {
+    "external-image-buildkit-builder-security": {
+      "jobId": "hardened-buildkit",
+      "jobName": "Build and verify the shared BuildKit image",
+      "matrixCell": null
+    }
+  },
+  "historicalImages": {
+    "fdp37-alert-service-image-security": { "jobId": "fdp37-production-image-chaos", "jobName": "FDP-37 Production Image Chaos Proof" },
+    "fdp38-alert-service-fixture-image-security": { "jobId": "fdp38-live-runtime-checkpoint-chaos", "jobName": "FDP-38 Live Runtime Checkpoint Chaos Proof" },
+    "fdp39-release-image-security": { "jobId": "fdp39-release-governance", "jobName": "FDP-39 Release Governance Gate" },
+    "fdp39-fixture-image-security": { "jobId": "fdp39-release-governance", "jobName": "FDP-39 Release Governance Gate" }
+  },
+  "kafkaConsumers": {
+    "backend": { "jobId": "backend", "jobName": "Backend Maven Build" },
+    "institutional-reliability": { "jobId": "institutional-reliability", "jobName": "Institutional Reliability Proof" },
+    "fdp28-proof": { "jobId": "fdp28-proof", "jobName": "FDP-28 Docker Integration Proof" },
+    "fdp35-production-readiness": { "jobId": "fdp35-production-readiness", "jobName": "FDP-35 Production Readiness Proof" },
+    "fdp36-real-chaos": { "jobId": "fdp36-real-chaos", "jobName": "FDP-36 Real Alert-Service Kill Proof" },
+    "fdp37-production-image-chaos": { "jobId": "fdp37-production-image-chaos", "jobName": "FDP-37 Production Image Chaos Proof" },
+    "regulated-mutation-regression": { "jobId": "regulated-mutation-regression", "jobName": "Regulated Mutation Regression Gate" },
+    "fdp38-live-runtime-checkpoint-chaos": { "jobId": "fdp38-live-runtime-checkpoint-chaos", "jobName": "FDP-38 Live Runtime Checkpoint Chaos Proof" },
+    "infrastructure-images": { "jobId": "infrastructure-images", "jobName": "Docker Compose CI / Infrastructure image / apache-kafka-runtime", "matrixCell": "apache-kafka-runtime" },
+    "runtime-smoke": { "jobId": "runtime-smoke", "jobName": "Docker Compose CI / Runtime Smoke / default dev without AI" },
+    "app-hardening-runtime-smoke": { "jobId": "app-hardening-runtime-smoke", "jobName": "Docker Compose CI / Runtime Smoke / app hardening" },
+    "full-security-runtime-smoke": { "jobId": "full-security-runtime-smoke", "jobName": "Docker Compose CI / Runtime Smoke / full security hardened" }
+  },
+  "kafkaRuntimeJobs": {
+    "runtime-smoke": { "jobId": "runtime-smoke", "jobName": "Docker Compose CI / Runtime Smoke / default dev without AI" },
+    "app-hardening-runtime-smoke": { "jobId": "app-hardening-runtime-smoke", "jobName": "Docker Compose CI / Runtime Smoke / app hardening" },
+    "full-security-runtime-smoke": { "jobId": "full-security-runtime-smoke", "jobName": "Docker Compose CI / Runtime Smoke / full security hardened" }
+  }
+}
