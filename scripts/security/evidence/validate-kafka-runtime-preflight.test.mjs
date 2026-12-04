@@ -31,13 +31,19 @@ test('accepts the verified producer identity and the requested Compose project b
   assert.equal(result.mode, 'preloaded-image');
   assert.equal(result.requestedProject, project);
   assert.equal(result.producerArtifactId, '987654321');
+  const partialRerun = validateKafkaRuntimePreflight(
+    environment({ KAFKA_VERIFIED_PRODUCER_ATTEMPT: '1' }),
+    project,
+  );
+  assert.equal(partialRerun.producerAttempt, '1');
 });
 
-test('rejects missing or wrong Compose project and incomplete producer identity', () => {
+test('rejects missing or wrong Compose project and incomplete or future producer identity', () => {
   assert.throws(() => validateKafkaRuntimePreflight(environment({ KAFKA_RUNTIME_EXPECTED_PROJECT: '' }), project), /KAFKA_RUNTIME_EXPECTED_PROJECT/);
   assert.throws(() => validateKafkaRuntimePreflight(environment({ KAFKA_RUNTIME_EXPECTED_PROJECT: 'other-project' }), project), /KAFKA_RUNTIME_EXPECTED_PROJECT/);
   assert.throws(() => validateKafkaRuntimePreflight(environment({ KAFKA_VERIFIED_IMAGE_ID: '' }), project), /KAFKA_VERIFIED_IMAGE_ID/);
-  assert.throws(() => validateKafkaRuntimePreflight(environment({ KAFKA_VERIFIED_PRODUCER_ATTEMPT: '1' }), project), /KAFKA_VERIFIED_PRODUCER_ATTEMPT/);
+  assert.throws(() => validateKafkaRuntimePreflight(environment({ KAFKA_VERIFIED_PRODUCER_ATTEMPT: '0' }), project), /KAFKA_VERIFIED_PRODUCER_ATTEMPT/);
+  assert.throws(() => validateKafkaRuntimePreflight(environment({ KAFKA_VERIFIED_PRODUCER_ATTEMPT: '3' }), project), /KAFKA_VERIFIED_PRODUCER_ATTEMPT/);
 });
 
 test('keeps non-preloaded local Compose mode independent of CI producer evidence', () => {

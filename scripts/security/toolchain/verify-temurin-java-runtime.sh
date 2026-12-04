@@ -8,7 +8,7 @@ if [ ! -r "$policy_file" ]; then
 fi
 
 policy_value() {
-  awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print; exit }' "$policy_file"
+  awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); sub(/\r$/, ""); print; exit }' "$policy_file"
 }
 
 policy_vendor=$(policy_value application.vendor)

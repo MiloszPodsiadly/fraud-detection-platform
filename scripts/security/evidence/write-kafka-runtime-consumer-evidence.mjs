@@ -76,12 +76,14 @@ export function buildKafkaRuntimeConsumerEvidence({ job, variant, brokerInspect,
     throw new Error('Kafka runtime proof is missing its verified preloaded-image identity.');
   }
   if (!/^[a-f0-9]{40}$/.test(environment.GITHUB_SHA ?? '')
-    || !/^\d+$/.test(environment.GITHUB_RUN_ID ?? '')
-    || !/^\d+$/.test(environment.GITHUB_RUN_ATTEMPT ?? '')) {
+    || !/^[1-9][0-9]*$/.test(environment.GITHUB_RUN_ID ?? '')
+    || !/^[1-9][0-9]*$/.test(environment.GITHUB_RUN_ATTEMPT ?? '')) {
     throw new Error('Kafka runtime proof is missing its tested SHA, run ID, or attempt.');
   }
-  if (producerAttempt !== environment.GITHUB_RUN_ATTEMPT) {
-    throw new Error('Kafka producer artifact belongs to a different workflow run attempt; re-run all jobs so producer and runtime consumers emit complete same-attempt evidence.');
+  if (!/^[1-9][0-9]*$/.test(producerAttempt)
+    || !/^[1-9][0-9]*$/.test(environment.GITHUB_RUN_ATTEMPT ?? '')
+    || BigInt(producerAttempt) > BigInt(environment.GITHUB_RUN_ATTEMPT)) {
+    throw new Error('Kafka producer artifact attempt is invalid or newer than the runtime consumer attempt.');
   }
   const broker = parseInspectProjection(brokerInspect, 'kafka', 'Kafka broker');
   const initializer = parseInspectProjection(initializerInspect, 'kafka-topics-init', 'Kafka topic initializer');
