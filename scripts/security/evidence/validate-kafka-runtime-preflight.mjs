@@ -4,6 +4,13 @@ import path from 'node:path';
 import { SECURITY_POLICY } from '../config/policy.mjs';
 import { imageEntry } from '../config/image-inventory.mjs';
 
+function producerAttemptIsEffective(producerAttempt, consumerAttempt) {
+  if (!/^[1-9][0-9]*$/.test(producerAttempt ?? '') || !/^[1-9][0-9]*$/.test(consumerAttempt ?? '')) {
+    return false;
+  }
+  return BigInt(producerAttempt) <= BigInt(consumerAttempt);
+}
+
 export function validateKafkaRuntimePreflight(environment, requestedProject) {
   if (environment.FDP_REQUIRE_PRELOADED_KAFKA !== undefined
     && environment.FDP_REQUIRE_PRELOADED_KAFKA !== 'true'
@@ -31,16 +38,20 @@ export function validateKafkaRuntimePreflight(environment, requestedProject) {
     ['KAFKA_VERIFIED_IMAGE_REF', null],
     ['KAFKA_VERIFIED_IMAGE_PLATFORM', null],
     ['KAFKA_VERIFIED_IMAGE_ID_KIND', null],
-    ['KAFKA_VERIFIED_PRODUCER_ARTIFACT_ID', /^[0-9]+$/],
-    ['KAFKA_VERIFIED_PRODUCER_ATTEMPT', /^[0-9]+$/],
+    ['KAFKA_VERIFIED_PRODUCER_ARTIFACT_ID', /^[1-9][0-9]*$/],
+    ['KAFKA_VERIFIED_PRODUCER_ATTEMPT', /^[1-9][0-9]*$/],
     ['GITHUB_SHA', /^[a-f0-9]{40}$/],
-    ['GITHUB_RUN_ID', /^[0-9]+$/],
-    ['GITHUB_RUN_ATTEMPT', /^[0-9]+$/],
+    ['GITHUB_RUN_ID', /^[1-9][0-9]*$/],
+    ['GITHUB_RUN_ATTEMPT', /^[1-9][0-9]*$/],
   ];
   const missingOrMalformed = required.filter(([name, pattern]) => {
     const value = environment[name];
     return typeof value !== 'string' || value.length === 0 || (pattern && !pattern.test(value));
   }).map(([name]) => name);
+  const validProducerAttempt = producerAttemptIsEffective(
+    environment.KAFKA_VERIFIED_PRODUCER_ATTEMPT,
+    environment.GITHUB_RUN_ATTEMPT,
+  );
   if (environment.KAFKA_PRELOADED_IMAGE !== 'true'
     || missingOrMalformed.length > 0
     || !/^[a-z0-9][a-z0-9_-]*$/.test(expectedProject ?? '')
@@ -48,14 +59,14 @@ export function validateKafkaRuntimePreflight(environment, requestedProject) {
     || environment.KAFKA_VERIFIED_IMAGE_REF !== imageRef
     || environment.KAFKA_VERIFIED_IMAGE_PLATFORM !== SECURITY_POLICY.platforms.image
     || !SECURITY_POLICY.imageIdentity.dockerImageIdKinds.includes(environment.KAFKA_VERIFIED_IMAGE_ID_KIND)
-    || environment.KAFKA_VERIFIED_PRODUCER_ATTEMPT !== environment.GITHUB_RUN_ATTEMPT) {
+    || !validProducerAttempt) {
     if (expectedProject !== requestedProject) missingOrMalformed.push('KAFKA_RUNTIME_EXPECTED_PROJECT');
     if (environment.KAFKA_VERIFIED_IMAGE_REF !== imageRef) missingOrMalformed.push('KAFKA_VERIFIED_IMAGE_REF');
     if (environment.KAFKA_VERIFIED_IMAGE_PLATFORM !== SECURITY_POLICY.platforms.image) missingOrMalformed.push('KAFKA_VERIFIED_IMAGE_PLATFORM');
     if (!SECURITY_POLICY.imageIdentity.dockerImageIdKinds.includes(environment.KAFKA_VERIFIED_IMAGE_ID_KIND)) {
       missingOrMalformed.push('KAFKA_VERIFIED_IMAGE_ID_KIND');
     }
-    if (environment.KAFKA_VERIFIED_PRODUCER_ATTEMPT !== environment.GITHUB_RUN_ATTEMPT) {
+    if (!validProducerAttempt) {
       missingOrMalformed.push('KAFKA_VERIFIED_PRODUCER_ATTEMPT');
     }
     throw new Error(`Preloaded Kafka runtime identity is incomplete or inconsistent before Compose startup: ${[...new Set(missingOrMalformed)].join(', ')}.`);

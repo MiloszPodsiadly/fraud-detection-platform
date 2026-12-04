@@ -83,6 +83,12 @@ test('records runtime evidence only when broker and stopped initializer use the 
   assert.equal(evidence.broker.running, true);
   assert.equal(evidence.initializer.running, false);
   assert.match(evidence.broker.containerIdSha256, /^[a-f0-9]{64}$/);
+
+  const partialRerunEvidence = buildKafkaRuntimeConsumerEvidence(input({
+    environment: { ...input().environment, KAFKA_VERIFIED_PRODUCER_ATTEMPT: '1' },
+  }));
+  assert.equal(partialRerunEvidence.runAttempt, '2');
+  assert.equal(partialRerunEvidence.producerRunAttempt, '1');
 });
 
 test('rejects a broker retagged to another loaded image', () => {
@@ -109,7 +115,7 @@ test('accepts an initializer with absent health but requires a healthy broker', 
   })), /not running and healthy/);
 });
 
-test('rejects wrong Compose service, project, duplicate container identity, and stale producer attempt', () => {
+test('rejects wrong Compose service, project, duplicate container identity, and future producer attempt', () => {
   assert.throws(() => buildKafkaRuntimeConsumerEvidence(input({
     brokerInspect: brokerProjection({ service: 'wrong-service' }),
   })), /malformed identity or state/);
@@ -120,8 +126,8 @@ test('rejects wrong Compose service, project, duplicate container identity, and 
     initializerInspect: initializerProjection({ id: brokerContainerId, imageId: id }),
   })), /same container/);
   assert.throws(() => buildKafkaRuntimeConsumerEvidence(input({
-    environment: { ...input().environment, KAFKA_VERIFIED_PRODUCER_ATTEMPT: '1' },
-  })), /different workflow run attempt; re-run all jobs/);
+    environment: { ...input().environment, KAFKA_VERIFIED_PRODUCER_ATTEMPT: '3' },
+  })), /invalid or newer than the runtime consumer attempt/);
 });
 
 test('rejects malformed or secret-bearing inspect projections', () => {
