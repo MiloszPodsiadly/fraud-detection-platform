@@ -67,7 +67,7 @@ if (securityPolicy.platformGate) {
   comparePolicySet(
     "kafkaImageRequiredStatusJobs",
     securityPolicy.platformGate.kafkaImageRequiredStatusJobs,
-    [...new Set(["kafka-test-image", "compose-ci", ...ciKafkaConsumers])].sort(),
+    [...new Set(["kafka-test-image", ...ciKafkaConsumers])].sort(),
     invalidCrossWorkflowReferences,
   );
   const runtimeEvidenceJobs = composeKafkaConsumers.filter((jobId) => {

@@ -23,11 +23,13 @@
       "redirectUris": [
         "http://localhost:5173/auth/callback",
         "http://localhost:4173/auth/callback",
-        "http://localhost:4173/login/oauth2/code/keycloak"
+        "http://localhost:4173/login/oauth2/code/keycloak",
+        "http://127.0.0.1:4173/login/oauth2/code/keycloak"
       ],
       "webOrigins": [
         "http://localhost:5173",
-        "http://localhost:4173"
+        "http://localhost:4173",
+        "http://127.0.0.1:4173"
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256",

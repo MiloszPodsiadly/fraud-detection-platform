@@ -37,6 +37,7 @@ export function validateSecurityPolicy(config) {
     || !/^\d+\.\d+\.\d+$/.test(config.tools?.syft ?? "")
     || !/^\d+\.\d+\.\d+$/.test(config.tools?.pipAudit ?? "")
     || !/^[a-f0-9]{128}$/.test(config.downloadIntegrity?.npmArchiveSha512 ?? "")
+    || !/^[a-f0-9]{64}$/.test(config.downloadIntegrity?.syftLinuxAmd64Sha256 ?? "")
     || !/^[a-f0-9]{64}$/.test(config.downloadIntegrity?.cyclonedxWheelSha256 ?? "")
     || !/^[a-f0-9]{64}$/.test(config.downloadIntegrity?.pipAuditWheelSha256 ?? "")
     || config.downloadIntegrity?.pipIndexUrl !== "https://pypi.org/simple"
@@ -137,6 +138,8 @@ export function securityPolicyOutputs(policy = SECURITY_POLICY) {
     trivy_version: `v${policy.tools.trivy}`,
     trivy_version_number: policy.tools.trivy,
     syft_version: `v${policy.tools.syft}`,
+    syft_version_number: policy.tools.syft,
+    syft_linux_amd64_sha256: policy.downloadIntegrity.syftLinuxAmd64Sha256,
     cyclonedx_bom_version: policy.tools.cyclonedxBom,
     maven_dependency_plugin_version: policy.tools.mavenDependencyPlugin,
     cyclonedx_maven_plugin_version: policy.tools.cyclonedxMavenPlugin,

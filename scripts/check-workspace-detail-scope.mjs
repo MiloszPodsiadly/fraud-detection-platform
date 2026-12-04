@@ -5,6 +5,7 @@ import {
   getChangedFiles,
   printViolationsAndExit,
   isOwnedApiClientContractTest,
+  isReviewedSecurityInfrastructureFile,
   readFileIfExists,
   runGitDiff
 } from "./scope-guards/scopeGuardHelpers.mjs";
@@ -75,13 +76,16 @@ for (const file of changedFiles) {
     if (!allowedEndpointFiles.has(normalized)
         && !isOwnedApiClientContractTest(normalized)
         && !isWorkspaceDetailScopeGuardTest(normalized)
+        && !isReviewedSecurityInfrastructureFile(normalized)
         && !isGovernanceFile(normalized)
         && containsEndpointString(sourceLine)) {
       violations.push(`${normalized}: new endpoint strings must stay behind the API client boundary.`);
     }
     if (!isScopeGuardScript(normalized)
+        && !isOwnedApiClientContractTest(normalized)
         && !isWorkspaceDetailScopeGuardTest(normalized)
         && !isAllowedOutOfScopeFeatureTest(normalized)
+        && !isReviewedSecurityInfrastructureFile(normalized)
         && !normalized.startsWith("docs/")
         && !isGovernanceFile(normalized)
         && introducesForbiddenScope(sourceLine)) {

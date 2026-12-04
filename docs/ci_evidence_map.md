@@ -2,6 +2,8 @@
 
 This map describes what each merge-blocking CI job proves and what it does not prove. It is evidence-oriented, not a claim that any single job covers security, runtime behavior, and deployment posture at once.
 
+For partial reruns, CI aggregators resolve exact artifact IDs from authenticated metadata for the current workflow run. A successful producer that was not rerun may contribute its original artifact; a rerun producer must use its latest successful execution. A newer failed, cancelled, skipped, missing or expired producer artifact remains blocking. Selected artifacts stay bound to the repository, run ID, tested SHA, producer job and attempt, and their archive digests are verified during download. If an upstream image or Kafka producer changes, affected consumers must prove that exact producer ID and attempt. No artifact is reused from another run or revision.
+
 ## Backend Maven Build
 
 Purpose:

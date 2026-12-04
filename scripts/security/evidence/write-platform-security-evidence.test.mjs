@@ -505,7 +505,7 @@ test('rejects a Kafka summary that does not bind the exact producer artifact and
   }
 });
 
-test('rejects a producer artifact from a previous workflow attempt and instructs a full rerun', () => {
+test('rejects a prior-attempt producer when no authenticated artifact selection is provided', () => {
   const fixture = createEvidenceFixture();
   try {
     const evidence = buildPlatformSecurityEvidence({
@@ -514,7 +514,64 @@ test('rejects a producer artifact from a previous workflow attempt and instructs
       kafkaProducerAttempt: '1',
     });
     assert.equal(evidence.finalDecision, 'FAIL');
-    assert.ok(evidence.failures.some((failure) => failure.includes('re-run all jobs')));
+    assert.ok(evidence.failures.some((failure) => failure.includes('different workflow run attempt')));
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('accepts a prior-attempt Kafka producer only when its exact ID and effective attempt are selected', () => {
+  const fixture = createEvidenceFixture();
+  try {
+    const bases = [
+      ...SECURITY_POLICY.platformGate.requiredArtifactBases,
+      ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => entry.artifactName),
+      ...SECURITY_POLICY.platformGate.historicalImageArtifacts,
+      'kafka-test-image',
+    ];
+    const kafkaProducerArtifactId = fixture.input.kafkaProducerArtifactId;
+    const effectiveArtifactSelections = new Map(bases.map((base, index) => {
+      const isKafkaProducer = base === 'kafka-test-image';
+      return [base, {
+        artifactName: buildWorkflowArtifactName(base, {
+          ...fixtureArtifactIdentity,
+          runAttempt: isKafkaProducer ? '1' : fixtureArtifactIdentity.runAttempt,
+        }),
+        artifactId: isKafkaProducer ? kafkaProducerArtifactId : String(1000 + index),
+        producerAttempt: isKafkaProducer ? '1' : fixtureArtifactIdentity.runAttempt,
+        producerOutput: isKafkaProducer,
+        download: !isKafkaProducer,
+        downloadGroup: isKafkaProducer ? 'producer' : 'platform',
+      }];
+    }));
+    const kafkaArtifact = path.join(fixture.root, artifactName('kafka-image-consumers'), 'kafka-image-consumers.json');
+    const summary = JSON.parse(fs.readFileSync(kafkaArtifact, 'utf8'));
+    summary.producerRunAttempt = '1';
+    for (const consumer of summary.consumers) consumer.producerRunAttempt = '1';
+    for (const consumer of summary.runtimeConsumers) {
+      consumer.producerRunAttempt = '1';
+      consumer.runtimeJobAttempt = '2';
+    }
+    fs.writeFileSync(kafkaArtifact, `${JSON.stringify(summary)}\n`);
+
+    const evidence = buildPlatformSecurityEvidence({
+      ...fixture.input,
+      testedGitSha: sha,
+      kafkaProducerAttempt: '1',
+      effectiveArtifactSelections,
+    });
+    assert.equal(evidence.finalDecision, 'PASS');
+    assert.equal(evidence.run.attempt, 2);
+
+    const rejected = buildPlatformSecurityEvidence({
+      ...fixture.input,
+      testedGitSha: sha,
+      kafkaProducerArtifactId: '987655',
+      kafkaProducerAttempt: '1',
+      effectiveArtifactSelections,
+    });
+    assert.equal(rejected.finalDecision, 'FAIL');
+    assert.ok(rejected.failures.some((failure) => failure.includes('authenticated effective producer selection')));
   } finally {
     fixture.cleanup();
   }

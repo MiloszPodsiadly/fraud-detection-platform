@@ -24,6 +24,12 @@ export function buildWorkflowArtifactName(base, identity) {
   return base + '-' + buildWorkflowArtifactSuffix(identity);
 }
 
+export function parseWorkflowArtifactName(name) {
+  if (typeof name !== 'string') return null;
+  const match = /^(?<base>[a-z0-9][a-z0-9.-]*)-(?<runId>[1-9][0-9]*)-(?<runAttempt>[1-9][0-9]*)-(?<testedGitSha>[a-f0-9]{40})$/.exec(name);
+  return match?.groups ?? null;
+}
+
 export function resolveTestedGitShaExpression(value, testedGitSha) {
   if (typeof value !== 'string' || !SHA_PATTERN.test(testedGitSha ?? '')) {
     throw new Error('Image reference or tested Git SHA is missing or malformed.');

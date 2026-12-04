@@ -355,11 +355,36 @@ function runValidator(mutate = () => {}, enforcementMode = SECURITY_POLICY.vulne
   const root = mkdtempSync(join(tmpdir(), 'fdp157-image-evidence-'));
   try {
     const inventoryPath = join(root, 'expected-inventory.json');
+    const selectionPath = join(root, 'artifact-selection.json');
     const artifactDirectory = join(root, 'downloads', artifactName);
     mkdirSync(artifactDirectory, { recursive: true });
     const fixture = baselineFixture();
     mutate(fixture, artifactDirectory);
     writeFileSync(inventoryPath, `${JSON.stringify(fixture.inventory)}\n`);
+    writeFileSync(selectionPath, `${JSON.stringify({
+      schemaVersion: 1,
+      repository: 'fixture/repo',
+      runId,
+      aggregationAttempt: runAttempt,
+      testedGitSha,
+      workflowRun: { id: runId, repository: 'fixture/repo', headSha: testedGitSha },
+      selectedArtifacts: [{
+        artifactBase,
+        artifactName,
+        artifactId: '123',
+        archiveDigest: `sha256:${'b'.repeat(64)}`,
+        sizeInBytes: 512,
+        producerJobId: 'backend-images',
+        producerJobRunId: '456',
+        producerJobName: 'Docker Compose CI / Backend image / alert-service',
+        producerAttempt: Number(runAttempt),
+        producerStatus: 'completed',
+        producerConclusion: 'success',
+        downloadGroup: 'images',
+        download: true,
+        producerOutput: false,
+      }],
+    })}\n`);
     writeFileSync(join(artifactDirectory, 'image-security-evidence.json'), `${JSON.stringify(fixture.evidence)}\n`);
     writeFileSync(join(artifactDirectory, 'docker-image-inspect.json'), `${JSON.stringify([fixture.dockerImageInspect])}\n`);
     writeFileSync(join(artifactDirectory, 'docker-image-inspect-after-scan.json'), `${JSON.stringify([fixture.dockerImageInspectAfterScan ?? fixture.dockerImageInspect])}\n`);
@@ -472,13 +497,14 @@ function runValidator(mutate = () => {}, enforcementMode = SECURITY_POLICY.vulne
       writeFileSync(join(fixtureSecurity, 'config', 'security-policy.json'), JSON.stringify(policy));
       validatorPath = join(fixtureSecurity, 'evidence', 'validate-image-scan-evidence.mjs');
     }
-    const result = spawnSync(process.execPath, [validatorPath, inventoryPath, join(root, 'downloads')], {
+    const result = spawnSync(process.execPath, [validatorPath, inventoryPath, join(root, 'downloads'), selectionPath], {
       encoding: 'utf8',
       env: {
         ...process.env,
         TESTED_GIT_SHA: testedGitSha,
         GITHUB_RUN_ID: runId,
         GITHUB_RUN_ATTEMPT: runAttempt,
+        GITHUB_REPOSITORY: 'fixture/repo',
         IMAGE_SCAN_JOB_RESULTS: JSON.stringify(fixture.jobResults ?? { backend: 'success' }),
       },
     });

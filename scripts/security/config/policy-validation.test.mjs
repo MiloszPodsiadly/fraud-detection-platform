@@ -10,6 +10,13 @@ test("accepts the central security policy baseline", () => {
   assert.doesNotThrow(() => validateSecurityPolicy(structuredClone(baseline)));
 });
 
+test("pins the Syft Linux amd64 release archive integrity identity", () => {
+  const policy = structuredClone(baseline);
+  assert.match(policy.downloadIntegrity.syftLinuxAmd64Sha256, /^[a-f0-9]{64}$/);
+  delete policy.downloadIntegrity.syftLinuxAmd64Sha256;
+  assert.throws(() => validateSecurityPolicy(policy), /Central security policy is malformed/);
+});
+
 test("requires a supported vulnerability mode and independent configuration thresholds", () => {
   const policy = structuredClone(baseline);
   assert.equal(policy.vulnerabilityPolicy.mode, "report-only");

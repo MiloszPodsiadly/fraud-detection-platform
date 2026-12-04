@@ -72,6 +72,29 @@ class WorkflowYamlValidationTest(unittest.TestCase):
         scan_upload = next(step for step in scan_action["runs"]["steps"] if step.get("id") == "upload-image-security-evidence")
         self.assertEqual(scan_upload["if"], "always() && inputs.upload-evidence == 'true'")
 
+    def test_image_sbom_uses_the_verified_syft_archive_and_same_immutable_docker_identity(self) -> None:
+        root = validator_module.ROOT
+        action = load_unique_yaml(root / ".github/actions/scan-built-image/action.yml")
+        steps = action["runs"]["steps"]
+        names = [step.get("name") for step in steps]
+        restore = next(step for step in steps if step.get("id") == "syft-cache")
+        acquire = next(step for step in steps if step.get("id") == "syft-tool")
+        generate = next(step for step in steps if step.get("id") == "image-sbom")
+        self.assertIn("actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830", restore["uses"])
+        self.assertIn("actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830", next(
+            step for step in steps if step.get("name") == "Cache the verified Syft archive"
+        )["uses"])
+        self.assertIn("${{ steps.security-policy.outputs.syft_version }}", restore["with"]["key"])
+        self.assertIn("linux-amd64", restore["with"]["key"])
+        self.assertIn("${{ steps.security-policy.outputs.syft_linux_amd64_sha256 }}", restore["with"]["key"])
+        self.assertEqual(acquire["run"], "node scripts/security/evidence/acquire-pinned-syft.mjs")
+        self.assertEqual(acquire["env"]["SYFT_VERSION"], "${{ steps.security-policy.outputs.syft_version_number }}")
+        self.assertEqual(acquire["env"]["SYFT_SHA256"], "${{ steps.security-policy.outputs.syft_linux_amd64_sha256 }}")
+        self.assertIn('"$SYFT_EXECUTABLE" "$IMAGE_REF" --output "cyclonedx-json=$SBOM_OUTPUT"', generate["run"])
+        self.assertEqual(generate["env"]["IMAGE_REF"], "docker:${{ steps.image-evidence.outputs.image-id-digest }}")
+        self.assertNotIn("anchore/sbom-action", str(steps))
+        self.assertLess(names.index("Acquire and verify the pinned Syft archive"), names.index("Generate CycloneDX SBOM for the built image"))
+
 
 class KafkaArtifactContractTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -79,6 +102,7 @@ class KafkaArtifactContractTest(unittest.TestCase):
         self.policy = json.loads((root / "scripts/security/config/security-policy.json").read_text(encoding="utf-8"))
         self.consumer_action = load_unique_yaml(root / ".github/actions/load-kafka-test-image/action.yml")
         self.compose_workflow = load_unique_yaml(root / ".github/workflows/docker-compose-ci.yml")
+        self.ci_workflow = load_unique_yaml(root / ".github/workflows/ci.yml")
         self.identity_action = load_unique_yaml(root / ".github/actions/workflow-artifact-identity/action.yml")
 
     def validate(self) -> None:
@@ -91,6 +115,132 @@ class KafkaArtifactContractTest(unittest.TestCase):
 
     def test_current_same_run_kafka_contract_passes(self) -> None:
         self.validate()
+
+    def test_unrelated_compose_scan_failure_does_not_invalidate_kafka_consumer_proof(self) -> None:
+        job = self.ci_workflow["jobs"]["kafka-image-consumer-evidence"]
+        needs = job.get("needs", [])
+        self.assertIn("compose-ci", needs)
+        self.assertNotIn("compose-ci", self.policy["platformGate"]["kafkaImageRequiredStatusJobs"])
+        self.assertTrue(any(step.get("name") == "Resolve effective Kafka artifacts from this workflow run"
+                            for step in job["steps"]))
+        self.assertFalse(any("KAFKA_CONSUMER_JOB_RESULTS" in str(step) for step in job["steps"]))
+        self.assertIn("runtime-smoke", self.policy["platformGate"]["kafkaRuntimeEvidenceJobs"])
+
+    def test_artifact_producer_map_matches_workflow_job_names_and_ids(self) -> None:
+        root = validator_module.ROOT
+        mapping = json.loads((root / "scripts/security/config/workflow-artifact-producers.json").read_text(encoding="utf-8"))
+        compose_name = self.compose_workflow["name"]
+        for artifact_base, producer in mapping["platformArtifacts"].items():
+            job_id = producer["jobId"]
+            if job_id in self.ci_workflow["jobs"]:
+                job = self.ci_workflow["jobs"][job_id]
+                expected_name = job.get("name", job_id)
+                if "uses" in job:
+                    called_workflow = load_unique_yaml(root / job["uses"].removeprefix("./"))
+                    child_jobs = list(called_workflow["jobs"].values())
+                    self.assertEqual(len(child_jobs), 1, artifact_base)
+                    expected_name = f"{expected_name} / {child_jobs[0].get('name', next(iter(called_workflow['jobs'])))}"
+            else:
+                self.assertIn(job_id, self.compose_workflow["jobs"], artifact_base)
+                workflow = self.compose_workflow
+                expected_name = f"{compose_name} / {workflow['jobs'][job_id].get('name', job_id)}"
+            self.assertEqual(producer["jobName"], expected_name, artifact_base)
+
+        for job_id, producer in mapping["imageMatrixJobs"].items():
+            self.assertIn(job_id, self.compose_workflow["jobs"])
+            job_name = self.compose_workflow["jobs"][job_id].get("name", job_id)
+            expected_prefix = f"{compose_name} / {job_name.removesuffix('${{ matrix.image.logicalName }}')}"
+            self.assertEqual(producer["jobNamePrefix"], expected_prefix, job_id)
+
+        for section in ("kafkaConsumers", "kafkaRuntimeJobs"):
+            for producer in mapping[section].values():
+                job_id = producer["jobId"]
+                if job_id in self.ci_workflow["jobs"]:
+                    expected_name = self.ci_workflow["jobs"][job_id].get("name", job_id)
+                else:
+                    self.assertIn(job_id, self.compose_workflow["jobs"])
+                    expected_name = f"{compose_name} / {self.compose_workflow['jobs'][job_id].get('name', job_id)}"
+                if "matrixCell" in producer:
+                    expected_name = expected_name.replace("${{ matrix.image.logicalName }}", producer["matrixCell"])
+                self.assertEqual(producer["jobName"], expected_name, job_id)
+
+    def test_partial_rerun_aggregators_have_read_scope_and_exact_integrity_downloads(self) -> None:
+        ci_groups = {
+            "fdp-image-scan-evidence": "artifact-ids",
+            "kafka-image-consumer-evidence": "artifact-ids",
+            "platform-security-gate": "artifact-ids",
+        }
+        for job_id, _ in ci_groups.items():
+            job = self.ci_workflow["jobs"][job_id]
+            self.assertEqual(job["permissions"].get("actions"), "read", job_id)
+            self.assertEqual(job["permissions"].get("contents"), "read", job_id)
+            downloads = [step for step in job.get("steps", [])
+                         if str(step.get("uses", "")).startswith("actions/download-artifact@")]
+            if job_id == "platform-security-gate":
+                continue
+            self.assertTrue(downloads, job_id)
+            for step in downloads:
+                self.assertIn("artifact-ids", step.get("with", {}), job_id)
+                self.assertEqual(step["with"].get("digest-mismatch"), "error", job_id)
+                self.assertNotIn("pattern", step.get("with", {}), job_id)
+
+        compose_job = self.compose_workflow["jobs"]["image-scan-evidence"]
+        self.assertEqual(compose_job["permissions"].get("actions"), "read")
+        self.assertEqual(compose_job["permissions"].get("contents"), "read")
+        downloads = [step for step in compose_job["steps"]
+                     if str(step.get("uses", "")).startswith("actions/download-artifact@")]
+        self.assertTrue(downloads)
+        for step in downloads:
+            self.assertIn("artifact-ids", step.get("with", {}))
+            self.assertEqual(step["with"].get("digest-mismatch"), "error")
+            self.assertNotIn("pattern", step.get("with", {}))
+
+    def test_execution_only_jobs_have_no_unrelated_needs_edges_and_final_gate_keeps_all_proofs(self) -> None:
+        docker_needs = self.ci_workflow["jobs"]["docker"].get("needs", [])
+        self.assertEqual(docker_needs, ["hardened-buildkit"])
+        architecture_needs = self.ci_workflow["jobs"]["analyst-console-frontend-architecture-gate"].get("needs", [])
+        self.assertEqual(architecture_needs, [])
+        final_needs = self.ci_workflow["jobs"]["platform-security-gate"].get("needs", [])
+        required_final_jobs = self.policy["platformGate"]["requiredProducerJobs"]
+        self.assertTrue(set(required_final_jobs).issubset(set(final_needs)))
+        self.assertIn("compose-ci", final_needs)
+        self.assertIn("docker", final_needs)
+
+    def test_workflow_job_dependency_graphs_are_acyclic_and_resolve_locally(self) -> None:
+        root = validator_module.ROOT
+        workflow_paths = sorted((root / ".github/workflows").glob("*.yml"))
+        workflow_paths += sorted((root / ".github/workflows").glob("*.yaml"))
+        self.assertTrue(workflow_paths)
+
+        for path in workflow_paths:
+            workflow = load_unique_yaml(path)
+            jobs = workflow["jobs"]
+            graph: dict[str, list[str]] = {}
+            for job_id, job in jobs.items():
+                raw_needs = job.get("needs", [])
+                dependencies = [raw_needs] if isinstance(raw_needs, str) else raw_needs
+                self.assertIsInstance(dependencies, list, f"{path.name}::{job_id}")
+                for dependency in dependencies:
+                    self.assertIn(dependency, jobs, f"{path.name}::{job_id} needs unknown job {dependency}")
+                graph[job_id] = dependencies
+
+            visiting: set[str] = set()
+            visited: set[str] = set()
+
+            def visit(job_id: str, ancestry: list[str]) -> None:
+                if job_id in visiting:
+                    cycle = " -> ".join([*ancestry, job_id])
+                    self.fail(f"{path.name} contains a job dependency cycle: {cycle}")
+                if job_id in visited:
+                    return
+                visiting.add(job_id)
+                for dependency in graph[job_id]:
+                    visit(dependency, [*ancestry, job_id])
+                visiting.remove(job_id)
+                visited.add(job_id)
+
+            for job_id in graph:
+                visit(job_id, [])
 
     def test_rejects_wrong_consumer_prefix_and_tested_sha_source(self) -> None:
         steps = self.consumer_action["runs"]["steps"]

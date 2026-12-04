@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const safeRepoRoot = repoRoot.replaceAll("\\", "/");
 const ownedApiClientContractTests = new Set([
+  "analyst-console-ui/src/api/apiClientBoundary.test.js",
   "analyst-console-ui/src/api/alertsApi.test.js",
   "analyst-console-ui/src/api/modelCardApi.test.js",
   "analyst-console-ui/src/api/exactModelShadowPerformanceApi.test.js"
@@ -72,6 +73,13 @@ export function containsAnalystWorkflowClaim(source) {
 
 export function isOwnedApiClientContractTest(file) {
   return ownedApiClientContractTests.has(file.replaceAll("\\", "/"));
+}
+
+export function isReviewedSecurityInfrastructureFile(file) {
+  // Security tooling is not workspace UI or a frontend API caller. Keep the
+  // exception scoped to the dedicated security tooling tree; other scripts
+  // remain subject to workspace scope checks.
+  return file.replaceAll("\\", "/").startsWith("scripts/security/");
 }
 
 export function containsSkippedOrFocusedTest(source) {

@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   containsAnalystWorkflowClaim,
-  isOwnedApiClientContractTest
+  isOwnedApiClientContractTest,
+  isReviewedSecurityInfrastructureFile
 } from "./scope-guards/scopeGuardHelpers.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -88,6 +89,7 @@ for (const file of changedFiles) {
     if (!allowedEndpointFiles.has(normalized)
         && !isOwnedApiClientContractTest(normalized)
         && !isWorkspaceDetailScopeGuardTest(normalized)
+        && !isReviewedSecurityInfrastructureFile(normalized)
         && !normalized.startsWith("scripts/ci/")
         && !normalized.startsWith(".github/workflows/")
         && /["']\/(?:api|governance|system|bff)\//.test(sourceLine)) {
@@ -95,6 +97,7 @@ for (const file of changedFiles) {
     }
     if (normalized.startsWith("analyst-console-ui/src/")
         && !isAllowedNarrativeFile(normalized)
+        && !isOwnedApiClientContractTest(normalized)
         && introducesForbiddenScope(sourceLine)
         && !isAllowedFeedbackApiClientScope(normalized, sourceLine)) {
       violations.push(`${normalized}: workspace runtime ownership must not introduce product workflow, idempotency, Kafka/outbox/finality, auth mode, or speculative prefetch semantics.`);
@@ -102,7 +105,9 @@ for (const file of changedFiles) {
     if (isWorkspaceRuntimeFile(normalized) && defaultWrapperPattern.test(sourceLine)) {
       violations.push(`${normalized}: workspace/runtime/container code must not import default API wrappers.`);
     }
-    if (!isAllowedRawFetchFile(normalized) && /\bfetch\s*\(/.test(sourceLine)) {
+    if (!isAllowedRawFetchFile(normalized)
+        && !isReviewedSecurityInfrastructureFile(normalized)
+        && /\bfetch\s*\(/.test(sourceLine)) {
       violations.push(`${normalized}: raw fetch is only allowed inside API/auth layers.`);
     }
   }

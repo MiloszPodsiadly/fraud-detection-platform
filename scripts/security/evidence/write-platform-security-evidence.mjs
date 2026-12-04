@@ -13,6 +13,7 @@ import { defaultRequirementsPath, evaluatePipAuditFindings, parseLockedPackages,
 import { verifyNpmSbomToolchainEvidence } from '../sbom/verify-npm-sbom-toolchain.mjs';
 import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
+import { readWorkflowArtifactSelection } from './workflow-artifact-selection.mjs';
 
 const POLICY_PATH = fileURLToPath(new URL('../config/security-policy.json', import.meta.url));
 const INVENTORY_PATH = fileURLToPath(new URL('../config/image-security-inventory.json', import.meta.url));
@@ -34,6 +35,8 @@ export function buildPlatformSecurityEvidence({
   runAttempt,
   kafkaProducerArtifactId,
   kafkaProducerAttempt,
+  effectiveArtifactSelections = null,
+  effectiveArtifactSelectionError = null,
   repository,
   ref,
   workflow,
@@ -47,6 +50,7 @@ export function buildPlatformSecurityEvidence({
   const functionalJobs = new Set(SECURITY_POLICY.platformGate.functionalProofJobs ?? []);
   const functionalProducerFailures = [];
   const functionalOnlyProducerFailures = new Set();
+  if (effectiveArtifactSelectionError) failures.push(`Effective artifact selection is invalid: ${effectiveArtifactSelectionError}`);
   for (const job of [...securityJobs, ...functionalJobs]) {
     if (!requiredJobs.includes(job)) failures.push(`Platform gate domain references a non-required producer: ${job}.`);
   }
@@ -81,19 +85,30 @@ export function buildPlatformSecurityEvidence({
   if (!/^\d+$/.test(String(kafkaProducerArtifactId ?? ''))
     || !/^\d+$/.test(String(kafkaProducerAttempt ?? ''))) {
     failures.push('Exact Kafka producer artifact ID or producer attempt is missing or malformed.');
+  } else if (effectiveArtifactSelections) {
+    const selectedProducer = effectiveArtifactSelections.get('kafka-test-image');
+    if (!selectedProducer || !selectedProducer.producerOutput || selectedProducer.download
+      || String(selectedProducer.artifactId) !== String(kafkaProducerArtifactId)
+      || String(selectedProducer.producerAttempt) !== String(kafkaProducerAttempt)) {
+      failures.push('Kafka producer artifact ID or attempt does not match the authenticated effective producer selection.');
+    }
   } else if (String(kafkaProducerAttempt) !== String(runAttempt)) {
-    failures.push('Kafka producer artifact belongs to a different workflow run attempt; re-run all jobs so the platform gate receives complete same-attempt evidence.');
+    failures.push('Kafka producer artifact belongs to a different workflow run attempt.');
   }
   if (typeof repository !== 'string' || !repository.includes('/')) failures.push('Repository identity is missing or malformed.');
 
   const root = path.resolve(artifactDirectory);
   const artifactNameForCurrentRun = (base) => {
     try {
+      const selected = effectiveArtifactSelections?.get(base);
+      if (selected) return selected.artifactName;
+      if (effectiveArtifactSelections) throw new Error(`No effective artifact selection exists for ${base}.`);
       return buildWorkflowArtifactName(base, { runId, runAttempt, testedGitSha });
     } catch {
       return base;
     }
   };
+  const producerAttemptFor = (base) => String(effectiveArtifactSelections?.get(base)?.producerAttempt ?? runAttempt ?? '');
   const artifactDirectories = new Map();
   try {
     for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -108,6 +123,20 @@ export function buildPlatformSecurityEvidence({
     }
   } catch (error) {
     failures.push(`Downloaded evidence directory is unavailable: ${error.message}.`);
+  }
+
+  const expectedSelectedBases = [
+    ...SECURITY_POLICY.platformGate.requiredArtifactBases,
+    ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => entry.artifactName),
+    ...SECURITY_POLICY.platformGate.historicalImageArtifacts,
+  ];
+  if (effectiveArtifactSelections) {
+    for (const base of expectedSelectedBases) {
+      const selected = effectiveArtifactSelections.get(base);
+      if (!selected || !selected.download || selected.downloadGroup !== 'platform') {
+        failures.push(`Required platform artifact ${base} has no exact authenticated download selection.`);
+      }
+    }
   }
 
   const requiredArtifactNames = SECURITY_POLICY.platformGate.requiredArtifactBases
@@ -387,7 +416,7 @@ export function buildPlatformSecurityEvidence({
     if (kafkaConsumersSummary.schemaVersion !== 2 || kafkaConsumersSummary.outcome !== 'success'
       || kafkaConsumersSummary.testedGitSha !== testedGitSha
       || kafkaConsumersSummary.runId !== String(runId)
-      || String(kafkaConsumersSummary.runAttempt) !== String(runAttempt)
+      || String(kafkaConsumersSummary.runAttempt) !== producerAttemptFor('kafka-image-consumers')
       || String(kafkaConsumersSummary.producerArtifactId) !== String(kafkaProducerArtifactId)
       || String(kafkaConsumersSummary.producerRunAttempt) !== String(kafkaProducerAttempt)
       || kafkaConsumersSummary.imagePlatform !== SECURITY_POLICY.platforms.image
@@ -402,7 +431,7 @@ export function buildPlatformSecurityEvidence({
     } else if (kafkaConsumersSummary.consumers.some((consumer) =>
       consumer.producerArtifactId !== kafkaConsumersSummary.producerArtifactId
       || String(consumer.producerRunAttempt) !== String(kafkaConsumersSummary.producerRunAttempt)
-      || String(consumer.consumerRunAttempt) !== String(runAttempt)
+      || String(consumer.consumerRunAttempt) !== producerAttemptFor(`${SECURITY_POLICY.platformGate.kafkaImageConsumerArtifactPrefix}-${consumer.job}`)
       || consumer.imageIdDigest !== kafkaConsumersSummary.imageIdDigest
       || consumer.manifestDigest !== kafkaConsumersSummary.buildxManifestDigest
       || consumer.configDigest !== kafkaConsumersSummary.buildxConfigDigest
@@ -421,6 +450,7 @@ export function buildPlatformSecurityEvidence({
     if (Array.isArray(kafkaConsumersSummary.runtimeConsumers) && kafkaConsumersSummary.runtimeConsumers.some((consumer) =>
       consumer.producerArtifactId !== kafkaConsumersSummary.producerArtifactId
       || String(consumer.producerRunAttempt) !== String(kafkaConsumersSummary.producerRunAttempt)
+      || (effectiveArtifactSelections && String(consumer.runtimeJobAttempt) !== producerAttemptFor(`${SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceArtifactPrefix}-${consumer.job}`))
       || consumer.imageIdDigest !== kafkaConsumersSummary.imageIdDigest
       || consumer.manifestDigest !== kafkaConsumersSummary.buildxManifestDigest
       || consumer.configDigest !== kafkaConsumersSummary.buildxConfigDigest
@@ -443,7 +473,7 @@ export function buildPlatformSecurityEvidence({
     if (kafkaScanEvidence) {
       if (kafkaScanEvidence.testedGitSha !== testedGitSha
         || String(kafkaScanEvidence.workflowRunId) !== String(runId)
-        || String(kafkaScanEvidence.workflowRunAttempt) !== String(runAttempt)
+        || String(kafkaScanEvidence.workflowRunAttempt) !== producerAttemptFor(kafkaScanEntry.artifactName)
         || kafkaScanEvidence.imageRef !== kafkaConsumersSummary?.imageRef
         || kafkaScanEvidence.imagePlatform !== kafkaConsumersSummary?.imagePlatform
         || kafkaScanEvidence.imageIdDigest !== kafkaConsumersSummary?.imageIdDigest
@@ -472,7 +502,7 @@ export function buildPlatformSecurityEvidence({
     if (!kafkaScanResult || kafkaScanResult.scannerInputImageId !== kafkaConsumersSummary?.imageIdDigest
       || kafkaScanResult.testedGitSha !== testedGitSha
       || kafkaScanResult.workflowRunId !== String(runId)
-      || kafkaScanResult.workflowRunAttempt !== String(runAttempt)) {
+      || kafkaScanResult.workflowRunAttempt !== producerAttemptFor(kafkaScanEntry.artifactName)) {
       failures.push('Kafka Trivy scanner target is not bound to the same immutable shared consumer image and run attempt.');
     }
   }
@@ -483,10 +513,12 @@ export function buildPlatformSecurityEvidence({
 
   const expectedImages = {
     [artifactNameForCurrentRun('image-scan-validation')]: {
+      validationBase: 'image-scan-validation',
       bases: Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => entry.artifactName),
       requiredJobs: SECURITY_POLICY.platformGate.imageValidationJobs.inventory,
     },
     [artifactNameForCurrentRun('fdp-image-scan-validation')]: {
+      validationBase: 'fdp-image-scan-validation',
       bases: SECURITY_POLICY.platformGate.historicalImageArtifacts,
       requiredJobs: SECURITY_POLICY.platformGate.imageValidationJobs.historical,
     },
@@ -505,7 +537,7 @@ export function buildPlatformSecurityEvidence({
     if (summary.schemaVersion !== 2 || summary.outcome !== 'success' || summary.testedGitSha !== testedGitSha
       || summary.enforcementMode !== enforcementMode
       || String(summary.runId ?? '') !== String(runId)
-      || String(summary.runAttempt ?? '') !== String(runAttempt)
+      || String(summary.runAttempt ?? '') !== producerAttemptFor(expected.validationBase)
       || summary.expectedArtifactCount !== expectedNames.length || summary.artifactCount !== expectedNames.length
       || JSON.stringify(reportedNames) !== JSON.stringify(expectedNames)
       || JSON.stringify(actualJobs) !== JSON.stringify(expectedJobs)
@@ -718,11 +750,23 @@ function renderSummary(evidence) {
 }
 
 function main(args) {
-  const [artifactDirectory, outputPath] = args;
-  if (!artifactDirectory || !outputPath || args.length !== 2) {
-    throw new Error('Usage: node write-platform-security-evidence.mjs <artifact-directory> <output.json>');
+  const [artifactDirectory, outputPath, selectionPath] = args;
+  if (!artifactDirectory || !outputPath || !selectionPath || args.length !== 3) {
+    throw new Error('Usage: node write-platform-security-evidence.mjs <artifact-directory> <output.json> <artifact-selection.json>');
   }
   const needs = JSON.parse(process.env.PLATFORM_SECURITY_NEEDS_JSON ?? 'null');
+  let effectiveArtifactSelections = null;
+  let effectiveArtifactSelectionError = null;
+  try {
+    effectiveArtifactSelections = readWorkflowArtifactSelection(selectionPath, {
+      repository: process.env.GITHUB_REPOSITORY,
+      runId: process.env.GITHUB_RUN_ID,
+      aggregationAttempt: process.env.GITHUB_RUN_ATTEMPT,
+      testedGitSha: process.env.TESTED_GIT_SHA,
+    }).byBase;
+  } catch (error) {
+    effectiveArtifactSelectionError = error.message;
+  }
   const evidence = buildPlatformSecurityEvidence({
     artifactDirectory,
     needs,
@@ -733,6 +777,8 @@ function main(args) {
     runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     kafkaProducerArtifactId: process.env.KAFKA_PRODUCER_ARTIFACT_ID,
     kafkaProducerAttempt: process.env.KAFKA_PRODUCER_ATTEMPT,
+    effectiveArtifactSelections,
+    effectiveArtifactSelectionError,
     repository: process.env.GITHUB_REPOSITORY,
     ref: process.env.GITHUB_REF,
     workflow: process.env.GITHUB_WORKFLOW,

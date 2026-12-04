@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import test from 'node:test';
+import { artifactSelectorOutputLines, fetchRunMetadata, fetchWithBoundedRetry, parseRetryAfter } from './resolve-workflow-artifacts.mjs';
+
+async function withServer(handler, callback) {
+  const server = createServer(handler);
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  try {
+    const address = server.address();
+    await callback(`http://127.0.0.1:${address.port}`);
+  } finally {
+    await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
+  }
+}
+
+test('fixture HTTP 429 with Retry-After seconds succeeds on the next bounded request', async () => {
+  let requests = 0;
+  const waits = [];
+  await withServer((_request, response) => {
+    requests += 1;
+    if (requests === 1) {
+      response.writeHead(429, { 'Retry-After': '0' });
+      response.end('rate limited');
+    } else {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end('{}');
+    }
+  }, async (url) => {
+    const response = await fetchWithBoundedRetry(url, {
+      token: 'fixture-token', sleep: async (ms) => waits.push(ms), random: () => 0,
+    });
+    assert.equal(response.status, 200);
+  });
+  assert.equal(requests, 2);
+  assert.deepEqual(waits, [0]);
+});
+
+test('Retry-After HTTP dates are parsed and honored', async () => {
+  const now = Date.now();
+  const wait = parseRetryAfter(new Date(now + 4_000).toUTCString(), now);
+  assert.ok(wait >= 3_000 && wait <= 4_000);
+});
+
+test('fixture HTTP 503 is retried but repeated transient failures remain bounded', async () => {
+  let requests = 0;
+  await withServer((_request, response) => {
+    requests += 1;
+    response.writeHead(503);
+    response.end('temporarily unavailable');
+  }, async (url) => {
+    await assert.rejects(fetchWithBoundedRetry(url, {
+      token: 'fixture-token', sleep: async () => {}, random: () => 0,
+    }), /exhausted 5 bounded attempts/);
+  });
+  assert.equal(requests, 5);
+});
+
+test('authentication failures are not retried and excessive Retry-After fails without hammering', async () => {
+  let authRequests = 0;
+  await withServer((_request, response) => {
+    authRequests += 1;
+    response.writeHead(401);
+    response.end('unauthorized');
+  }, async (url) => {
+    await assert.rejects(fetchWithBoundedRetry(url, { token: 'fixture-token', sleep: async () => {} }), /HTTP 401/);
+  });
+  assert.equal(authRequests, 1);
+
+  let throttledRequests = 0;
+  await withServer((_request, response) => {
+    throttledRequests += 1;
+    response.writeHead(429, { 'Retry-After': '3600' });
+    response.end('rate limited');
+  }, async (url) => {
+    await assert.rejects(fetchWithBoundedRetry(url, { token: 'fixture-token', sleep: async () => {} }), /retry budget exhausted/);
+  });
+  assert.equal(throttledRequests, 1);
+});
+
+test('retries HTTP 403 only when GitHub provides rate-limit evidence', async () => {
+  let forbiddenRequests = 0;
+  let rateLimitedRequests = 0;
+  await withServer((request, response) => {
+    if (request.url === '/forbidden') {
+      forbiddenRequests += 1;
+      response.writeHead(403, { 'X-RateLimit-Remaining': '8' });
+      response.end('forbidden');
+      return;
+    }
+    rateLimitedRequests += 1;
+    if (rateLimitedRequests === 1) {
+      response.writeHead(403, { 'X-RateLimit-Remaining': '0', 'Retry-After': '0' });
+      response.end('rate limited');
+      return;
+    }
+    response.writeHead(200);
+    response.end('{}');
+  }, async (url) => {
+    await assert.rejects(fetchWithBoundedRetry(`${url}/forbidden`, {
+      token: 'fixture-token', sleep: async () => {},
+    }), /HTTP 403/);
+    const response = await fetchWithBoundedRetry(`${url}/limited`, {
+      token: 'fixture-token', sleep: async () => {}, random: () => 0,
+    });
+    assert.equal(response.status, 200);
+  });
+  assert.equal(forbiddenRequests, 1);
+  assert.equal(rateLimitedRequests, 2);
+});
+
+test('resolves run identity and all run-attempt job lists through the Actions read API', async () => {
+  const runId = '77';
+  const testedGitSha = 'a'.repeat(40);
+  const paths = [];
+  const job = (id) => ({
+    id, name: `producer-${id}`, status: 'completed', conclusion: 'success',
+    started_at: '2026-12-01T10:00:00Z', completed_at: '2026-12-01T10:01:00Z',
+  });
+  await withServer((request, response) => {
+    paths.push(request.url);
+    assert.equal(request.headers.authorization, 'Bearer fixture-token');
+    const pathname = new URL(request.url, 'http://fixture').pathname;
+    if (pathname === `/repos/owner/repo/actions/runs/${runId}`) {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({
+        id: Number(runId), run_attempt: 2, head_sha: testedGitSha, repository: { full_name: 'owner/repo' },
+      }));
+      return;
+    }
+    if (pathname.endsWith('/artifacts')) {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ total_count: 0, artifacts: [] }));
+      return;
+    }
+    const attempt = pathname.match(/\/attempts\/(\d+)\/jobs$/)?.[1];
+    if (attempt) {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ total_count: 1, jobs: [job(Number(attempt))] }));
+      return;
+    }
+    response.writeHead(404);
+    response.end('{}');
+  }, async (url) => {
+    const metadata = await fetchRunMetadata({
+      apiUrl: url, repository: 'owner/repo', runId, currentAttempt: '2', testedGitSha, token: 'fixture-token',
+    }, { sleep: async () => {}, random: () => 0 });
+    assert.equal(metadata.run.run_attempt, 2);
+    assert.deepEqual(metadata.jobsByAttempt.map(({ attempt, jobs }) => [attempt, jobs[0].id]), [[1, 1], [2, 2]]);
+  });
+  assert.equal(paths.length, 4);
+  assert.ok(paths.some((path) => path.includes(`/runs/${runId}/attempts/1/jobs`)));
+  assert.ok(paths.some((path) => path.includes(`/runs/${runId}/attempts/2/jobs`)));
+});
+
+test('rejects authenticated workflow metadata for another repository, run, attempt, or SHA', async () => {
+  const badRuns = [
+    { id: 78, run_attempt: 2, head_sha: 'a'.repeat(40), repository: { full_name: 'owner/repo' } },
+    { id: 77, run_attempt: 1, head_sha: 'a'.repeat(40), repository: { full_name: 'owner/repo' } },
+    { id: 77, run_attempt: 2, head_sha: 'b'.repeat(40), repository: { full_name: 'owner/repo' } },
+    { id: 77, run_attempt: 2, head_sha: 'a'.repeat(40), repository: { full_name: 'other/repo' } },
+  ];
+  for (const badRun of badRuns) {
+    let requests = 0;
+    await withServer((_request, response) => {
+      requests += 1;
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(badRun));
+    }, async (url) => {
+      await assert.rejects(fetchRunMetadata({
+        apiUrl: url, repository: 'owner/repo', runId: '77', currentAttempt: '2', testedGitSha: 'a'.repeat(40), token: 'fixture-token',
+      }, { sleep: async () => {} }), /does not match the repository, run ID, and tested Git SHA/);
+    });
+    assert.equal(requests, 1);
+  }
+});
+
+test('emits exact ID groups and independently selected shared producer identity', () => {
+  const lines = artifactSelectorOutputLines([
+    { artifactId: '4', download: true, downloadGroup: 'platform', producerOutput: false },
+    { artifactId: '5', download: true, downloadGroup: 'runtime', producerOutput: false },
+    { artifactId: '6', download: true, downloadGroup: 'consumers', producerOutput: false },
+    { artifactId: '7', download: true, downloadGroup: 'producer', producerOutput: true,
+      producerAttempt: 1, archiveDigest: `sha256:${'a'.repeat(64)}`, artifactName: 'kafka-test-image-44-1-' + 'b'.repeat(40) },
+    { artifactId: '8', download: false, downloadGroup: 'default', producerOutput: false },
+  ], 'c'.repeat(64));
+  assert.deepEqual(lines, [
+    'artifact_ids_consumers=6',
+    'artifact_ids_platform=4',
+    'artifact_ids_producer=7',
+    'artifact_ids_runtime=5',
+    'kafka_producer_artifact_id=7',
+    'kafka_producer_attempt=1',
+    `kafka_producer_digest=sha256:${'a'.repeat(64)}`,
+    'kafka_producer_name=kafka-test-image-44-1-' + 'b'.repeat(40),
+    `manifest_sha256=${'c'.repeat(64)}`,
+  ]);
+});
+
+test('rejects malformed or duplicate producer outputs', () => {
+  assert.throws(() => artifactSelectorOutputLines([
+    { artifactId: 'bad', download: true, downloadGroup: 'platform', producerOutput: false },
+  ], 'c'.repeat(64)), /invalid artifact ID/);
+  assert.throws(() => artifactSelectorOutputLines([
+    { artifactId: '1', download: true, downloadGroup: 'producer', producerOutput: true },
+    { artifactId: '2', download: true, downloadGroup: 'producer', producerOutput: true },
+  ], 'c'.repeat(64)), /multiple shared producer outputs/);
+});

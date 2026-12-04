@@ -126,17 +126,44 @@ runs:
         timeout: ${{ steps.security-policy.outputs.image_scan_timeout }}
         exit-code: '0'
 
-    - name: Generate CycloneDX SBOM for the built image
-      if: always() && steps.image-evidence.outcome == 'success'
-      id: image-sbom
-      uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+    - name: Restore the version and checksum keyed Syft archive
+      id: syft-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        image: docker:${{ steps.image-evidence.outputs.image-id-digest }}
-        format: cyclonedx-json
-        output-file: ${{ inputs.output-directory }}/${{ steps.security-policy.outputs.raw_image_sbom_file }}
-        syft-version: ${{ steps.security-policy.outputs.syft_version }}
-        upload-artifact: false
-        upload-release-assets: false
+        path: ${{ runner.temp }}/syft_${{ steps.security-policy.outputs.syft_version_number }}_linux_amd64.tar.gz
+        key: syft-${{ steps.security-policy.outputs.syft_version }}-linux-amd64-${{ steps.security-policy.outputs.syft_linux_amd64_sha256 }}
+      continue-on-error: true
+
+    - name: Acquire and verify the pinned Syft archive
+      if: always() && steps.image-evidence.outcome == 'success'
+      id: syft-tool
+      shell: bash
+      env:
+        RUNNER_TEMP: ${{ runner.temp }}
+        SYFT_VERSION: ${{ steps.security-policy.outputs.syft_version_number }}
+        SYFT_SHA256: ${{ steps.security-policy.outputs.syft_linux_amd64_sha256 }}
+        SYFT_ARCHIVE_PATH: ${{ runner.temp }}/syft_${{ steps.security-policy.outputs.syft_version_number }}_linux_amd64.tar.gz
+      run: node scripts/security/evidence/acquire-pinned-syft.mjs
+
+    - name: Cache the verified Syft archive
+      if: success() && steps.syft-tool.outcome == 'success' && steps.syft-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/syft_${{ steps.security-policy.outputs.syft_version_number }}_linux_amd64.tar.gz
+        key: syft-${{ steps.security-policy.outputs.syft_version }}-linux-amd64-${{ steps.security-policy.outputs.syft_linux_amd64_sha256 }}
+      continue-on-error: true
+
+    - name: Generate CycloneDX SBOM for the built image
+      if: always() && steps.image-evidence.outcome == 'success' && steps.syft-tool.outcome == 'success'
+      id: image-sbom
+      shell: bash
+      env:
+        SYFT_EXECUTABLE: ${{ steps.syft-tool.outputs.syft_path }}
+        IMAGE_REF: docker:${{ steps.image-evidence.outputs.image-id-digest }}
+        SBOM_OUTPUT: ${{ inputs.output-directory }}/${{ steps.security-policy.outputs.raw_image_sbom_file }}
+      run: |
+        set -euo pipefail
+        "$SYFT_EXECUTABLE" "$IMAGE_REF" --output "cyclonedx-json=$SBOM_OUTPUT"
 
     - name: Bind CycloneDX SBOM to the scanned image identity
       if: always() && steps.image-sbom.outcome == 'success' && steps.image-evidence.outcome == 'success'

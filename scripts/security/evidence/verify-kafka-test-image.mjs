@@ -245,11 +245,11 @@ export function bindKafkaProducerEvidence(evidence, producerEvidence, { artifact
   const normalizedAttempt = String(producerAttempt ?? '');
   const consumerAttempt = String(evidence.runAttempt ?? '');
   if (!/^\d+$/.test(String(artifactId ?? '')) || !/^\d+$/.test(normalizedAttempt)
-    || !/^\d+$/.test(consumerAttempt) || normalizedAttempt !== consumerAttempt
+    || !/^\d+$/.test(consumerAttempt)
     || producerEvidence?.runId !== evidence.runId
     || producerEvidence?.testedGitSha !== evidence.testedGitSha
     || String(producerEvidence?.runAttempt ?? '') !== normalizedAttempt) {
-    throw new Error('Selected Kafka producer artifact ID, revision, run, or attempt does not match this consumer attempt; re-run all jobs so producer and consumers emit complete same-attempt evidence.');
+    throw new Error('Selected Kafka producer artifact ID, revision, run, or authenticated producer attempt does not match the consumer evidence.');
   }
   const preservedFields = [
       'testedGitSha', 'runId', 'imageRef', 'imagePlatform', 'imageIdDigest',

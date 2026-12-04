@@ -67,8 +67,7 @@
       "fdp36-real-chaos",
       "fdp37-production-image-chaos",
       "regulated-mutation-regression",
-      "fdp38-live-runtime-checkpoint-chaos",
-      "compose-ci"
+      "fdp38-live-runtime-checkpoint-chaos"
     ],
     "requiredProducerJobs": [
       "kafka-test-image",
@@ -231,6 +230,7 @@
   },
   "downloadIntegrity": {
     "npmArchiveSha512": "a2f98d4517bbe89bdca7513a88e78f43a1fd66be1730eaea81f69e18d86d46f3f75d29762e8fdaf42d4de7f8d194b2ebb2a09e9bfa268067591e96796baca7d5",
+    "syftLinuxAmd64Sha256": "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b",
     "cyclonedxWheelSha256": "15ccb78616831688cab1d1ddd5e0ba2e7886cd83462f63d11d1b922f43a294c0",
     "pipAuditWheelSha256": "99ef3f600a317c1945f1e89e227ef26e1c2d618429b8bd3fa6f4f7c440c4611a",
     "pipIndexUrl": "https://pypi.org/simple"

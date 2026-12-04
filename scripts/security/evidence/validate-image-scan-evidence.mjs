@@ -7,16 +7,17 @@ import { parseDockerImageInspect, verifyImageEngineBinding } from './image-ident
 import { verifyOciIdentityEvidence } from './oci-image-archive.mjs';
 import { resolveImageScanContract } from './image-scan-contract.mjs';
 import { hasExpectedTrivyImageResults, inspectImageScanReports, verifyRawBoundImageSbom } from './image-report-contract.mjs';
-import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
+import { effectiveArtifactName, readWorkflowArtifactSelection } from './workflow-artifact-selection.mjs';
 import { normalizeTrivyDatabaseMetadata, parseTrivyTimestamp } from './trivy-database-metadata.mjs';
 
-const [inventoryPathArgument, artifactsPathArgument] = process.argv.slice(2);
-if (!inventoryPathArgument || !artifactsPathArgument || process.argv.length !== 4) {
-  throw new Error('Usage: node validate-image-scan-evidence.mjs <expected-inventory.json> <downloaded-artifacts-directory>');
+const [inventoryPathArgument, artifactsPathArgument, selectionPathArgument] = process.argv.slice(2);
+if (!inventoryPathArgument || !artifactsPathArgument || !selectionPathArgument || process.argv.length !== 5) {
+  throw new Error('Usage: node validate-image-scan-evidence.mjs <expected-inventory.json> <downloaded-artifacts-directory> <artifact-selection.json>');
 }
 
 const inventoryPath = resolve(inventoryPathArgument);
 const artifactsPath = resolve(artifactsPathArgument);
+const selectionPath = resolve(selectionPathArgument);
 const evidenceFiles = SECURITY_POLICY.artifacts.imageEvidenceFiles;
 const failures = [];
 const shaPattern = /^[a-f0-9]{40}$/;
@@ -147,9 +148,29 @@ if (!Array.isArray(inventory.expectedArtifacts)) {
   });
   process.exit(1);
 }
+let effectiveArtifacts = inventory.expectedArtifacts;
+let selectedArtifactsByBase = new Map();
+try {
+  const selection = readWorkflowArtifactSelection(selectionPath, {
+    repository: process.env.GITHUB_REPOSITORY,
+    runId: expectedRunId,
+    aggregationAttempt: expectedRunAttempt,
+    testedGitSha: expectedSha,
+  });
+  selectedArtifactsByBase = selection.byBase;
+  effectiveArtifacts = inventory.expectedArtifacts.map((expected) => {
+    const selected = selectedArtifactsByBase.get(expected?.artifactBase);
+    if (!selected || !selected.download || selected.downloadGroup !== 'images') {
+      throw new Error(`Image artifact ${expected?.artifactBase ?? '<unknown>'} is not selected for exact-ID image download.`);
+    }
+    return { ...expected, artifactName: effectiveArtifactName(selectedArtifactsByBase, expected.artifactBase), producerAttempt: String(selected.producerAttempt) };
+  });
+} catch (error) {
+  failures.push(`Effective image artifact selection is invalid: ${error.message}`);
+}
 const expectedNames = new Set();
 const scanContracts = new Map();
-for (const expected of inventory.expectedArtifacts) {
+for (const expected of effectiveArtifacts) {
   if (!expected || typeof expected !== 'object') {
     failures.push('Expected image inventory contains a non-object entry.');
     continue;
@@ -159,13 +180,9 @@ for (const expected of inventory.expectedArtifacts) {
     continue;
   }
   try {
-    const physicalName = buildWorkflowArtifactName(expected.artifactBase, {
-      runId: expectedRunId,
-      runAttempt: expectedRunAttempt,
-      testedGitSha: expectedSha,
-    });
-    failUnless(expected.artifactName === physicalName,
-      expected.artifactName + ': artifact name does not match its run, attempt, base, and tested SHA.');
+    const selected = selectedArtifactsByBase.get(expected.artifactBase);
+    failUnless(selected && expected.artifactName === selected.artifactName,
+      expected.artifactName + ': artifact name does not match its authenticated effective producer selection.');
   } catch (error) {
     failures.push('Expected image inventory contains an invalid artifact identity: ' + error.message);
   }
@@ -208,7 +225,7 @@ for (const name of actualDirectories) {
 }
 
 const summaries = [];
-for (const expected of inventory.expectedArtifacts) {
+for (const expected of effectiveArtifacts) {
   if (!expected || typeof expected.artifactName !== 'string') continue;
   const initialFailureCount = failures.length;
   try {
@@ -273,7 +290,7 @@ for (const expected of inventory.expectedArtifacts) {
   failUnless(evidence.schemaVersion === 3, `${expected.artifactName}: unsupported image evidence schema.`);
   failUnless(evidence.testedGitSha === expectedSha, `${expected.artifactName}: scanned evidence belongs to a different Git SHA.`);
   failUnless(String(evidence.workflowRunId ?? '') === expectedRunId
-    && String(evidence.workflowRunAttempt ?? '') === expectedRunAttempt,
+  && String(evidence.workflowRunAttempt ?? '') === String(expected.producerAttempt),
   `${expected.artifactName}: scanned evidence belongs to a different workflow run or attempt.`);
   failUnless(evidence.imageRef === expectedRef, `${expected.artifactName}: scanned image reference does not match the derived inventory.`);
   failUnless(evidence.imagePlatform === expected.expectedPlatform, `${expected.artifactName}: scanned platform does not match the required platform.`);
@@ -464,7 +481,7 @@ for (const expected of inventory.expectedArtifacts) {
   failUnless(policyDecision.schemaVersion === 1
     && policyDecision.testedGitSha === expectedSha
     && String(policyDecision.workflowRunId ?? '') === expectedRunId
-    && String(policyDecision.workflowRunAttempt ?? '') === expectedRunAttempt
+    && String(policyDecision.workflowRunAttempt ?? '') === String(expected.producerAttempt)
     && policyDecision.imageRef === expectedRef
     && policyDecision.imagePlatform === expected.expectedPlatform
     && policyDecision.imageIdentity?.imageIdDigest === imageId,

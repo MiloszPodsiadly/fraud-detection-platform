@@ -789,6 +789,9 @@ jobs:
     needs: [image-inventory, backend-images, service-images, infrastructure-images]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
     env:
       TESTED_GIT_SHA: ${{ github.sha }}
       IMAGE_SCAN_JOB_RESULTS: '{"backend-images":"${{ needs.backend-images.result }}","service-images":"${{ needs.service-images.result }}","infrastructure-images":"${{ needs.infrastructure-images.result }}"}'
@@ -801,42 +804,32 @@ jobs:
         id: security-policy
         if: ${{ always() }}
         run: node scripts/security/run-security-gate.mjs policy --github-output "$GITHUB_OUTPUT"
-      - name: Resolve current workflow artifact suffix
-        id: current_artifact_suffix
-        if: ${{ always() }}
-        uses: ./.github/actions/workflow-artifact-identity
-        with:
-          tested-git-sha: ${{ github.sha }}
       - name: Recreate expected image inventory
         if: ${{ always() }}
         run: node scripts/security/run-security-gate.mjs image-inventory --write-inventory target/image-security/expected-inventory.json
-      - name: Download backend image evidence
+      - name: Create trusted image artifact selectors
         if: ${{ always() }}
+        run: node scripts/security/evidence/create-workflow-artifact-selectors.mjs image target/image-security/expected-inventory.json target/image-security/selectors.json
+      - name: Resolve effective image artifacts from this workflow run
+        id: select_artifacts
+        if: ${{ always() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/security/evidence/resolve-workflow-artifacts.mjs target/image-security/selectors.json target/image-security/artifact-selection.json
+      - name: Download exact selected image evidence
+        if: ${{ always() && steps.select_artifacts.outputs.artifact_ids_images != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: 'backend-image-*-security-${{ steps.current_artifact_suffix.outputs.artifact_suffix }}'
+          artifact-ids: ${{ steps.select_artifacts.outputs.artifact_ids_images }}
           path: target/image-security/downloads
           merge-multiple: false
-      - name: Download service image evidence
-        if: ${{ always() }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: 'service-image-*-security-${{ steps.current_artifact_suffix.outputs.artifact_suffix }}'
-          path: target/image-security/downloads
-          merge-multiple: false
-      - name: Download infrastructure image evidence
-        if: ${{ always() }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: 'external-image-*-security-${{ steps.current_artifact_suffix.outputs.artifact_suffix }}'
-          path: target/image-security/downloads
-          merge-multiple: false
+          digest-mismatch: error
       - name: Exercise image inventory and evidence rejection cases
         if: ${{ always() }}
         run: node --test scripts/security/evidence/check-image-scan-coverage.test.mjs scripts/security/evidence/validate-image-scan-evidence.test.mjs scripts/security/evidence/verify-buildx-image-metadata.test.mjs
       - name: Validate complete image scans and SBOMs
         if: ${{ always() }}
-        run: node scripts/security/run-security-gate.mjs image-evidence target/image-security/expected-inventory.json target/image-security/downloads
+        run: node scripts/security/run-security-gate.mjs image-evidence target/image-security/expected-inventory.json target/image-security/downloads target/image-security/artifact-selection.json
       - name: Resolve image scan validation artifact name
         id: artifact_identity
         if: ${{ always() && steps.security-policy.outcome == 'success' }}
