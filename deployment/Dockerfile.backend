@@ -42,7 +42,7 @@ COPY model-promotion-policy-publisher/src model-promotion-policy-publisher/src
 
 RUN /usr/local/bin/run-maven-with-bounded-retries mvn -B -C -ntp -pl "${MODULE_NAME}" -am -Dmaven.test.skip=true package
 
-FROM eclipse-temurin:21.0.13.1_2-jre-noble@sha256:897ec01ae1350622de0d5393a48a4ffffee8fe1609f248f4389578b919eaf9f5
+FROM eclipse-temurin:24.0.2_12-jre-noble@sha256:b416d02335e702b0403ff280de9475a3348e29382285969c9d4e17862ce632e7
 COPY scripts/security/toolchain/verify-temurin-java-runtime.sh /usr/local/bin/verify-temurin-java-runtime
 COPY scripts/security/toolchain/java-runtime-policy.properties /usr/local/share/fdp/java-runtime-policy.properties
 RUN chmod 0555 /usr/local/bin/verify-temurin-java-runtime && /usr/local/bin/verify-temurin-java-runtime
