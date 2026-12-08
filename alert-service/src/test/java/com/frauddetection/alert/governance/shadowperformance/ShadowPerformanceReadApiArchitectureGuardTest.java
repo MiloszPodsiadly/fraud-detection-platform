@@ -749,13 +749,13 @@ class ShadowPerformanceReadApiArchitectureGuardTest {
 
     @Test
     void uiCountersRemainShellContextAndDoNotEnterSummaryContract() throws Exception {
-        String shell = Files.readString(UI_ROOT.resolve("workspace/WorkspaceDashboardShell.jsx"));
-        String dashboard = Files.readString(UI_ROOT.resolve("components/ShadowPerformanceDashboard.jsx"));
-        String runtime = Files.readString(UI_ROOT.resolve("workspace/ShadowPerformanceWorkspaceRuntime.jsx"));
-        String container = Files.readString(UI_ROOT.resolve("workspace/ShadowPerformanceWorkspaceContainer.jsx"));
-        String page = Files.readString(UI_ROOT.resolve("pages/ShadowPerformanceDashboardPage.jsx"));
-        String navigation = Files.readString(UI_ROOT.resolve("workspace/WorkspaceNavigation.jsx"));
-        String counterHook = Files.readString(UI_ROOT.resolve("workspace/useWorkspaceCounters.js"));
+        String shell = Files.readString(UI_ROOT.resolve("workspace/WorkspaceDashboardShell.tsx"));
+        String dashboard = Files.readString(UI_ROOT.resolve("components/ShadowPerformanceDashboard.tsx"));
+        String runtime = Files.readString(UI_ROOT.resolve("workspace/ShadowPerformanceWorkspaceRuntime.tsx"));
+        String container = Files.readString(UI_ROOT.resolve("workspace/ShadowPerformanceWorkspaceContainer.tsx"));
+        String page = Files.readString(UI_ROOT.resolve("pages/ShadowPerformanceDashboardPage.tsx"));
+        String navigation = Files.readString(UI_ROOT.resolve("workspace/WorkspaceNavigation.tsx"));
+        String counterHook = Files.readString(UI_ROOT.resolve("workspace/useWorkspaceCounters.ts"));
         List<String> summaryFields = Arrays.stream(ShadowPerformanceSummary.class.getRecordComponents())
                 .map(RecordComponent::getName)
                 .toList();
