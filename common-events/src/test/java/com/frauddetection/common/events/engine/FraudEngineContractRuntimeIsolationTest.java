@@ -453,7 +453,7 @@ class FraudEngineContractRuntimeIsolationTest {
     @Test
     void transactionRiskIntelligencePanelIntegrationTestDoesNotReferencePrivateScoringTypes() throws Exception {
         String integrationTest = Files.readString(repositoryRoot().resolve(
-                "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.integration.test.jsx"
+                "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.integration.test.tsx"
         ));
 
         assertThat(integrationTest)
@@ -502,12 +502,12 @@ class FraudEngineContractRuntimeIsolationTest {
     private String analystConsoleUiSourcesExceptTransactionRiskIntelligence(Path repositoryRoot) throws IOException {
         Path uiRoot = repositoryRoot.resolve("analyst-console-ui/src");
         return sourceFilesExcept(uiRoot,
-                uiRoot.resolve("components/TransactionRiskIntelligencePanel.jsx"),
-                uiRoot.resolve("components/TransactionRiskIntelligencePanel.test.jsx"),
-                uiRoot.resolve("components/TransactionRiskIntelligencePanel.integration.test.jsx"),
-                uiRoot.resolve("components/TransactionRiskIntelligenceOwnership.test.jsx"),
+                uiRoot.resolve("components/TransactionRiskIntelligencePanel.tsx"),
+                uiRoot.resolve("components/TransactionRiskIntelligencePanel.test.tsx"),
+                uiRoot.resolve("components/TransactionRiskIntelligencePanel.integration.test.tsx"),
+                uiRoot.resolve("components/TransactionRiskIntelligenceOwnership.test.tsx"),
                 uiRoot.resolve("pages/TransactionScoringWorkspacePage.jsx"),
-                uiRoot.resolve("pages/TransactionScoringWorkspacePage.test.jsx"),
+                uiRoot.resolve("pages/TransactionScoringWorkspacePage.test.tsx"),
                 uiRoot.resolve("transactions")
         );
     }

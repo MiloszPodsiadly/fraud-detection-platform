@@ -54,7 +54,8 @@ const allowedBackendFiles = new Set([
   "alert-service/src/main/java/com/frauddetection/alert/service/TransactionMonitoringUseCase.java"
 ]);
 const allowedEndpointFiles = new Set([
-  "analyst-console-ui/src/api/alertsApi.js"
+  "analyst-console-ui/src/api/alertsApi.js",
+  "analyst-console-ui/src/api/alertsApi.ts"
 ]);
 const workspaceRuntimePrefixes = [
   "analyst-console-ui/src/workspace/"
@@ -64,7 +65,7 @@ const forbiddenWorkflowPattern = /\b(assign(?:ment)?|bulk|mass[ -]?action|optimi
 const forbiddenExportWorkflowPattern = /\bexport\s+(workflow|button|action|csv|download|file|report|data|results)\b/i;
 const prefetchPattern = /\b(prefetch|pre-load|preload|warm[ -]?up)\b/i;
 const newAuthModePattern = /\b(new auth mode|auth mode|oidc mode|bearer mode|session mode)\b/i;
-const defaultWrapperPattern = /from\s+["'][^"']*\/api\/alertsApi\.js["']/;
+const defaultWrapperPattern = /from\s+["'](?:[^"']*\/)?api\/alertsApi(?:\.[jt]sx?)?["']/;
 const governanceFiles = new Set([
   "scripts/check-doc-overclaims.mjs",
   "scripts/check-scope-guard-helpers-smoke.mjs",
@@ -102,7 +103,9 @@ for (const file of changedFiles) {
         && !isAllowedFeedbackApiClientScope(normalized, sourceLine)) {
       violations.push(`${normalized}: workspace runtime ownership must not introduce product workflow, idempotency, Kafka/outbox/finality, auth mode, or speculative prefetch semantics.`);
     }
-    if (isWorkspaceRuntimeFile(normalized) && defaultWrapperPattern.test(sourceLine)) {
+    if (isWorkspaceRuntimeFile(normalized)
+        && defaultWrapperPattern.test(sourceLine)
+        && !isRuntimeClientFactoryImport(normalized, sourceLine)) {
       violations.push(`${normalized}: workspace/runtime/container code must not import default API wrappers.`);
     }
     if (!isAllowedRawFetchFile(normalized)
@@ -113,8 +116,8 @@ for (const file of changedFiles) {
   }
 }
 
-const shellPath = "analyst-console-ui/src/workspace/WorkspaceDashboardShell.jsx";
-if (changedFiles.map((file) => file.replaceAll("\\", "/")).includes(shellPath)) {
+const changedPaths = changedFiles.map((file) => file.replaceAll("\\", "/"));
+for (const shellPath of changedPaths.filter((file) => /^analyst-console-ui\/src\/workspace\/WorkspaceDashboardShell\.[jt]sx$/.test(file))) {
   const shellSource = readFile(shellPath);
   if (/useAnalystWorkspaceRuntime/.test(shellSource)) {
     violations.push(`${shellPath}: WorkspaceDashboardShell must not import workspace-specific runtime hooks.`);
@@ -124,8 +127,7 @@ if (changedFiles.map((file) => file.replaceAll("\\", "/")).includes(shellPath)) 
   }
 }
 
-const registryPath = "analyst-console-ui/src/workspace/WorkspaceRouteRegistry.jsx";
-if (changedFiles.map((file) => file.replaceAll("\\", "/")).includes(registryPath)) {
+for (const registryPath of changedPaths.filter((file) => /^analyst-console-ui\/src\/workspace\/WorkspaceRouteRegistry\.[jt]sx?$/.test(file))) {
   const registrySource = readFile(registryPath);
   if (/apiClient|authProvider|authorit/i.test(registrySource) || /\bfetch\s*\(/.test(registrySource)) {
     violations.push(`${registryPath}: WorkspaceRouteRegistry must stay declarative and must not compute auth or call APIs.`);
@@ -134,15 +136,17 @@ if (changedFiles.map((file) => file.replaceAll("\\", "/")).includes(registryPath
 
 for (const staleRefreshFile of [
   "analyst-console-ui/src/workspace/useWorkspaceRefreshController.js",
-  "analyst-console-ui/src/workspace/useWorkspaceRefreshController.test.js"
+  "analyst-console-ui/src/workspace/useWorkspaceRefreshController.ts",
+  "analyst-console-ui/src/workspace/useWorkspaceRefreshController.test.ts",
+  "analyst-console-ui/src/workspace/useWorkspaceRefreshController.test.ts"
 ]) {
   if (existsSync(join(repoRoot, staleRefreshFile))) {
     violations.push(`${staleRefreshFile}: workspace refresh semantics must use workspaceRefreshContract, not the stale refresh controller.`);
   }
 }
 
-for (const file of changedFiles.map((entry) => entry.replaceAll("\\", "/"))) {
-  if (/analyst-console-ui\/src\/workspace\/[A-Za-z]+WorkspaceRuntime\.jsx$/.test(file)) {
+for (const file of changedPaths) {
+  if (/^analyst-console-ui\/src\/workspace\/[A-Za-z]+WorkspaceRuntime\.[jt]sx?$/.test(file)) {
     const source = readFile(file);
     if (/useWorkspaceCounters/.test(source)) {
       violations.push(`${file}: shared counters must remain shell-owned; workspace runtimes must not call useWorkspaceCounters.`);
@@ -175,12 +179,12 @@ function introducesForbiddenScope(sourceLine) {
 }
 
 function isAllowedFeedbackApiClientScope(file, sourceLine) {
-  return file === "analyst-console-ui/src/api/alertsApi.js"
+  return allowedEndpointFiles.has(file)
     && /submitEngineIntelligenceFeedback|engine-intelligence\/feedback|idempotencyKey|X-Idempotency-Key/.test(sourceLine);
 }
 
 function isWorkspaceDetailScopeGuardTest(file) {
-  return file === "analyst-console-ui/src/components/EngineIntelligencePanelScopeGuard.test.js";
+  return file === "analyst-console-ui/src/components/EngineIntelligencePanelScopeGuard.test.ts";
 }
 
 function isCheckedTextFile(file) {
@@ -207,6 +211,11 @@ function isScopeGuardScript(file) {
 function isWorkspaceRuntimeFile(file) {
   return workspaceRuntimePrefixes.some((prefix) => file.startsWith(prefix))
     && !/\.(test|spec)\.[jt]sx?$/.test(file);
+}
+
+function isRuntimeClientFactoryImport(file, sourceLine) {
+  return /^analyst-console-ui\/src\/workspace\/WorkspaceRuntimeProvider\.[jt]sx$/.test(file)
+    && /^import\s*\{\s*createAlertsApiClient\s*\}\s*from\s*["']\.\.\/api\/alertsApi(?:\.[jt]s)?["'];?$/.test(sourceLine);
 }
 
 function isAllowedRawFetchFile(file) {

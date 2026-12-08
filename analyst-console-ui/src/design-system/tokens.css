@@ -1,0 +1,144 @@
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  font-family: "Aptos", "Segoe UI", system-ui, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --rgb-canvas: 244, 246, 248;
+  --rgb-surface: 255, 255, 255;
+  --rgb-surface-muted: 241, 244, 247;
+  --rgb-surface-warm: 248, 249, 250;
+  --rgb-ink: 23, 35, 50;
+  --rgb-ink-soft: 82, 98, 116;
+  --rgb-border: 220, 227, 234;
+  --rgb-accent: 36, 89, 190;
+  --rgb-accent-deep: 27, 68, 148;
+  --rgb-accent-contrast: 255, 255, 255;
+  --rgb-positive: 20, 100, 71;
+  --rgb-positive-soft: 63, 123, 85;
+  --rgb-warning: 138, 88, 0;
+  --rgb-warning-soft: 217, 119, 6;
+  --rgb-danger: 161, 44, 58;
+  --rgb-danger-soft: 180, 52, 52;
+  --rgb-critical: 176, 35, 48;
+  --rgb-info: 49, 95, 145;
+  --rgb-diagnostic: 15, 118, 110;
+  --rgb-neutral: 89, 98, 94;
+  --rgb-risk-high: 183, 95, 59;
+  --rgb-navy: 23, 37, 84;
+  --rgb-cyan: 103, 232, 249;
+  --rgb-shadow: 15, 23, 42;
+
+  --color-canvas: rgb(var(--rgb-canvas));
+  --color-surface: rgb(var(--rgb-surface));
+  --color-surface-muted: rgb(var(--rgb-surface-muted));
+  --color-surface-warm: rgb(var(--rgb-surface-warm));
+  --color-text-primary: rgb(var(--rgb-ink));
+  --color-text-secondary: #334155;
+  --color-text-strong: #172332;
+  --color-text-muted: #526274;
+  --color-text-disabled: #526274;
+  --color-border: rgb(var(--rgb-border));
+  --color-border-strong: #aab8c6;
+  --color-accent: rgb(var(--rgb-accent));
+  --color-accent-hover: rgb(var(--rgb-accent-deep));
+  --color-accent-contrast: rgb(var(--rgb-accent-contrast));
+  --color-on-danger: #ffffff;
+  --color-positive: rgb(var(--rgb-positive));
+  --color-warning: rgb(var(--rgb-warning));
+  --color-warning-strong: #8a5800;
+  --color-danger: rgb(var(--rgb-danger));
+  --color-critical: rgb(var(--rgb-critical));
+  --color-info: rgb(var(--rgb-info));
+  --color-diagnostic: rgb(var(--rgb-diagnostic));
+  --color-neutral: #59625e;
+  --color-surface-raised: #f8fafc;
+  --color-surface-deep: #070a12;
+  --color-inverse-text: #f8fafc;
+  --color-info-surface: #edf4fb;
+  --color-focus-ring: rgba(var(--rgb-accent), 0.55);
+
+  --surface-overlay: rgba(var(--rgb-surface), 0.96);
+  --surface-hover: rgba(var(--rgb-ink), 0.055);
+  --surface-accent: rgba(var(--rgb-accent), 0.08);
+  --surface-info: #edf4fb;
+  --surface-positive: #e8f4ee;
+  --surface-warning: #fff3d8;
+  --surface-danger: #fae9ec;
+  --border-subtle: rgba(var(--rgb-ink), 0.09);
+  --border-accent: rgba(var(--rgb-accent), 0.2);
+  --border-positive: rgba(var(--rgb-positive), 0.24);
+  --border-warning: rgba(var(--rgb-warning), 0.26);
+  --border-danger: rgba(var(--rgb-danger), 0.24);
+  --shadow-raised: 0 18px 55px rgba(var(--rgb-shadow), 0.1);
+  --shadow-soft: 0 8px 26px rgba(var(--rgb-shadow), 0.08);
+  --shadow-floating: 0 1.25rem 3rem rgba(var(--rgb-shadow), 0.16);
+
+  --chart-low: #3f7b55;
+  --chart-medium: #d9a441;
+  --chart-high: #b75f3b;
+  --chart-critical: #b42330;
+  --chart-diagnostic: #2459be;
+  --chart-shadow: #0f766e;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --rgb-canvas: 12, 20, 30;
+  --rgb-surface: 18, 30, 42;
+  --rgb-surface-muted: 24, 38, 53;
+  --rgb-surface-warm: 21, 33, 45;
+  --rgb-ink: 232, 238, 244;
+  --rgb-ink-soft: 154, 171, 188;
+  --rgb-border: 44, 60, 75;
+  --rgb-accent: 57, 191, 174;
+  --rgb-accent-deep: 76, 207, 190;
+  --rgb-accent-contrast: 7, 37, 34;
+  --rgb-positive: 116, 208, 164;
+  --rgb-positive-soft: 91, 178, 137;
+  --rgb-warning: 245, 194, 104;
+  --rgb-warning-soft: 224, 169, 75;
+  --rgb-danger: 255, 151, 158;
+  --rgb-danger-soft: 229, 104, 116;
+  --rgb-critical: 255, 125, 137;
+  --rgb-info: 133, 190, 235;
+  --rgb-diagnostic: 102, 202, 190;
+  --rgb-neutral: 154, 171, 188;
+  --rgb-risk-high: 233, 154, 118;
+  --rgb-navy: 232, 238, 244;
+  --rgb-cyan: 102, 202, 190;
+  --rgb-shadow: 0, 0, 0;
+
+  --color-text-secondary: #c1ccd7;
+  --color-text-strong: #e8eef4;
+  --color-text-muted: #9aabbc;
+  --color-text-disabled: #9aabbc;
+  --color-border-strong: #52677a;
+  --color-on-danger: #0c141e;
+  --color-warning-strong: #f5c268;
+  --color-neutral: #9aabbc;
+  --color-surface-raised: #182635;
+  --color-surface-deep: #080f18;
+  --color-inverse-text: #e8eef4;
+  --color-info-surface: #172a3a;
+  --surface-info: #172a3a;
+  --surface-positive: #152d28;
+  --surface-warning: #332a1b;
+  --surface-danger: #36232a;
+
+  --chart-low: #74d0a4;
+  --chart-medium: #f5c268;
+  --chart-high: #e99a76;
+  --chart-critical: #ff7d89;
+  --chart-diagnostic: #85beeb;
+  --chart-shadow: #66cabe;
+}
+
+html {
+  color-scheme: light;
+  background: var(--color-canvas);
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+}

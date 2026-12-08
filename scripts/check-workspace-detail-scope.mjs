@@ -49,7 +49,8 @@ const allowedBackendFiles = new Set([
   "alert-service/src/main/java/com/frauddetection/alert/service/TransactionMonitoringUseCase.java"
 ]);
 const allowedEndpointFiles = new Set([
-  "analyst-console-ui/src/api/alertsApi.js"
+  "analyst-console-ui/src/api/alertsApi.js",
+  "analyst-console-ui/src/api/alertsApi.ts"
 ]);
 const outOfScopePattern = /\b(assignment|bulk|mass|optimistic|Kafka|outbox|finality)\b/i;
 const exportWorkflowPattern = /\bexport\s+(workflow|button|action|csv|download|file|report|data|results)\b/i;
@@ -116,12 +117,12 @@ function isScopeGuardScript(file) {
 
 function isAllowedOutOfScopeFeatureTest(file) {
   // These tests cover separate feature areas with their own claim/ownership semantics.
-  return file === "analyst-console-ui/src/workspace/ShadowPerformanceScopeGuard.test.jsx"
-    || file === "analyst-console-ui/src/pages/PolicySecurityPage.test.jsx";
+  return file === "analyst-console-ui/src/workspace/ShadowPerformanceScopeGuard.test.tsx"
+    || file === "analyst-console-ui/src/pages/PolicySecurityPage.test.tsx";
 }
 
 function isWorkspaceDetailScopeGuardTest(file) {
-  return file === "analyst-console-ui/src/components/EngineIntelligencePanelScopeGuard.test.js";
+  return file === "analyst-console-ui/src/components/EngineIntelligencePanelScopeGuard.test.ts";
 }
 
 function isGovernanceFile(file) {

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,9 +31,13 @@ const files = [
 
 let failed = false;
 
-for (const file of files) {
+for (const file of files.flatMap((original) => {
+  const typed = original.replace(/\.js(x?)$/, ".ts$1");
+  const existing = [original, typed].filter((path) => existsSync(join(root, path)));
+  return existing.length > 0 ? existing : [original];
+})) {
   const source = readFileSync(join(root, file), "utf8");
-  for (const match of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*["'](?:\.\.\/api|\.\/api)\/alertsApi\.js["'];?/g)) {
+  for (const match of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*["'](?:\.\.\/api|\.\/api)\/alertsApi(?:\.[jt]sx?)?["'];?/g)) {
     const importedNames = match[1]
       .split(",")
       .map((raw) => raw.trim().split(/\s+as\s+/)[0].trim())

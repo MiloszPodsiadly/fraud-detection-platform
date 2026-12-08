@@ -47,7 +47,8 @@ const allowedBackendFiles = new Set([
   "alert-service/src/main/java/com/frauddetection/alert/service/TransactionMonitoringUseCase.java"
 ]);
 const allowedEndpointFiles = new Set([
-  "analyst-console-ui/src/api/alertsApi.js"
+  "analyst-console-ui/src/api/alertsApi.js",
+  "analyst-console-ui/src/api/alertsApi.ts"
 ]);
 const authSensitiveFrontendPrefixes = [
   "analyst-console-ui/src/workspace/",
@@ -168,8 +169,7 @@ function isAuthSensitiveFrontendFile(file) {
 function introducesDirectDefaultApiWrapperUsage(diffLine) {
   const sourceLine = diffLine.replace(/^\+\s*/, "");
   return (
-    /from\s+["'][^"']*\/api\/alertsApi\.js["']/.test(sourceLine)
-    || /from\s+["'][^"']*api\/alertsApi\.js["']/.test(sourceLine)
+    /from\s+["'](?:[^"']*\/)?api\/alertsApi(?:\.[jt]sx?)?["']/.test(sourceLine)
     || /\balertsApi\./.test(sourceLine)
   ) && blockedWrapperPattern.test(sourceLine);
 }

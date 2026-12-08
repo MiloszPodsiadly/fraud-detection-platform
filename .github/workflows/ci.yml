@@ -460,6 +460,9 @@ jobs:
       - name: Verify generated authority constants
         run: npm run check:authorities
 
+      - name: Type check frontend
+        run: npm run typecheck
+
       - name: Run frontend tests
         run: npm test
 
@@ -686,7 +689,7 @@ jobs:
 
       - name: Run FDP-47 frontend tests
         working-directory: analyst-console-ui
-        run: npm test -- --run src/App.test.jsx src/pages/AlertsListPage.test.jsx src/components/FraudCaseWorkQueuePanel.test.jsx src/api/alertsApi.test.js
+        run: npm test -- --run src/App.test.tsx src/pages/AlertsListPage.test.tsx src/components/FraudCaseWorkQueuePanel.test.tsx src/api/alertsApi.test.ts
 
       - name: Build FDP-47 UI
         working-directory: analyst-console-ui
@@ -737,7 +740,7 @@ jobs:
 
       - name: Run FDP-48 frontend lifecycle tests
         working-directory: analyst-console-ui
-        run: npm test -- --run src/auth/authProvider.test.js src/api/alertsApi.test.js src/fraudCases/useFraudCaseWorkQueue.test.js src/fraudCases/useFraudCaseWorkQueueSummary.test.js src/workspace/workspaceDataHooks.test.js src/workspace/useWorkspaceRoute.test.js --reporter=default --reporter=junit --outputFile=./test-results/fdp48-vitest.xml
+        run: npm test -- --run src/auth/authProvider.test.ts src/api/alertsApi.test.ts src/fraudCases/useFraudCaseWorkQueue.test.ts src/fraudCases/useFraudCaseWorkQueueSummary.test.ts src/workspace/workspaceDataHooks.test.ts src/workspace/useWorkspaceRoute.test.ts --reporter=default --reporter=junit --outputFile=./test-results/fdp48-vitest.xml
 
       - name: Guard FDP-48 API client boundary
         working-directory: analyst-console-ui
@@ -812,7 +815,7 @@ jobs:
 
       - name: Run frontend API client boundary tests
         working-directory: analyst-console-ui
-        run: npm test -- --run src/api/apiClientBoundary.test.js src/auth/authProvider.test.js src/api/alertsApi.test.js src/workspace/workspaceDataHooks.test.js src/fraudCases/useFraudCaseWorkQueue.test.js src/fraudCases/useFraudCaseWorkQueueSummary.test.js --reporter=default --reporter=junit --outputFile=./test-results/security-route-boundary-vitest.xml
+        run: npm test -- --run src/api/apiClientBoundary.test.ts src/auth/authProvider.test.ts src/api/alertsApi.test.ts src/workspace/workspaceDataHooks.test.ts src/fraudCases/useFraudCaseWorkQueue.test.ts src/fraudCases/useFraudCaseWorkQueueSummary.test.ts --reporter=default --reporter=junit --outputFile=./test-results/security-route-boundary-vitest.xml
 
       - name: Guard auth-sensitive API boundary
         working-directory: analyst-console-ui
@@ -903,28 +906,28 @@ jobs:
         working-directory: analyst-console-ui
         run: |
           echo "::group::API client boundary"
-          npm test -- --run src/api/apiClientBoundary.test.js src/auth/authProvider.test.js src/api/alertsApi.test.js src/workspace/workspaceDataHooks.test.js src/workspace/useWorkspaceRoute.test.js src/fraudCases/useFraudCaseWorkQueue.test.js src/fraudCases/useFraudCaseWorkQueueSummary.test.js src/App.test.jsx --reporter=default --reporter=junit --outputFile=./test-results/api-client-boundary-vitest.xml
+          npm test -- --run src/api/apiClientBoundary.test.ts src/auth/authProvider.test.ts src/api/alertsApi.test.ts src/workspace/workspaceDataHooks.test.ts src/workspace/useWorkspaceRoute.test.ts src/fraudCases/useFraudCaseWorkQueue.test.ts src/fraudCases/useFraudCaseWorkQueueSummary.test.ts src/App.test.tsx --reporter=default --reporter=junit --outputFile=./test-results/api-client-boundary-vitest.xml
           echo "::endgroup::"
 
       - name: Workspace runtime provider
         working-directory: analyst-console-ui
         run: |
           echo "::group::Workspace runtime provider"
-          npm test -- --run src/workspace/WorkspaceRuntimeProvider.test.jsx src/workspace/useWorkspaceCounters.test.js src/workspace/useGovernanceAuditWorkflow.test.js src/workspace/workspaceRefreshContract.test.js src/workspace/workspaceDataHooks.test.js src/components/GovernanceReviewQueue.test.jsx src/pages/AlertDetailsPage.test.jsx src/pages/FraudCaseDetailsPage.test.jsx src/pages/AlertsListPage.test.jsx src/App.test.jsx src/api/alertsApi.test.js src/api/apiClientBoundary.test.js --reporter=default --reporter=junit --outputFile=./test-results/workspace-runtime-vitest.xml
+          npm test -- --run src/workspace/WorkspaceRuntimeProvider.test.tsx src/workspace/useWorkspaceCounters.test.ts src/workspace/useGovernanceAuditWorkflow.test.ts src/workspace/workspaceRefreshContract.test.ts src/workspace/workspaceDataHooks.test.ts src/components/GovernanceReviewQueue.test.tsx src/pages/AlertDetailsPage.test.tsx src/pages/FraudCaseDetailsPage.test.tsx src/pages/AlertsListPage.test.tsx src/App.test.tsx src/api/alertsApi.test.ts src/api/apiClientBoundary.test.ts --reporter=default --reporter=junit --outputFile=./test-results/workspace-runtime-vitest.xml
           echo "::endgroup::"
 
       - name: Analyst workspace detail UX
         working-directory: analyst-console-ui
         run: |
           echo "::group::Analyst workspace detail UX"
-          npm test -- --run src/workspace/WorkspaceDashboardShell.test.jsx src/workspace/WorkspaceDetailRouter.test.jsx src/workspace/AnalystWorkspaceContainer.test.jsx src/workspace/FraudTransactionWorkspaceContainer.test.jsx src/workspace/TransactionScoringWorkspaceContainer.test.jsx src/workspace/GovernanceWorkspaceContainer.test.jsx src/workspace/ReportsWorkspaceContainer.test.jsx src/workspace/WorkspaceContainerBoundary.test.jsx src/components/DetailHeader.test.jsx src/components/DetailStateBanner.test.jsx src/utils/idempotencyKey.test.js src/pages/AlertDetailsPage.test.jsx src/pages/FraudCaseDetailsPage.test.jsx src/App.test.jsx --reporter=default --reporter=junit --outputFile=./test-results/workspace-detail-vitest.xml
+          npm test -- --run src/workspace/WorkspaceDashboardShell.test.tsx src/workspace/WorkspaceDetailRouter.test.tsx src/workspace/AnalystWorkspaceContainer.test.tsx src/workspace/FraudTransactionWorkspaceContainer.test.tsx src/workspace/TransactionScoringWorkspaceContainer.test.tsx src/workspace/GovernanceWorkspaceContainer.test.tsx src/workspace/ReportsWorkspaceContainer.test.tsx src/workspace/WorkspaceContainerBoundary.test.tsx src/components/DetailHeader.test.tsx src/components/DetailStateBanner.test.tsx src/utils/idempotencyKey.test.ts src/pages/AlertDetailsPage.test.tsx src/pages/FraudCaseDetailsPage.test.tsx src/App.test.tsx --reporter=default --reporter=junit --outputFile=./test-results/workspace-detail-vitest.xml
           echo "::endgroup::"
 
       - name: Workspace runtime ownership
         working-directory: analyst-console-ui
         run: |
           echo "::group::Workspace runtime ownership"
-          npm test -- --run src/workspace/WorkspaceDashboardShell.test.jsx src/workspace/WorkspaceRouteRegistry.test.jsx src/workspace/WorkspaceRuntimes.test.jsx src/workspace/workspaceRefreshContract.test.js src/workspace/useWorkspaceRefreshNotice.test.js src/workspace/workspaceRuntimeResult.test.js src/workspace/useWorkspaceRoute.test.js src/pages/AlertsListPage.test.jsx src/workspace/ReportsWorkspaceContainer.test.jsx src/workspace/WorkspaceDetailRouter.test.jsx src/workspace/WorkspaceContainerBoundary.test.jsx src/pages/AlertDetailsPage.test.jsx src/pages/FraudCaseDetailsPage.test.jsx src/App.test.jsx --reporter=default --reporter=junit --outputFile=./test-results/workspace-runtime-ownership-vitest.xml
+          npm test -- --run src/workspace/WorkspaceDashboardShell.test.tsx src/workspace/WorkspaceRouteRegistry.test.tsx src/workspace/WorkspaceRuntimes.test.tsx src/workspace/workspaceRefreshContract.test.ts src/workspace/useWorkspaceRefreshNotice.test.ts src/workspace/workspaceRuntimeResult.test.ts src/workspace/useWorkspaceRoute.test.ts src/pages/AlertsListPage.test.tsx src/workspace/ReportsWorkspaceContainer.test.tsx src/workspace/WorkspaceDetailRouter.test.tsx src/workspace/WorkspaceContainerBoundary.test.tsx src/pages/AlertDetailsPage.test.tsx src/pages/FraudCaseDetailsPage.test.tsx src/App.test.tsx --reporter=default --reporter=junit --outputFile=./test-results/workspace-runtime-ownership-vitest.xml
           echo "::endgroup::"
 
       - name: Build architecture-gated UI

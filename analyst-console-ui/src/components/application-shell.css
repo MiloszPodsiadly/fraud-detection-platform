@@ -1,0 +1,579 @@
+.appFrame {
+  --app-sidebar-width: 15rem;
+  display: grid;
+  grid-template-columns: minmax(0, var(--app-sidebar-width)) minmax(0, 1fr);
+  min-width: 0;
+  min-height: 100vh;
+  background: var(--color-canvas);
+  color: var(--color-text-primary);
+}
+
+.appFrameSidebarCollapsed {
+  --app-sidebar-width: 4.25rem;
+}
+
+.appSidebar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  min-width: 0;
+  height: 100vh;
+  flex-direction: column;
+  gap: 1.15rem;
+  overflow: hidden;
+  border-right: 1px solid var(--color-border);
+  background: var(--color-surface);
+  padding: 1.15rem 0.8rem 1rem;
+}
+
+.appSidebarBrand {
+  display: flex;
+  min-width: 0;
+  min-height: 3.25rem;
+  align-items: center;
+  gap: 0.7rem;
+  color: var(--color-text-primary);
+  text-decoration: none;
+}
+
+.appSidebarBrand .brandMark {
+  flex: 0 0 2.75rem;
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+.appSidebarBrandCopy {
+  display: grid;
+  min-width: 0;
+  gap: 0.15rem;
+}
+
+.appSidebarBrandCopy strong,
+.appSidebarBrandCopy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.appSidebarBrandCopy strong {
+  font-size: 0.88rem;
+}
+
+.appSidebarBrandCopy small {
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.appSidebarCollapse {
+  display: flex;
+  min-height: 2.5rem;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.65rem;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0 0.75rem;
+  text-align: left;
+}
+
+.appSidebarCollapse:hover,
+.appSidebarCollapse:focus-visible {
+  border-color: var(--color-border);
+  background: var(--surface-hover);
+  color: var(--color-text-primary);
+}
+
+.appSidebarCollapse:focus-visible,
+.appMobileNavigationToggle:focus-visible,
+.workspaceNavigation a:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.appSidebarCollapse > span:first-child {
+  width: 1.3rem;
+  color: var(--color-accent);
+  font-size: 1.3rem;
+  line-height: 1;
+  text-align: center;
+}
+
+.appFrameSidebarCollapsed .appSidebarCollapse {
+  justify-content: center;
+  padding: 0;
+}
+
+.workspaceNavigation {
+  display: grid;
+  align-content: start;
+  gap: 1.15rem;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.workspaceNavigationGroup h2 {
+  margin: 0 0 0.45rem 0.65rem;
+  color: var(--color-text-muted);
+  font-size: 0.65rem;
+  font-weight: 750;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.workspaceNavigationGroup ul {
+  display: grid;
+  gap: 0.22rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspaceNavigation a {
+  display: flex;
+  min-width: 0;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.68rem;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  color: var(--color-text-secondary);
+  padding: 0.35rem 0.5rem;
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.workspaceNavigation a:hover {
+  background: var(--surface-hover);
+  color: var(--color-text-primary);
+}
+
+.workspaceNavigation a.workspaceNavigationActive {
+  border-color: var(--border-accent);
+  background: var(--surface-accent);
+  color: var(--color-accent);
+  font-weight: 750;
+}
+
+.workspaceNavigationMark {
+  display: grid;
+  flex: 0 0 1.85rem;
+  width: 1.85rem;
+  height: 1.85rem;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: 0.45rem;
+  background: var(--color-surface-raised);
+  color: var(--color-text-muted);
+  font-size: 0.59rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.workspaceNavigationActive .workspaceNavigationMark {
+  border-color: var(--border-accent);
+  background: var(--color-accent);
+  color: var(--color-accent-contrast);
+}
+
+.workspaceNavigationLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.82rem;
+}
+
+.appFrameSidebarCollapsed .workspaceNavigation a {
+  justify-content: center;
+  padding: 0.3rem;
+}
+
+.appMainColumn {
+  display: flex;
+  min-width: 0;
+  min-height: 100vh;
+  flex-direction: column;
+}
+
+.appFrame .appTopbar {
+  position: sticky;
+  z-index: 40;
+  top: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: center;
+  min-width: 0;
+  min-height: 4rem;
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-soft);
+  padding: 0.45rem clamp(1rem, 2.2vw, 2rem);
+  backdrop-filter: blur(14px);
+}
+
+.appBreadcrumbs {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.appBreadcrumbs ol {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.appBreadcrumbs li {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.appBreadcrumbs li + li::before {
+  content: "/";
+  margin-right: 0.65rem;
+  color: var(--color-text-muted);
+  font-weight: 400;
+}
+
+.appBreadcrumbs a {
+  color: var(--color-text-muted);
+  text-decoration: none;
+}
+
+.appBreadcrumbs a:hover {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.appFrame .topbarActions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.appFrame .sessionDetails {
+  margin: 0;
+}
+
+.appFrame .sessionBadge {
+  display: flex;
+  width: auto;
+  min-width: 0;
+  align-items: center;
+  gap: 0.55rem;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+.appFrame .sessionIdentity {
+  min-width: 0;
+  gap: 0.45rem;
+}
+
+.appFrame .sessionIdentityCopy strong {
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.78rem;
+}
+
+.appFrame .sessionIdentityCopy small,
+.appFrame .sessionModeBlock {
+  display: none;
+}
+
+.appFrame .sessionBadge .secondaryButton {
+  width: auto;
+  min-height: 2.3rem;
+  margin: 0;
+  padding: 0.45rem 0.8rem;
+  white-space: nowrap;
+}
+
+.appFrame .sessionDetails > summary {
+  width: 2.55rem;
+  min-height: 2.55rem;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  background: transparent;
+}
+
+.appFrame .sessionDetails > summary:hover,
+.appFrame .sessionDetails > summary:focus-visible {
+  border-color: var(--color-border);
+  background: var(--surface-hover);
+}
+
+.appMobileNavigationToggle {
+  display: none;
+  width: 2.65rem;
+  height: 2.65rem;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: 0.55rem;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.appMobileNavigationToggle svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.appMainRegion {
+  width: 100%;
+  max-width: 1920px;
+  min-width: 0;
+  flex: 1;
+  margin: 0 auto;
+  padding: clamp(1rem, 2.2vw, 2rem);
+}
+
+.appPageHeading {
+  min-width: 0;
+  margin: 0 0 1.35rem;
+}
+
+.appPageHeading .eyebrow {
+  margin: 0 0 0.25rem;
+  color: var(--color-accent);
+  font-size: 0.7rem;
+  font-weight: 750;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.appPageHeading h1 {
+  max-width: 100%;
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: clamp(1.7rem, 2.4vw, 2.35rem);
+  font-weight: 760;
+  letter-spacing: -0.035em;
+  line-height: 1.14;
+  overflow-wrap: anywhere;
+}
+
+.workspaceOverviewMetrics {
+  display: grid;
+  min-width: 0;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.workspaceOverviewHeading {
+  display: flex;
+  min-width: 0;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.workspaceOverviewHeading .eyebrow {
+  margin: 0 0 0.1rem;
+  color: var(--color-text-muted);
+  font-size: 0.64rem;
+  font-weight: 750;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.workspaceOverviewHeading h2 {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 1rem;
+  font-weight: 720;
+}
+
+.workspaceOverviewHeading > p:last-child {
+  max-width: 25rem;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  text-align: right;
+}
+
+.workspaceMetricGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.workspaceOverviewMetrics .ds-metric {
+  min-width: 0;
+  min-height: 5.2rem;
+  border-radius: 0.65rem;
+  padding: 0.75rem 0.85rem;
+}
+
+.workspaceOverviewMetrics .ds-metric dl {
+  display: grid;
+  min-width: 0;
+  gap: 0.35rem;
+  margin: 0;
+}
+
+.workspaceOverviewMetrics .ds-metric dt {
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 0.64rem;
+  font-weight: 750;
+  letter-spacing: 0.07em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.workspaceOverviewMetrics .ds-metric dd {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 720;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspaceOverviewMetrics .ds-metric > p {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0.3rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.68rem;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.appMobileDrawer {
+  width: min(20rem, 88vw);
+}
+
+.appMobileDrawer .workspaceNavigationGroup {
+  margin: 0 -0.25rem;
+}
+
+@media (max-width: 760px) {
+  .appFrame,
+  .appFrameSidebarCollapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .appSidebar {
+    display: none;
+  }
+
+  .appFrame .appTopbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 0.55rem;
+    min-height: 3.65rem;
+    padding: 0.4rem 0.65rem;
+  }
+
+  .appMobileNavigationToggle {
+    display: grid;
+  }
+
+  .appFrame .topbarActions {
+    gap: 0.25rem;
+  }
+
+  .appFrame .sessionIdentityCopy strong {
+    max-width: 5.5rem;
+    font-size: 0.7rem;
+  }
+
+  .appFrame .sessionBadge .secondaryButton {
+    max-width: 7rem;
+    min-height: 2.25rem;
+    overflow: hidden;
+    padding: 0.4rem 0.55rem;
+    font-size: 0.7rem;
+    text-overflow: ellipsis;
+  }
+
+  .appBreadcrumbs ol {
+    gap: 0.35rem;
+  }
+
+  .appBreadcrumbs li + li::before {
+    margin-right: 0.35rem;
+  }
+
+  .appBreadcrumbs li {
+    font-size: 0.72rem;
+  }
+
+  .appMainRegion {
+    padding: 1rem 0.8rem 1.5rem;
+  }
+
+  .appPageHeading {
+    margin-bottom: 1rem;
+  }
+
+  .workspaceMetricGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .appFrame .appTopbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 0.3rem;
+    padding-inline: 0.45rem;
+  }
+
+  .appFrame .sessionIdentity {
+    display: none;
+  }
+
+  .appFrame .sessionBadge .secondaryButton {
+    max-width: 6.4rem;
+    padding-inline: 0.4rem;
+  }
+
+  .workspaceOverviewHeading {
+    align-items: start;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .workspaceOverviewHeading > p:last-child {
+    text-align: left;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspaceNavigation a,
+  .appSidebarCollapse {
+    transition: none;
+  }
+}

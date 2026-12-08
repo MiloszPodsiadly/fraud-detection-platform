@@ -32,7 +32,8 @@ const forbiddenBackendProductionPrefixes = [
   "ml-inference-service/"
 ];
 const allowedEndpointFiles = new Set([
-  "analyst-console-ui/src/api/alertsApi.js"
+  "analyst-console-ui/src/api/alertsApi.js",
+  "analyst-console-ui/src/api/alertsApi.ts"
 ]);
 
 for (const file of changedFiles) {
