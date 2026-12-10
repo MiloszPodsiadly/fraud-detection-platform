@@ -162,8 +162,8 @@ class EngineIntelligenceFeedbackDatasetScopeGuardTest {
 
     private boolean isShadowPerformanceDashboardSource(Path path) {
         String normalized = ROOT.relativize(path).toString().replace('\\', '/');
-        return normalized.equals("analyst-console-ui/src/components/ShadowPerformanceDashboard.jsx")
-                || normalized.equals("analyst-console-ui/src/components/ShadowPerformanceDashboard.test.jsx");
+        return normalized.equals("analyst-console-ui/src/components/ShadowPerformanceDashboard.tsx")
+                || normalized.equals("analyst-console-ui/src/components/ShadowPerformanceDashboard.test.tsx");
     }
 
     private static Path repositoryRoot() {

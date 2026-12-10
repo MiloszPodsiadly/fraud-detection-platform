@@ -773,10 +773,10 @@ class PromotionReviewReadinessReportGenerationTest(unittest.TestCase):
         openapi = "\n".join(path.read_text(encoding="utf-8") for path in OPENAPI_ROOT.rglob("*.yaml"))
         ui_source = "\n".join(
             path.read_text(encoding="utf-8")
-            for path in UI_ROOT.rglob("*.jsx")
-            if path.is_file() and ".test." not in path.name
+            for path in (UI_ROOT / "src").rglob("*")
+            if path.is_file() and path.suffix in {".jsx", ".tsx"} and ".test." not in path.name
         )
-        ui_api_source = (UI_ROOT / "src" / "api" / "alertsApi.js").read_text(encoding="utf-8")
+        ui_api_source = (UI_ROOT / "src" / "api" / "alertsApi.ts").read_text(encoding="utf-8")
         ui_doc = (ROOT / "docs" / "architecture" / "promotion_review_readiness_ui_panel.md").read_text(encoding="utf-8")
 
         self.assertIn("/api/v1/governance/promotion-review-readiness/current:", openapi)

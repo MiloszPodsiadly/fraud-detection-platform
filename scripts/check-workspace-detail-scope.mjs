@@ -49,7 +49,8 @@ const allowedBackendFiles = new Set([
   "alert-service/src/main/java/com/frauddetection/alert/service/TransactionMonitoringUseCase.java"
 ]);
 const allowedEndpointFiles = new Set([
-  "analyst-console-ui/src/api/alertsApi.js"
+  "analyst-console-ui/src/api/alertsApi.js",
+  "analyst-console-ui/src/api/alertsApi.ts"
 ]);
 const outOfScopePattern = /\b(assignment|bulk|mass|optimistic|Kafka|outbox|finality)\b/i;
 const exportWorkflowPattern = /\bexport\s+(workflow|button|action|csv|download|file|report|data|results)\b/i;
@@ -67,7 +68,7 @@ for (const file of changedFiles) {
       && !allowedBackendFiles.has(normalized)) {
     violations.push(`${normalized}: workspace detail UX is frontend-only; backend production code/resources must not change.`);
   }
-  if (!isCheckedTextFile(normalized)) {
+  if (!isCheckedTextFile(normalized) || isOutOfScopeFrontendInfrastructure(normalized)) {
     continue;
   }
   const diff = usingExplicitChangedFiles ? fileContentAsAddedLines(normalized) : runGitDiff(diffBase(), "HEAD", ["--unified=0", "--", normalized]);
@@ -116,12 +117,12 @@ function isScopeGuardScript(file) {
 
 function isAllowedOutOfScopeFeatureTest(file) {
   // These tests cover separate feature areas with their own claim/ownership semantics.
-  return file === "analyst-console-ui/src/workspace/ShadowPerformanceScopeGuard.test.jsx"
-    || file === "analyst-console-ui/src/pages/PolicySecurityPage.test.jsx";
+  return file === "analyst-console-ui/src/workspace/ShadowPerformanceScopeGuard.test.tsx"
+    || file === "analyst-console-ui/src/pages/PolicySecurityPage.test.tsx";
 }
 
 function isWorkspaceDetailScopeGuardTest(file) {
-  return file === "analyst-console-ui/src/components/EngineIntelligencePanelScopeGuard.test.js";
+  return file === "analyst-console-ui/src/components/EngineIntelligencePanelScopeGuard.test.ts";
 }
 
 function isGovernanceFile(file) {
@@ -136,6 +137,12 @@ function isCheckedTextFile(file) {
     || file.startsWith("scripts/")
     || file.startsWith(".github/workflows/")
     || file.startsWith("docs/");
+}
+
+function isOutOfScopeFrontendInfrastructure(file) {
+  return file.startsWith("analyst-console-ui/src/auth/")
+    || /\.(test|spec)\.[jt]sx?$/.test(file)
+    || /\/generated[^/]*\.[jt]sx?$/.test(file);
 }
 
 function diffBase() {

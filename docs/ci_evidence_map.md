@@ -511,9 +511,9 @@ Required for merge:
 - Yes
 
 Primary proof files:
-- `analyst-console-ui/src/components/FraudCaseWorkQueuePanel.test.jsx`
-- `analyst-console-ui/src/fraudCases/workQueueState.test.js`
-- `analyst-console-ui/src/pages/AlertsListPage.test.jsx`
+- `analyst-console-ui/src/components/FraudCaseWorkQueuePanel.test.tsx`
+- `analyst-console-ui/src/fraudCases/workQueueState.test.ts`
+- `analyst-console-ui/src/pages/AlertsListPage.test.tsx`
 
 Related FDP branches:
 - FDP-46
@@ -618,9 +618,9 @@ Required for merge:
 - Yes
 
 Primary proof files:
-- `analyst-console-ui/src/App.test.jsx`
-- `analyst-console-ui/src/pages/AlertsListPage.test.jsx`
-- `analyst-console-ui/src/components/FraudCaseWorkQueuePanel.test.jsx`
+- `analyst-console-ui/src/App.test.tsx`
+- `analyst-console-ui/src/pages/AlertsListPage.test.tsx`
+- `analyst-console-ui/src/components/FraudCaseWorkQueuePanel.test.tsx`
 - `alert-service/src/test/java/**/ScoredTransaction*Test.java`
 - `alert-service/src/test/java/**/FraudCaseWorkQueueSummaryContractTest.java`
 - `scripts/ci/verify-junit-reports.mjs`
@@ -649,7 +649,7 @@ Required for merge:
 
 Primary proof files:
 - `alert-service/src/test/java/**/Bff*Test.java`
-- `analyst-console-ui/src/auth/authProvider.test.js`
+- `analyst-console-ui/src/auth/authProvider.test.ts`
 - `scripts/check-fdp48-api-client-boundary.mjs`
 
 Related FDP branches:
@@ -675,7 +675,7 @@ Required for merge:
 
 Primary proof files:
 - `alert-service/src/test/java/com/frauddetection/alert/security/config/*`
-- `analyst-console-ui/src/api/apiClientBoundary.test.js`
+- `analyst-console-ui/src/api/apiClientBoundary.test.ts`
 - `scripts/check-auth-sensitive-api-boundary.mjs`
 
 Related FDP branches:
@@ -733,10 +733,10 @@ Required for merge:
 - Yes
 
 Primary proof files:
-- `analyst-console-ui/src/api/apiClientBoundary.test.js`
-- `analyst-console-ui/src/workspace/WorkspaceRuntimeProvider.test.jsx`
-- `analyst-console-ui/src/workspace/WorkspaceDetailRouter.test.jsx`
-- `analyst-console-ui/src/workspace/WorkspaceRuntimes.test.jsx`
+- `analyst-console-ui/src/api/apiClientBoundary.test.ts`
+- `analyst-console-ui/src/workspace/WorkspaceRuntimeProvider.test.tsx`
+- `analyst-console-ui/src/workspace/WorkspaceDetailRouter.test.tsx`
+- `analyst-console-ui/src/workspace/WorkspaceRuntimes.test.tsx`
 - `scripts/check-api-client-boundary.mjs`
 - `scripts/check-api-client-scope.mjs`
 - `scripts/check-workspace-runtime-scope.mjs`
@@ -772,7 +772,7 @@ Required for merge:
 - Yes, through replacement job
 
 Primary proof files:
-- `analyst-console-ui/src/api/apiClientBoundary.test.js`
+- `analyst-console-ui/src/api/apiClientBoundary.test.ts`
 - `scripts/check-api-client-boundary.mjs`
 - `scripts/check-api-client-scope.mjs`
 
@@ -802,7 +802,7 @@ Required for merge:
 - Yes, through replacement job
 
 Primary proof files:
-- `analyst-console-ui/src/workspace/WorkspaceRuntimeProvider.test.jsx`
+- `analyst-console-ui/src/workspace/WorkspaceRuntimeProvider.test.tsx`
 - `scripts/check-workspace-runtime-scope.mjs`
 
 Related FDP branches:
@@ -831,9 +831,9 @@ Required for merge:
 - Yes, through replacement job
 
 Primary proof files:
-- `analyst-console-ui/src/workspace/WorkspaceDetailRouter.test.jsx`
-- `analyst-console-ui/src/components/DetailHeader.test.jsx`
-- `analyst-console-ui/src/utils/idempotencyKey.test.js`
+- `analyst-console-ui/src/workspace/WorkspaceDetailRouter.test.tsx`
+- `analyst-console-ui/src/components/DetailHeader.test.tsx`
+- `analyst-console-ui/src/utils/idempotencyKey.test.ts`
 - `scripts/check-workspace-detail-scope.mjs`
 
 Related FDP branches:
@@ -862,8 +862,8 @@ Required for merge:
 - Yes, through replacement job
 
 Primary proof files:
-- `analyst-console-ui/src/workspace/WorkspaceRouteRegistry.test.jsx`
-- `analyst-console-ui/src/workspace/WorkspaceRuntimes.test.jsx`
+- `analyst-console-ui/src/workspace/WorkspaceRouteRegistry.test.tsx`
+- `analyst-console-ui/src/workspace/WorkspaceRuntimes.test.tsx`
 - `scripts/check-workspace-runtime-ownership-scope.mjs`
 
 Related FDP branches:

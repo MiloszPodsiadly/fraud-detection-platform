@@ -1,0 +1,537 @@
+.operationsOverviewPage {
+  display: grid;
+  gap: 1.15rem;
+  min-width: 0;
+}
+
+.operationsOverviewHeader {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1.5rem;
+}
+
+.operationsOverviewHeader h1 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: clamp(1.65rem, 2.4vw, 2rem);
+  letter-spacing: -0.035em;
+}
+
+.operationsOverviewSubtitle {
+  margin: 0.4rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.9rem;
+}
+
+.operationsOverviewControls {
+  display: flex;
+  align-items: end;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.operationsRangeField {
+  min-width: 10.5rem;
+}
+
+.operationsOverviewMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 1rem;
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+}
+
+.operationsOverviewMeta span + span::before {
+  content: "·";
+  margin-right: 1rem;
+  color: var(--color-border-strong);
+}
+
+.operationsMetricGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.8rem;
+}
+
+.operationsMetricCard {
+  display: grid;
+  min-width: 0;
+  min-height: 7rem;
+  align-content: start;
+  gap: 0.45rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.65rem;
+  background: var(--color-surface);
+  padding: 1rem 1.1rem;
+}
+
+.operationsMetricCard p {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
+  font-weight: 750;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+}
+
+.operationsMetricCard strong {
+  overflow-wrap: anywhere;
+  color: var(--color-text-strong);
+  font-size: clamp(1.4rem, 2.2vw, 1.85rem);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+}
+
+.operationsMetricCard > span {
+  color: var(--color-text-muted);
+  font-size: 0.76rem;
+  line-height: 1.35;
+}
+
+.operationsMetricCard .operationsRefreshing {
+  color: var(--color-accent);
+}
+
+.operationsActivityPanel {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 0.7rem;
+  background: var(--color-surface);
+  padding: 1.05rem 1.1rem 0.25rem;
+}
+
+.operationsActivityHeader {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.operationsActivityHeader .eyebrow {
+  margin: 0 0 0.25rem;
+}
+
+.operationsActivityHeader h2 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: 1.05rem;
+  letter-spacing: -0.015em;
+}
+
+.operationsActivityHeader p:last-child {
+  margin: 0.35rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.operationsActivitySources {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 0.4rem;
+}
+
+.operationsActivitySources .operationsDataState {
+  white-space: normal;
+}
+
+.operationsActivityList {
+  display: grid;
+  margin: 0.9rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.operationsActivityItem {
+  display: grid;
+  grid-template-columns: minmax(9rem, 0.8fr) minmax(0, 3fr) auto;
+  align-items: center;
+  gap: 0.8rem;
+  min-width: 0;
+  border-top: 1px solid var(--color-border);
+  padding: 0.7rem 0;
+}
+
+.operationsActivityWhen,
+.operationsActivitySummary {
+  display: grid;
+  min-width: 0;
+  gap: 0.18rem;
+}
+
+.operationsActivityWhen time {
+  color: var(--color-text-primary);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.operationsActivityWhen span,
+.operationsActivitySummary > span:last-child,
+.operationsActivityUnavailable {
+  color: var(--color-text-muted);
+  font-size: 0.74rem;
+}
+
+.operationsActivitySummary strong {
+  overflow: hidden;
+  color: var(--color-text-strong);
+  font-size: 0.82rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.operationsActivityKind {
+  width: fit-content;
+  color: var(--color-text-muted);
+  font-size: 0.64rem;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.operationsActivityKind-alert {
+  color: var(--color-warning-strong);
+}
+
+.operationsActivityAction {
+  white-space: nowrap;
+}
+
+.operationsActivityEmpty {
+  display: grid;
+  min-height: 7rem;
+  align-content: center;
+  justify-items: center;
+  gap: 0.4rem;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.operationsActivityEmpty strong {
+  color: var(--color-text-primary);
+  font-size: 0.9rem;
+}
+
+.operationsActivityEmpty span {
+  max-width: 54ch;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.operationsOverviewPage > .liveUpdateControl {
+  justify-self: end;
+  margin: -0.45rem 0;
+}
+
+.operationsChartGrid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: start;
+  gap: 0.9rem;
+}
+
+.operationsChartPanel {
+  min-width: 0;
+  grid-column: span 6;
+  border: 1px solid var(--color-border);
+  border-radius: 0.7rem;
+  background: var(--color-surface);
+  padding: 1.05rem 1.1rem 0.95rem;
+}
+
+.operationsChartWide {
+  grid-column: span 8;
+}
+
+.operationsChartWide + .operationsChartPanel {
+  grid-column: span 4;
+}
+
+.operationsChartHeader {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.operationsChartHeader .eyebrow {
+  margin: 0 0 0.25rem;
+}
+
+.operationsChartHeader h2 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: 1.02rem;
+  letter-spacing: -0.015em;
+}
+
+.operationsChartHeader > div > p:last-child {
+  max-width: 62ch;
+  margin: 0.35rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.79rem;
+  line-height: 1.45;
+}
+
+.operationsDataState {
+  flex: 0 0 auto;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  padding: 0.2rem 0.5rem;
+  color: var(--color-text-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.operationsDataState-ready {
+  border-color: var(--border-positive);
+  background: var(--surface-positive);
+  color: var(--color-positive);
+}
+
+.operationsDataState-error {
+  border-color: var(--border-warning);
+  background: var(--surface-warning);
+  color: var(--color-warning-strong);
+}
+
+.operationsDataState-restricted,
+.operationsDataState-unavailable {
+  background: var(--color-surface-muted);
+}
+
+.operationsChartContext {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
+  margin: 0.85rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.7rem;
+}
+
+.operationsChartContext div {
+  display: flex;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.operationsChartContext dt {
+  font-weight: 750;
+}
+
+.operationsChartContext dd {
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+.operationsChartPanel .ds-chart {
+  margin: 0.25rem 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+.operationsChartPanel .ds-chart figcaption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+.operationsEChart {
+  position: relative;
+  width: 100%;
+  height: 17rem;
+  min-width: 0;
+}
+
+.operationsEChartFrame {
+  position: relative;
+  min-width: 0;
+}
+
+.operationsEChartStatus {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.operationsChartState {
+  display: grid;
+  min-height: 12rem;
+  align-content: center;
+  justify-items: center;
+  gap: 0.4rem;
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.operationsChartState strong {
+  color: var(--color-text-primary);
+  font-size: 0.94rem;
+}
+
+.operationsChartState span {
+  max-width: 42ch;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.operationsChartDataTable {
+  border-top: 1px solid var(--color-border);
+  padding-top: 0.6rem;
+  color: var(--color-text-secondary);
+  font-size: 0.78rem;
+}
+
+.operationsChartDataTable summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.operationsChartDataTable summary:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 3px;
+}
+
+.operationsChartTableScroll {
+  max-height: 16rem;
+  overflow: auto;
+  margin-top: 0.6rem;
+}
+
+.operationsChartDataTable table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.operationsChartDataTable th,
+.operationsChartDataTable td {
+  border-bottom: 1px solid var(--color-border);
+  padding: 0.45rem 0.55rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.operationsChartDataTable th {
+  color: var(--color-text-muted);
+  font-size: 0.69rem;
+  text-transform: uppercase;
+}
+
+.operationsChartStale {
+  margin: 0.55rem 0 0;
+  color: var(--color-warning-strong);
+  font-size: 0.75rem;
+}
+
+@media (max-width: 1050px) {
+  .operationsMetricGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .operationsChartWide,
+  .operationsChartWide + .operationsChartPanel,
+  .operationsChartPanel {
+    grid-column: span 6;
+  }
+}
+
+@media (max-width: 680px) {
+  .operationsActivityHeader {
+    flex-direction: column;
+  }
+
+  .operationsActivitySources {
+    justify-content: start;
+  }
+
+  .operationsActivityItem {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.5rem 0.75rem;
+  }
+
+  .operationsActivityWhen {
+    grid-column: 1 / -1;
+  }
+
+  .operationsActivityWhen span {
+    display: none;
+  }
+
+  .operationsActivityUnavailable {
+    grid-column: 2;
+    text-align: right;
+  }
+
+  .operationsOverviewHeader {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .operationsOverviewControls {
+    align-items: end;
+    justify-content: space-between;
+  }
+
+  .operationsOverviewMeta {
+    display: grid;
+    gap: 0.25rem;
+  }
+
+  .operationsOverviewMeta span + span::before {
+    content: none;
+  }
+
+  .operationsMetricGrid {
+    gap: 0.55rem;
+  }
+
+  .operationsMetricCard {
+    min-height: 6rem;
+    padding: 0.75rem;
+  }
+
+  .operationsChartGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .operationsChartWide,
+  .operationsChartWide + .operationsChartPanel,
+  .operationsChartPanel {
+    grid-column: 1;
+  }
+
+  .operationsChartPanel {
+    padding: 0.85rem;
+  }
+
+  .operationsChartHeader {
+    flex-direction: column;
+  }
+
+  .operationsEChart {
+    height: 15rem;
+  }
+}

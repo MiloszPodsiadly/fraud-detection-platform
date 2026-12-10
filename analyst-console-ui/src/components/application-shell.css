@@ -1,0 +1,886 @@
+.appFrame {
+  --app-sidebar-width: 15rem;
+  display: grid;
+  grid-template-columns: minmax(0, var(--app-sidebar-width)) minmax(0, 1fr);
+  min-width: 0;
+  min-height: 100vh;
+  background: var(--color-canvas);
+  color: var(--color-text-primary);
+}
+
+.appFrameSidebarCollapsed {
+  --app-sidebar-width: 4.25rem;
+}
+
+.appSidebar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  min-width: 0;
+  height: 100vh;
+  flex-direction: column;
+  gap: 1.15rem;
+  overflow: hidden;
+  border-right: 1px solid var(--color-border);
+  background: var(--color-surface);
+  padding: 1.15rem 0.8rem 1rem;
+}
+
+.appSidebarBrand {
+  display: flex;
+  min-width: 0;
+  min-height: 3.25rem;
+  align-items: center;
+  gap: 0.7rem;
+  color: var(--color-text-primary);
+  text-decoration: none;
+}
+
+.appSidebarBrand .brandMark {
+  display: grid;
+  flex: 0 0 2.4rem;
+  width: 2.4rem;
+  height: 2.4rem;
+  place-items: center;
+  border: 1px solid var(--border-accent);
+  border-radius: 0.6rem;
+  background: var(--surface-accent);
+  color: var(--color-accent);
+  box-shadow: none;
+}
+
+.appSidebarBrand .brandMark svg {
+  width: 1.45rem;
+  height: 1.45rem;
+}
+
+.appSidebarBrandCopy {
+  display: grid;
+  min-width: 0;
+  gap: 0.15rem;
+}
+
+.appSidebarBrandCopy strong,
+.appSidebarBrandCopy small {
+  display: block;
+  min-width: 0;
+}
+
+.appSidebarBrandCopy strong {
+  font-size: 0.82rem;
+  line-height: 1.2;
+}
+
+.appSidebarBrandCopy small {
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+.appSidebarCollapse {
+  display: flex;
+  min-height: 2.5rem;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.65rem;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0 0.75rem;
+  text-align: left;
+}
+
+.appSidebarCollapse:hover,
+.appSidebarCollapse:focus-visible {
+  border-color: var(--color-border);
+  background: var(--surface-hover);
+  color: var(--color-text-primary);
+}
+
+.appSidebarCollapse:focus-visible,
+.appMobileNavigationToggle:focus-visible,
+.workspaceNavigation a:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.appSidebarCollapseIcon {
+  flex: 0 0 1.15rem;
+  width: 1.15rem;
+  height: 1.15rem;
+  color: var(--color-accent);
+}
+
+.appFrameSidebarCollapsed .appSidebarCollapse {
+  justify-content: center;
+  padding: 0;
+}
+
+.workspaceNavigation {
+  display: grid;
+  align-content: start;
+  gap: 1.15rem;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.workspaceNavigationGroup h2 {
+  margin: 0 0 0.45rem 0.65rem;
+  color: var(--color-text-muted);
+  font-size: 0.65rem;
+  font-weight: 750;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.workspaceNavigationGroup ul {
+  display: grid;
+  gap: 0.22rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspaceNavigation a {
+  display: flex;
+  min-width: 0;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.68rem;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  color: var(--color-text-secondary);
+  padding: 0.35rem 0.5rem;
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.workspaceNavigation a:hover {
+  background: var(--surface-hover);
+  color: var(--color-text-primary);
+}
+
+.workspaceNavigation a.workspaceNavigationActive {
+  border-color: var(--border-accent);
+  background: var(--surface-accent);
+  color: var(--color-accent);
+  font-weight: 750;
+}
+
+.workspaceNavigationIcon {
+  flex: 0 0 1.2rem;
+  width: 1.2rem;
+  height: 1.2rem;
+  color: var(--color-text-muted);
+}
+
+.workspaceNavigationActive .workspaceNavigationIcon {
+  color: var(--color-accent);
+}
+
+.workspaceNavigationLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.82rem;
+}
+
+.appFrameSidebarCollapsed .workspaceNavigation a {
+  justify-content: center;
+  padding: 0.3rem;
+}
+
+.appMainColumn {
+  display: flex;
+  min-width: 0;
+  min-height: 100vh;
+  flex-direction: column;
+}
+
+.appFrame .appTopbar {
+  position: sticky;
+  z-index: 40;
+  top: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: center;
+  min-width: 0;
+  min-height: 4rem;
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-soft);
+  padding: 0.45rem clamp(1rem, 2.2vw, 2rem);
+  backdrop-filter: blur(14px);
+}
+
+.appBreadcrumbs {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.appBreadcrumbs ol {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.appBreadcrumbs li {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.appBreadcrumbs li + li::before {
+  content: "/";
+  margin-right: 0.65rem;
+  color: var(--color-text-muted);
+  font-weight: 400;
+}
+
+.appBreadcrumbs a {
+  color: var(--color-text-muted);
+  text-decoration: none;
+}
+
+.appBreadcrumbs a:hover {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.appFrame .topbarActions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.appFrame .sessionDetails {
+  margin: 0;
+}
+
+.appFrame .sessionBadge {
+  display: flex;
+  width: auto;
+  min-width: 0;
+  align-items: center;
+  gap: 0.55rem;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+.appFrame .sessionIdentity {
+  min-width: 0;
+  gap: 0.45rem;
+}
+
+.appFrame .sessionIdentityCopy strong {
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.78rem;
+}
+
+.appFrame .sessionIdentityCopy small,
+.appFrame .sessionModeBlock {
+  display: none;
+}
+
+.appFrame .sessionBadge .secondaryButton {
+  width: auto;
+  min-height: 2.3rem;
+  margin: 0;
+  padding: 0.45rem 0.8rem;
+  white-space: nowrap;
+}
+
+.appFrame .sessionDetails > summary {
+  width: 2.55rem;
+  min-height: 2.55rem;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  background: transparent;
+}
+
+.appFrame .sessionDetails > summary:hover,
+.appFrame .sessionDetails > summary:focus-visible {
+  border-color: var(--color-border);
+  background: var(--surface-hover);
+}
+
+.appMobileNavigationToggle {
+  display: none;
+  width: 2.65rem;
+  height: 2.65rem;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: 0.55rem;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.appMobileNavigationToggle svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.appMainRegion {
+  width: 100%;
+  max-width: 1920px;
+  min-width: 0;
+  flex: 1;
+  margin: 0 auto;
+  padding: clamp(1rem, 2.2vw, 2rem);
+}
+
+.appPageHeading {
+  min-width: 0;
+  margin: 0 0 1.35rem;
+}
+
+.appPageHeading .eyebrow {
+  margin: 0 0 0.25rem;
+  color: var(--color-accent);
+  font-size: 0.7rem;
+  font-weight: 750;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.appPageHeading h1 {
+  max-width: 100%;
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: clamp(1.7rem, 2.4vw, 2.35rem);
+  font-weight: 760;
+  letter-spacing: -0.035em;
+  line-height: 1.14;
+  overflow-wrap: anywhere;
+}
+
+.workspaceOverviewMetrics {
+  display: grid;
+  min-width: 0;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.workspaceOverviewHeading {
+  display: flex;
+  min-width: 0;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.workspaceOverviewHeading .eyebrow {
+  margin: 0 0 0.1rem;
+  color: var(--color-text-muted);
+  font-size: 0.64rem;
+  font-weight: 750;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.workspaceOverviewHeading h2 {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 1rem;
+  font-weight: 720;
+}
+
+.workspaceOverviewHeading > p:last-child {
+  max-width: 25rem;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  text-align: right;
+}
+
+.workspaceMetricGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.workspaceOverviewMetrics .ds-metric {
+  min-width: 0;
+  min-height: 5.2rem;
+  border-radius: 0.65rem;
+  padding: 0.75rem 0.85rem;
+}
+
+.workspaceOverviewMetrics .ds-metric dl {
+  display: grid;
+  min-width: 0;
+  gap: 0.35rem;
+  margin: 0;
+}
+
+.workspaceOverviewMetrics .ds-metric dt {
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 0.64rem;
+  font-weight: 750;
+  letter-spacing: 0.07em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.workspaceOverviewMetrics .ds-metric dd {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 720;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspaceOverviewMetrics .ds-metric > p {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0.3rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.68rem;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.appMobileDrawer {
+  width: min(20rem, 88vw);
+}
+
+.appMobileDrawer .workspaceNavigationGroup {
+  margin: 0 -0.25rem;
+}
+
+@media (max-width: 760px) {
+  .appFrame,
+  .appFrameSidebarCollapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .appSidebar {
+    display: none;
+  }
+
+  .appFrame .appTopbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 0.55rem;
+    min-height: 3.65rem;
+    padding: 0.4rem 0.65rem;
+  }
+
+  .appMobileNavigationToggle {
+    display: grid;
+  }
+
+  .appFrame .topbarActions {
+    gap: 0.25rem;
+  }
+
+  .appFrame .sessionIdentityCopy strong {
+    max-width: 5.5rem;
+    font-size: 0.7rem;
+  }
+
+  .appFrame .sessionBadge .secondaryButton {
+    max-width: 7rem;
+    min-height: 2.25rem;
+    overflow: hidden;
+    padding: 0.4rem 0.55rem;
+    font-size: 0.7rem;
+    text-overflow: ellipsis;
+  }
+
+  .appBreadcrumbs ol {
+    gap: 0.35rem;
+  }
+
+  .appBreadcrumbs li + li::before {
+    margin-right: 0.35rem;
+  }
+
+  .appBreadcrumbs li {
+    font-size: 0.72rem;
+  }
+
+  .appMainRegion {
+    padding: 1rem 0.8rem 1.5rem;
+  }
+
+  .appPageHeading {
+    margin-bottom: 1rem;
+  }
+
+  .workspaceMetricGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .appFrame .appTopbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 0.3rem;
+    padding-inline: 0.45rem;
+  }
+
+  .appFrame .sessionIdentity {
+    display: none;
+  }
+
+  .appFrame .sessionBadge .secondaryButton {
+    max-width: 6.4rem;
+    padding-inline: 0.4rem;
+  }
+
+  .workspaceOverviewHeading {
+    align-items: start;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .workspaceOverviewHeading > p:last-child {
+    text-align: left;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspaceNavigation a,
+  .appSidebarCollapse {
+    transition: none;
+  }
+}
+
+.publicAuthPage {
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+  background:
+    radial-gradient(ellipse at 18% 44%, rgba(var(--rgb-accent), 0.075), transparent 38%),
+    var(--color-canvas);
+  color: var(--color-text-primary);
+}
+
+.publicAuthHeader {
+  display: flex;
+  width: min(1280px, calc(100% - 4rem));
+  min-height: 5.25rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  margin: 0 auto;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.publicAuthBrand {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.publicAuthBrandMark {
+  display: grid;
+  width: 2.7rem;
+  height: 2.7rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 0.65rem;
+  background: var(--color-accent);
+  color: var(--color-accent-contrast);
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.publicAuthBrandCopy strong,
+.publicAuthBrandCopy small {
+  display: block;
+}
+
+.publicAuthBrandCopy strong {
+  font-size: 0.95rem;
+  line-height: 1.3;
+}
+
+.publicAuthBrandCopy small {
+  margin-top: 0.1rem;
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+}
+
+.publicAuthMain {
+  display: grid;
+  width: min(1120px, calc(100% - 4rem));
+  flex: 1;
+  grid-template-columns: minmax(0, 1.08fr) minmax(20rem, 0.82fr);
+  align-items: center;
+  gap: clamp(2.5rem, 7vw, 6.5rem);
+  margin: 0 auto;
+  padding: 3.25rem 0 4.5rem;
+}
+
+.publicAuthIntro {
+  min-width: 0;
+}
+
+.publicAuthEyebrow,
+.publicAuthCardEyebrow {
+  margin: 0 0 0.9rem;
+  color: var(--color-accent);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.13em;
+}
+
+.publicAuthIntro h1 {
+  max-width: 13ch;
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: clamp(2.25rem, 4vw, 3.25rem);
+  font-weight: 740;
+  letter-spacing: -0.045em;
+  line-height: 1.08;
+}
+
+.publicAuthIntroCopy {
+  max-width: 37rem;
+  margin: 1.15rem 0 0;
+  color: var(--color-text-secondary);
+  font-size: 1.02rem;
+  line-height: 1.65;
+}
+
+.publicAuthIllustration {
+  display: block;
+  width: min(100%, 38rem);
+  height: auto;
+  margin: 2.6rem 0 1.1rem;
+  overflow: visible;
+}
+
+.publicAuthIllustration path {
+  fill: none;
+  stroke: var(--color-border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.publicAuthIllustration path:first-child {
+  stroke: var(--color-accent);
+  stroke-width: 2;
+  opacity: 0.75;
+}
+
+.publicAuthIllustration circle {
+  fill: var(--color-surface);
+  stroke: var(--color-accent);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.publicAuthBoundaryNote {
+  max-width: 37rem;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
+.publicAuthCard {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-raised);
+  padding: clamp(1.5rem, 3vw, 2.4rem);
+}
+
+.publicAuthStatusMark {
+  display: grid;
+  width: 2.8rem;
+  height: 2.8rem;
+  place-items: center;
+  margin: 1.75rem 0 1.1rem;
+  border: 1px solid var(--border-accent);
+  border-radius: 0.7rem;
+  background: var(--surface-accent);
+  color: var(--color-accent);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.publicAuthStatusMark.isChecking span {
+  width: 1.1rem;
+  height: 1.1rem;
+  border: 2px solid var(--color-border-strong);
+  border-top-color: var(--color-accent);
+  border-radius: 50%;
+  animation: public-auth-spin 750ms linear infinite;
+}
+
+.publicAuthCard h2 {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 1.55rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+}
+
+.publicAuthDescription {
+  margin: 0.7rem 0 0;
+  color: var(--color-text-secondary);
+  line-height: 1.6;
+}
+
+.publicAuthActions {
+  display: grid;
+  gap: 0.7rem;
+  margin-top: 1.65rem;
+}
+
+.publicAuthPrimaryAction {
+  width: 100%;
+  min-height: 2.9rem;
+}
+
+.publicAuthActions .secondaryButton {
+  width: 100%;
+}
+
+.publicAuthConfigurationHint,
+.publicAuthError,
+.publicAuthProgress,
+.publicAuthSecurityNote {
+  margin: 0.9rem 0 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.publicAuthConfigurationHint,
+.publicAuthProgress,
+.publicAuthSecurityNote {
+  color: var(--color-text-muted);
+}
+
+.publicAuthError {
+  color: var(--color-danger);
+}
+
+.publicAuthSecurityNote {
+  margin-top: 1.4rem;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 1rem;
+}
+
+@keyframes public-auth-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 840px) {
+  .publicAuthMain {
+    width: min(640px, calc(100% - 3rem));
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2rem;
+    padding: 2.5rem 0 3rem;
+  }
+
+  .publicAuthIntro h1 {
+    max-width: 16ch;
+    font-size: clamp(2rem, 6vw, 2.7rem);
+  }
+
+  .publicAuthIllustration {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .publicAuthHeader {
+    width: calc(100% - 2rem);
+    min-height: 4.5rem;
+  }
+
+  .publicAuthBrand {
+    gap: 0.55rem;
+  }
+
+  .publicAuthBrandMark {
+    width: 2.35rem;
+    height: 2.35rem;
+  }
+
+  .publicAuthBrandCopy strong {
+    max-width: 12.5rem;
+    font-size: 0.82rem;
+  }
+
+  .publicAuthBrandCopy small {
+    font-size: 0.7rem;
+  }
+
+  .publicAuthHeader .ds-theme-control {
+    gap: 0.2rem;
+    font-size: 0.7rem;
+  }
+
+  .publicAuthHeader .ds-theme-control select {
+    min-height: 2.2rem;
+    padding: 0.35rem 1.6rem 0.35rem 0.5rem;
+  }
+
+  .publicAuthMain {
+    width: calc(100% - 2rem);
+    gap: 1.5rem;
+    padding: 2.2rem 0;
+  }
+
+  .publicAuthIntro h1 {
+    font-size: 2.1rem;
+  }
+
+  .publicAuthIntroCopy {
+    font-size: 0.92rem;
+  }
+
+  .publicAuthCard {
+    padding: 1.35rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .publicAuthStatusMark.isChecking span {
+    animation: none;
+    border-color: var(--color-accent);
+  }
+}

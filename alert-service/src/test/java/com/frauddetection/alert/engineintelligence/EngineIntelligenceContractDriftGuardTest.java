@@ -86,8 +86,8 @@ class EngineIntelligenceContractDriftGuardTest {
                 .doesNotContain("velocityScore", "velocityProbability", "velocityConfidence");
         assertThat(sources(
                 "docs/openapi/alert_service.openapi.yaml",
-                "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.js",
-                "analyst-console-ui/src/transactions/transactionRiskIntelligenceValidation.js"
+                "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.ts",
+                "analyst-console-ui/src/transactions/transactionRiskIntelligenceValidation.ts"
         )).doesNotContain("velocityScore", "velocityProbability", "velocityConfidence");
     }
 

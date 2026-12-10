@@ -20,27 +20,29 @@ import static org.assertj.core.api.Assertions.assertThat;
 class EngineIntelligenceApiArchitectureGuardTest {
 
     private static final List<String> FDP97_ANALYST_CONSOLE_ENGINE_INTELLIGENCE_ALLOWED_FILES = List.of(
-            "analyst-console-ui/src/api/alertsApi.js",
-            "analyst-console-ui/src/api/alertsApi.test.js",
-            "analyst-console-ui/src/components/EngineIntelligenceAnalystUiDisplayDocsTest.test.js",
-            "analyst-console-ui/src/components/EngineIntelligenceFeedbackPanel.jsx",
-            "analyst-console-ui/src/components/EngineIntelligenceFeedbackPanel.test.jsx",
-            "analyst-console-ui/src/components/EngineIntelligenceDiagnosticView.jsx",
-            "analyst-console-ui/src/components/EngineIntelligencePanel.jsx",
-            "analyst-console-ui/src/components/EngineIntelligencePanel.test.jsx",
-            "analyst-console-ui/src/components/EngineIntelligencePanelScopeGuard.test.js",
-            "analyst-console-ui/src/components/AnalystRecommendationPanel.jsx",
-            "analyst-console-ui/src/components/AnalystRecommendationPanel.test.jsx",
-            "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.jsx",
-            "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.test.jsx",
-            "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.js",
-            "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.test.js",
-            "analyst-console-ui/src/pages/FraudCaseDetailsPage.jsx",
-            "analyst-console-ui/src/pages/FraudCaseDetailsPage.test.jsx",
-            "analyst-console-ui/src/transactions/transactionRiskIntelligenceScopeGuard.test.js",
-            "analyst-console-ui/src/transactions/transactionRiskIntelligenceValidation.js",
-            "analyst-console-ui/src/transactions/transactionRiskIntelligenceValidation.test.js",
-            "analyst-console-ui/src/transactions/useScoredTransactionDetail.test.js",
+            "analyst-console-ui/src/api/alertsApi.ts",
+            "analyst-console-ui/src/api/alertsApi.test.ts",
+            "analyst-console-ui/src/components/EngineIntelligenceAnalystUiDisplayDocsTest.test.ts",
+            "analyst-console-ui/src/components/EngineIntelligenceFeedbackPanel.tsx",
+            "analyst-console-ui/src/components/EngineIntelligenceFeedbackPanel.test.tsx",
+            "analyst-console-ui/src/components/EngineIntelligenceDiagnosticView.tsx",
+            "analyst-console-ui/src/components/EngineIntelligencePanel.tsx",
+            "analyst-console-ui/src/components/EngineIntelligencePanel.test.tsx",
+            "analyst-console-ui/src/components/EngineIntelligencePanelScopeGuard.test.ts",
+            "analyst-console-ui/src/components/AnalystRecommendationPanel.tsx",
+            "analyst-console-ui/src/components/AnalystRecommendationPanel.test.tsx",
+            "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.tsx",
+            "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.test.tsx",
+            "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractTypes.ts",
+            "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.ts",
+            "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.test.ts",
+            "analyst-console-ui/src/pages/FraudCaseDetailsPage.tsx",
+            "analyst-console-ui/src/pages/FraudCaseDetailsPage.test.tsx",
+            "analyst-console-ui/src/transactions/transactionRiskIntelligenceScopeGuard.test.ts",
+            "analyst-console-ui/src/transactions/transactionRiskIntelligenceValidation.ts",
+            "analyst-console-ui/src/transactions/transactionDetailContract.ts",
+            "analyst-console-ui/src/transactions/transactionRiskIntelligenceValidation.test.ts",
+            "analyst-console-ui/src/transactions/useScoredTransactionDetail.test.ts",
             "analyst-console-ui/src/styles.css"
     );
 
@@ -87,7 +89,7 @@ class EngineIntelligenceApiArchitectureGuardTest {
     @Test
     void uiExposesEngineIntelligenceOnlyThroughBoundedReadAndFeedbackSurfaces() throws Exception {
         assertThat(engineIntelligenceUiSurfaceFiles())
-                .doesNotContain("analyst-console-ui/src/workspace/PromotionReviewReadinessScopeGuard.test.jsx")
+                .doesNotContain("analyst-console-ui/src/workspace/PromotionReviewReadinessScopeGuard.test.tsx")
                 .isSubsetOf(FDP97_ANALYST_CONSOLE_ENGINE_INTELLIGENCE_ALLOWED_FILES);
     }
 
@@ -497,14 +499,14 @@ class EngineIntelligenceApiArchitectureGuardTest {
                         || file.contains("/engineIntelligence/")
                         || file.contains("/AnalystRecommendationPanel")
                         || file.contains("/TransactionRiskIntelligence")
-                        || file.endsWith("/transactionRiskIntelligenceScopeGuard.test.js")
-                        || file.endsWith("/transactionRiskIntelligenceValidation.js")
-                        || file.endsWith("/transactionRiskIntelligenceValidation.test.js")
-                        || file.endsWith("/useScoredTransactionDetail.test.js")
-                        || file.endsWith("/FraudCaseDetailsPage.jsx")
-                        || file.endsWith("/FraudCaseDetailsPage.test.jsx")
-                        || file.endsWith("/alertsApi.js")
-                        || file.endsWith("/alertsApi.test.js")
+                        || file.endsWith("/transactionRiskIntelligenceScopeGuard.test.ts")
+                        || file.endsWith("/transactionRiskIntelligenceValidation.ts")
+                        || file.endsWith("/transactionRiskIntelligenceValidation.test.ts")
+                        || file.endsWith("/useScoredTransactionDetail.test.ts")
+                        || file.endsWith("/FraudCaseDetailsPage.tsx")
+                        || file.endsWith("/FraudCaseDetailsPage.test.tsx")
+                        || file.endsWith("/alertsApi.ts")
+                        || file.endsWith("/alertsApi.test.ts")
                         || file.endsWith("/styles.css"))
                 .toList();
     }

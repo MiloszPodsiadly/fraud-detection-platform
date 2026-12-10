@@ -37,10 +37,10 @@ class AnalystRecommendationApiArchitectureGuardTest {
     @Test
     void frontendAnalystRecommendationSurfaceIsReadOnlyDisplayOnly() throws Exception {
         Path repositoryRoot = repositoryRoot();
-        String frontendSources = sources(repositoryRoot.resolve("analyst-console-ui/src/components/AnalystRecommendationPanel.jsx"))
-                + sources(repositoryRoot.resolve("analyst-console-ui/src/components/TransactionRiskIntelligencePanel.jsx"))
-                + sources(repositoryRoot.resolve("analyst-console-ui/src/transactions/transactionRiskIntelligenceFixtures.js"))
-                + sources(repositoryRoot.resolve("analyst-console-ui/src/transactions/transactionRiskIntelligenceValidation.js"));
+        String frontendSources = sources(repositoryRoot.resolve("analyst-console-ui/src/components/AnalystRecommendationPanel.tsx"))
+                + sources(repositoryRoot.resolve("analyst-console-ui/src/components/TransactionRiskIntelligencePanel.tsx"))
+                + sources(repositoryRoot.resolve("analyst-console-ui/src/transactions/transactionRiskIntelligenceFixtures.ts"))
+                + sources(repositoryRoot.resolve("analyst-console-ui/src/transactions/transactionRiskIntelligenceValidation.ts"));
         String lowerCaseFrontendSources = frontendSources.toLowerCase(java.util.Locale.ROOT);
 
         assertThat(frontendSources)

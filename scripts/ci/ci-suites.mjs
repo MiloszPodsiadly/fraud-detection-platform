@@ -122,11 +122,11 @@ export const ciSuites = {
         label: "FDP-46/FDP-47 frontend tests",
         pattern: "vitest-no-skip",
         files: [
-          "analyst-console-ui/src/App.test.jsx",
-          "analyst-console-ui/src/pages/AlertsListPage.test.jsx",
-          "analyst-console-ui/src/components/FraudCaseWorkQueuePanel.test.jsx",
-          "analyst-console-ui/src/fraudCases/workQueueState.test.js",
-          "analyst-console-ui/src/api/alertsApi.test.js"
+          "analyst-console-ui/src/App.test.tsx",
+          "analyst-console-ui/src/pages/AlertsListPage.test.tsx",
+          "analyst-console-ui/src/components/FraudCaseWorkQueuePanel.test.tsx",
+          "analyst-console-ui/src/fraudCases/workQueueState.test.ts",
+          "analyst-console-ui/src/api/alertsApi.test.ts"
         ]
       }
     ]
@@ -159,12 +159,12 @@ export const ciSuites = {
         label: "FDP-48 frontend tests",
         pattern: "vitest-no-skip-or-only",
         files: [
-          "analyst-console-ui/src/auth/authProvider.test.js",
-          "analyst-console-ui/src/api/alertsApi.test.js",
-          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueue.test.js",
-          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueueSummary.test.js",
-          "analyst-console-ui/src/workspace/workspaceDataHooks.test.js",
-          "analyst-console-ui/src/workspace/useWorkspaceRoute.test.js"
+          "analyst-console-ui/src/auth/authProvider.test.ts",
+          "analyst-console-ui/src/api/alertsApi.test.ts",
+          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueue.test.ts",
+          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueueSummary.test.ts",
+          "analyst-console-ui/src/workspace/workspaceDataHooks.test.ts",
+          "analyst-console-ui/src/workspace/useWorkspaceRoute.test.ts"
         ]
       }
     ],
@@ -172,10 +172,10 @@ export const ciSuites = {
       {
         path: "analyst-console-ui/test-results/fdp48-vitest.xml",
         required: [
-          "authProvider.test.js",
-          "alertsApi.test.js",
-          "workspaceDataHooks.test.js",
-          "useWorkspaceRoute.test.js"
+          "authProvider.test.ts",
+          "alertsApi.test.ts",
+          "workspaceDataHooks.test.ts",
+          "useWorkspaceRoute.test.ts"
         ],
         forbidSkipped: true
       }
@@ -220,12 +220,12 @@ export const ciSuites = {
         label: "Security route boundary frontend tests",
         pattern: "vitest-no-skip-or-only",
         files: [
-          "analyst-console-ui/src/api/apiClientBoundary.test.js",
-          "analyst-console-ui/src/auth/authProvider.test.js",
-          "analyst-console-ui/src/api/alertsApi.test.js",
-          "analyst-console-ui/src/workspace/workspaceDataHooks.test.js",
-          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueue.test.js",
-          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueueSummary.test.js"
+          "analyst-console-ui/src/api/apiClientBoundary.test.ts",
+          "analyst-console-ui/src/auth/authProvider.test.ts",
+          "analyst-console-ui/src/api/alertsApi.test.ts",
+          "analyst-console-ui/src/workspace/workspaceDataHooks.test.ts",
+          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueue.test.ts",
+          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueueSummary.test.ts"
         ]
       }
     ],
@@ -233,12 +233,12 @@ export const ciSuites = {
       {
         path: "analyst-console-ui/test-results/security-route-boundary-vitest.xml",
         required: [
-          "apiClientBoundary.test.js",
-          "authProvider.test.js",
-          "alertsApi.test.js",
-          "workspaceDataHooks.test.js",
-          "useFraudCaseWorkQueue.test.js",
-          "useFraudCaseWorkQueueSummary.test.js"
+          "apiClientBoundary.test.ts",
+          "authProvider.test.ts",
+          "alertsApi.test.ts",
+          "workspaceDataHooks.test.ts",
+          "useFraudCaseWorkQueue.test.ts",
+          "useFraudCaseWorkQueueSummary.test.ts"
         ],
         forbidSkipped: true
       }
@@ -270,38 +270,38 @@ export const ciSuites = {
         label: "Frontend architecture tests",
         pattern: "vitest-no-skip-or-only",
         files: [
-          "analyst-console-ui/src/api/apiClientBoundary.test.js",
-          "analyst-console-ui/src/auth/authProvider.test.js",
-          "analyst-console-ui/src/api/alertsApi.test.js",
-          "analyst-console-ui/src/workspace/workspaceDataHooks.test.js",
-          "analyst-console-ui/src/workspace/useWorkspaceRoute.test.js",
-          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueue.test.js",
-          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueueSummary.test.js",
-          "analyst-console-ui/src/App.test.jsx",
-          "analyst-console-ui/src/workspace/WorkspaceRuntimeProvider.test.jsx",
-          "analyst-console-ui/src/workspace/useWorkspaceCounters.test.js",
-          "analyst-console-ui/src/workspace/useGovernanceAuditWorkflow.test.js",
-          "analyst-console-ui/src/workspace/workspaceRefreshContract.test.js",
-          "analyst-console-ui/src/components/GovernanceReviewQueue.test.jsx",
-          "analyst-console-ui/src/pages/AlertDetailsPage.test.jsx",
-          "analyst-console-ui/src/pages/FraudCaseDetailsPage.test.jsx",
-          "analyst-console-ui/src/pages/AlertsListPage.test.jsx",
-          "analyst-console-ui/src/workspace/WorkspaceDashboardShell.test.jsx",
-          "analyst-console-ui/src/workspace/WorkspaceDetailRouter.test.jsx",
-          "analyst-console-ui/src/workspace/AnalystWorkspaceContainer.test.jsx",
-          "analyst-console-ui/src/workspace/FraudTransactionWorkspaceContainer.test.jsx",
-          "analyst-console-ui/src/workspace/TransactionScoringWorkspaceContainer.test.jsx",
-          "analyst-console-ui/src/workspace/GovernanceWorkspaceContainer.test.jsx",
-          "analyst-console-ui/src/workspace/ReportsWorkspaceContainer.test.jsx",
-          "analyst-console-ui/src/workspace/WorkspaceContainerBoundary.test.jsx",
-          "analyst-console-ui/src/components/DetailHeader.test.jsx",
-          "analyst-console-ui/src/components/DetailStateBanner.test.jsx",
-          "analyst-console-ui/src/utils/idempotencyKey.test.js",
-          "analyst-console-ui/src/workspace/WorkspaceRouteRegistry.test.jsx",
-          "analyst-console-ui/src/workspace/WorkspaceRuntimes.test.jsx",
-          "analyst-console-ui/src/workspace/useWorkspaceRefreshNotice.test.js",
-          "analyst-console-ui/src/workspace/workspaceRuntimeResult.test.js",
-          "analyst-console-ui/src/workspace/ReportsWorkspaceContainer.test.jsx"
+          "analyst-console-ui/src/api/apiClientBoundary.test.ts",
+          "analyst-console-ui/src/auth/authProvider.test.ts",
+          "analyst-console-ui/src/api/alertsApi.test.ts",
+          "analyst-console-ui/src/workspace/workspaceDataHooks.test.ts",
+          "analyst-console-ui/src/workspace/useWorkspaceRoute.test.ts",
+          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueue.test.ts",
+          "analyst-console-ui/src/fraudCases/useFraudCaseWorkQueueSummary.test.ts",
+          "analyst-console-ui/src/App.test.tsx",
+          "analyst-console-ui/src/workspace/WorkspaceRuntimeProvider.test.tsx",
+          "analyst-console-ui/src/workspace/useWorkspaceCounters.test.ts",
+          "analyst-console-ui/src/workspace/useGovernanceAuditWorkflow.test.ts",
+          "analyst-console-ui/src/workspace/workspaceRefreshContract.test.ts",
+          "analyst-console-ui/src/components/GovernanceReviewQueue.test.tsx",
+          "analyst-console-ui/src/pages/AlertDetailsPage.test.tsx",
+          "analyst-console-ui/src/pages/FraudCaseDetailsPage.test.tsx",
+          "analyst-console-ui/src/pages/AlertsListPage.test.tsx",
+          "analyst-console-ui/src/workspace/WorkspaceDashboardShell.test.tsx",
+          "analyst-console-ui/src/workspace/WorkspaceDetailRouter.test.tsx",
+          "analyst-console-ui/src/workspace/AnalystWorkspaceContainer.test.tsx",
+          "analyst-console-ui/src/workspace/FraudTransactionWorkspaceContainer.test.tsx",
+          "analyst-console-ui/src/workspace/TransactionScoringWorkspaceContainer.test.tsx",
+          "analyst-console-ui/src/workspace/GovernanceWorkspaceContainer.test.tsx",
+          "analyst-console-ui/src/workspace/ReportsWorkspaceContainer.test.tsx",
+          "analyst-console-ui/src/workspace/WorkspaceContainerBoundary.test.tsx",
+          "analyst-console-ui/src/components/DetailHeader.test.tsx",
+          "analyst-console-ui/src/components/DetailStateBanner.test.tsx",
+          "analyst-console-ui/src/utils/idempotencyKey.test.ts",
+          "analyst-console-ui/src/workspace/WorkspaceRouteRegistry.test.tsx",
+          "analyst-console-ui/src/workspace/WorkspaceRuntimes.test.tsx",
+          "analyst-console-ui/src/workspace/useWorkspaceRefreshNotice.test.ts",
+          "analyst-console-ui/src/workspace/workspaceRuntimeResult.test.ts",
+          "analyst-console-ui/src/workspace/ReportsWorkspaceContainer.test.tsx"
         ]
       }
     ],
@@ -309,71 +309,71 @@ export const ciSuites = {
       {
         path: "analyst-console-ui/test-results/api-client-boundary-vitest.xml",
         required: [
-          "apiClientBoundary.test.js",
-          "authProvider.test.js",
-          "alertsApi.test.js",
-          "workspaceDataHooks.test.js",
-          "useWorkspaceRoute.test.js",
-          "useFraudCaseWorkQueue.test.js",
-          "useFraudCaseWorkQueueSummary.test.js",
-          "App.test.jsx"
+          "apiClientBoundary.test.ts",
+          "authProvider.test.ts",
+          "alertsApi.test.ts",
+          "workspaceDataHooks.test.ts",
+          "useWorkspaceRoute.test.ts",
+          "useFraudCaseWorkQueue.test.ts",
+          "useFraudCaseWorkQueueSummary.test.ts",
+          "App.test.tsx"
         ],
         forbidSkipped: true
       },
       {
         path: "analyst-console-ui/test-results/workspace-runtime-vitest.xml",
         required: [
-          "WorkspaceRuntimeProvider.test.jsx",
-          "useWorkspaceCounters.test.js",
-          "useGovernanceAuditWorkflow.test.js",
-          "workspaceRefreshContract.test.js",
-          "workspaceDataHooks.test.js",
-          "GovernanceReviewQueue.test.jsx",
-          "AlertDetailsPage.test.jsx",
-          "FraudCaseDetailsPage.test.jsx",
-          "AlertsListPage.test.jsx",
-          "App.test.jsx",
-          "alertsApi.test.js",
-          "apiClientBoundary.test.js"
+          "WorkspaceRuntimeProvider.test.tsx",
+          "useWorkspaceCounters.test.ts",
+          "useGovernanceAuditWorkflow.test.ts",
+          "workspaceRefreshContract.test.ts",
+          "workspaceDataHooks.test.ts",
+          "GovernanceReviewQueue.test.tsx",
+          "AlertDetailsPage.test.tsx",
+          "FraudCaseDetailsPage.test.tsx",
+          "AlertsListPage.test.tsx",
+          "App.test.tsx",
+          "alertsApi.test.ts",
+          "apiClientBoundary.test.ts"
         ],
         forbidSkipped: true
       },
       {
         path: "analyst-console-ui/test-results/workspace-detail-vitest.xml",
         required: [
-          "WorkspaceDashboardShell.test.jsx",
-          "WorkspaceDetailRouter.test.jsx",
-          "AnalystWorkspaceContainer.test.jsx",
-          "FraudTransactionWorkspaceContainer.test.jsx",
-          "TransactionScoringWorkspaceContainer.test.jsx",
-          "GovernanceWorkspaceContainer.test.jsx",
-          "ReportsWorkspaceContainer.test.jsx",
-          "WorkspaceContainerBoundary.test.jsx",
-          "DetailHeader.test.jsx",
-          "DetailStateBanner.test.jsx",
-          "idempotencyKey.test.js",
-          "AlertDetailsPage.test.jsx",
-          "FraudCaseDetailsPage.test.jsx"
+          "WorkspaceDashboardShell.test.tsx",
+          "WorkspaceDetailRouter.test.tsx",
+          "AnalystWorkspaceContainer.test.tsx",
+          "FraudTransactionWorkspaceContainer.test.tsx",
+          "TransactionScoringWorkspaceContainer.test.tsx",
+          "GovernanceWorkspaceContainer.test.tsx",
+          "ReportsWorkspaceContainer.test.tsx",
+          "WorkspaceContainerBoundary.test.tsx",
+          "DetailHeader.test.tsx",
+          "DetailStateBanner.test.tsx",
+          "idempotencyKey.test.ts",
+          "AlertDetailsPage.test.tsx",
+          "FraudCaseDetailsPage.test.tsx"
         ],
         forbidSkipped: true
       },
       {
         path: "analyst-console-ui/test-results/workspace-runtime-ownership-vitest.xml",
         required: [
-          "WorkspaceDashboardShell.test.jsx",
-          "WorkspaceRouteRegistry.test.jsx",
-          "WorkspaceRuntimes.test.jsx",
-          "workspaceRefreshContract.test.js",
-          "useWorkspaceRefreshNotice.test.js",
-          "workspaceRuntimeResult.test.js",
-          "useWorkspaceRoute.test.js",
-          "AlertsListPage.test.jsx",
-          "ReportsWorkspaceContainer.test.jsx",
-          "WorkspaceDetailRouter.test.jsx",
-          "WorkspaceContainerBoundary.test.jsx",
-          "AlertDetailsPage.test.jsx",
-          "FraudCaseDetailsPage.test.jsx",
-          "App.test.jsx"
+          "WorkspaceDashboardShell.test.tsx",
+          "WorkspaceRouteRegistry.test.tsx",
+          "WorkspaceRuntimes.test.tsx",
+          "workspaceRefreshContract.test.ts",
+          "useWorkspaceRefreshNotice.test.ts",
+          "workspaceRuntimeResult.test.ts",
+          "useWorkspaceRoute.test.ts",
+          "AlertsListPage.test.tsx",
+          "ReportsWorkspaceContainer.test.tsx",
+          "WorkspaceDetailRouter.test.tsx",
+          "WorkspaceContainerBoundary.test.tsx",
+          "AlertDetailsPage.test.tsx",
+          "FraudCaseDetailsPage.test.tsx",
+          "App.test.tsx"
         ],
         forbidSkipped: true
       }

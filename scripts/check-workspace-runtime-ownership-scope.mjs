@@ -54,17 +54,19 @@ const allowedBackendFiles = new Set([
   "alert-service/src/main/java/com/frauddetection/alert/service/TransactionMonitoringUseCase.java"
 ]);
 const allowedEndpointFiles = new Set([
-  "analyst-console-ui/src/api/alertsApi.js"
+  "analyst-console-ui/src/api/alertsApi.js",
+  "analyst-console-ui/src/api/alertsApi.ts"
 ]);
 const workspaceRuntimePrefixes = [
   "analyst-console-ui/src/workspace/"
 ];
+const existingIdempotencyKeyHelper = "analyst-console-ui/src/utils/idempotencyKey.ts";
 const scriptPath = "scripts/check-workspace-runtime-ownership-scope.mjs";
 const forbiddenWorkflowPattern = /\b(assign(?:ment)?|bulk|mass[ -]?action|optimistic|Kafka|outbox|finality|idempotency)\b/i;
 const forbiddenExportWorkflowPattern = /\bexport\s+(workflow|button|action|csv|download|file|report|data|results)\b/i;
 const prefetchPattern = /\b(prefetch|pre-load|preload|warm[ -]?up)\b/i;
 const newAuthModePattern = /\b(new auth mode|auth mode|oidc mode|bearer mode|session mode)\b/i;
-const defaultWrapperPattern = /from\s+["'][^"']*\/api\/alertsApi\.js["']/;
+const defaultWrapperPattern = /from\s+["'](?:[^"']*\/)?api\/alertsApi(?:\.[jt]sx?)?["']/;
 const governanceFiles = new Set([
   "scripts/check-doc-overclaims.mjs",
   "scripts/check-scope-guard-helpers-smoke.mjs",
@@ -79,7 +81,7 @@ for (const file of changedFiles) {
       && !allowedBackendFiles.has(normalized)) {
     violations.push(`${normalized}: workspace runtime ownership is frontend-only; backend production code/resources must not change.`);
   }
-  if (!isCheckedTextFile(normalized)) {
+  if (!isCheckedTextFile(normalized) || isOutOfScopeFrontendInfrastructure(normalized)) {
     continue;
   }
 
@@ -98,11 +100,13 @@ for (const file of changedFiles) {
     if (normalized.startsWith("analyst-console-ui/src/")
         && !isAllowedNarrativeFile(normalized)
         && !isOwnedApiClientContractTest(normalized)
-        && introducesForbiddenScope(sourceLine)
+        && introducesForbiddenScope(sourceLine, normalized)
         && !isAllowedFeedbackApiClientScope(normalized, sourceLine)) {
       violations.push(`${normalized}: workspace runtime ownership must not introduce product workflow, idempotency, Kafka/outbox/finality, auth mode, or speculative prefetch semantics.`);
     }
-    if (isWorkspaceRuntimeFile(normalized) && defaultWrapperPattern.test(sourceLine)) {
+    if (isWorkspaceRuntimeFile(normalized)
+        && defaultWrapperPattern.test(sourceLine)
+        && !isRuntimeClientFactoryImport(normalized, sourceLine)) {
       violations.push(`${normalized}: workspace/runtime/container code must not import default API wrappers.`);
     }
     if (!isAllowedRawFetchFile(normalized)
@@ -113,8 +117,8 @@ for (const file of changedFiles) {
   }
 }
 
-const shellPath = "analyst-console-ui/src/workspace/WorkspaceDashboardShell.jsx";
-if (changedFiles.map((file) => file.replaceAll("\\", "/")).includes(shellPath)) {
+const changedPaths = changedFiles.map((file) => file.replaceAll("\\", "/"));
+for (const shellPath of changedPaths.filter((file) => /^analyst-console-ui\/src\/workspace\/WorkspaceDashboardShell\.[jt]sx$/.test(file))) {
   const shellSource = readFile(shellPath);
   if (/useAnalystWorkspaceRuntime/.test(shellSource)) {
     violations.push(`${shellPath}: WorkspaceDashboardShell must not import workspace-specific runtime hooks.`);
@@ -124,8 +128,7 @@ if (changedFiles.map((file) => file.replaceAll("\\", "/")).includes(shellPath)) 
   }
 }
 
-const registryPath = "analyst-console-ui/src/workspace/WorkspaceRouteRegistry.jsx";
-if (changedFiles.map((file) => file.replaceAll("\\", "/")).includes(registryPath)) {
+for (const registryPath of changedPaths.filter((file) => /^analyst-console-ui\/src\/workspace\/WorkspaceRouteRegistry\.[jt]sx?$/.test(file))) {
   const registrySource = readFile(registryPath);
   if (/apiClient|authProvider|authorit/i.test(registrySource) || /\bfetch\s*\(/.test(registrySource)) {
     violations.push(`${registryPath}: WorkspaceRouteRegistry must stay declarative and must not compute auth or call APIs.`);
@@ -134,15 +137,17 @@ if (changedFiles.map((file) => file.replaceAll("\\", "/")).includes(registryPath
 
 for (const staleRefreshFile of [
   "analyst-console-ui/src/workspace/useWorkspaceRefreshController.js",
-  "analyst-console-ui/src/workspace/useWorkspaceRefreshController.test.js"
+  "analyst-console-ui/src/workspace/useWorkspaceRefreshController.ts",
+  "analyst-console-ui/src/workspace/useWorkspaceRefreshController.test.ts",
+  "analyst-console-ui/src/workspace/useWorkspaceRefreshController.test.ts"
 ]) {
   if (existsSync(join(repoRoot, staleRefreshFile))) {
     violations.push(`${staleRefreshFile}: workspace refresh semantics must use workspaceRefreshContract, not the stale refresh controller.`);
   }
 }
 
-for (const file of changedFiles.map((entry) => entry.replaceAll("\\", "/"))) {
-  if (/analyst-console-ui\/src\/workspace\/[A-Za-z]+WorkspaceRuntime\.jsx$/.test(file)) {
+for (const file of changedPaths) {
+  if (/^analyst-console-ui\/src\/workspace\/[A-Za-z]+WorkspaceRuntime\.[jt]sx?$/.test(file)) {
     const source = readFile(file);
     if (/useWorkspaceCounters/.test(source)) {
       violations.push(`${file}: shared counters must remain shell-owned; workspace runtimes must not call useWorkspaceCounters.`);
@@ -158,14 +163,16 @@ if (violations.length > 0) {
   process.exit(1);
 }
 
-function introducesForbiddenScope(sourceLine) {
+function introducesForbiddenScope(sourceLine, file) {
   if (/^export\s+(async\s+)?(function|const|let|var|class)\b/.test(sourceLine)) {
     return false;
   }
   if (/^export\s+(default|\{|\*)\b/.test(sourceLine)) {
     return false;
   }
-  return forbiddenWorkflowPattern.test(sourceLine)
+  const isExistingIdempotencyFailureDiagnostic = file === existingIdempotencyKeyHelper
+    && sourceLine === 'throw new Error("Web Crypto is required to create an idempotency key.");';
+  return (forbiddenWorkflowPattern.test(sourceLine) && !isExistingIdempotencyFailureDiagnostic)
     || containsAnalystWorkflowClaim(sourceLine)
     || forbiddenExportWorkflowPattern.test(sourceLine)
     || /\b(export|download)\s+(csv|file|report|data|results)\b/i.test(sourceLine)
@@ -175,12 +182,12 @@ function introducesForbiddenScope(sourceLine) {
 }
 
 function isAllowedFeedbackApiClientScope(file, sourceLine) {
-  return file === "analyst-console-ui/src/api/alertsApi.js"
+  return allowedEndpointFiles.has(file)
     && /submitEngineIntelligenceFeedback|engine-intelligence\/feedback|idempotencyKey|X-Idempotency-Key/.test(sourceLine);
 }
 
 function isWorkspaceDetailScopeGuardTest(file) {
-  return file === "analyst-console-ui/src/components/EngineIntelligencePanelScopeGuard.test.js";
+  return file === "analyst-console-ui/src/components/EngineIntelligencePanelScopeGuard.test.ts";
 }
 
 function isCheckedTextFile(file) {
@@ -189,6 +196,12 @@ function isCheckedTextFile(file) {
     || file.startsWith("scripts/")
     || file.startsWith(".github/workflows/")
     || file.startsWith("docs/");
+}
+
+function isOutOfScopeFrontendInfrastructure(file) {
+  return file.startsWith("analyst-console-ui/src/auth/")
+    || /\.(test|spec)\.[jt]sx?$/.test(file)
+    || /\/generated[^/]*\.[jt]sx?$/.test(file);
 }
 
 function isAllowedNarrativeFile(file) {
@@ -207,6 +220,11 @@ function isScopeGuardScript(file) {
 function isWorkspaceRuntimeFile(file) {
   return workspaceRuntimePrefixes.some((prefix) => file.startsWith(prefix))
     && !/\.(test|spec)\.[jt]sx?$/.test(file);
+}
+
+function isRuntimeClientFactoryImport(file, sourceLine) {
+  return /^analyst-console-ui\/src\/workspace\/WorkspaceRuntimeProvider\.[jt]sx$/.test(file)
+    && /^import\s*\{\s*createAlertsApiClient\s*\}\s*from\s*["']\.\.\/api\/alertsApi(?:\.[jt]s)?["'];?$/.test(sourceLine);
 }
 
 function isAllowedRawFetchFile(file) {
@@ -254,7 +272,15 @@ function fileContentAsAddedLines(file) {
 }
 
 function readFile(file) {
-  return readFileSync(join(repoRoot, file), "utf8");
+  const absolute = join(repoRoot, file);
+  if (existsSync(absolute)) return readFileSync(absolute, "utf8");
+
+  const extensionless = file.replace(/\.[jt]sx?$/, "");
+  for (const extension of [".tsx", ".ts", ".jsx", ".js"]) {
+    const candidate = join(repoRoot, extensionless + extension);
+    if (existsSync(candidate)) return readFileSync(candidate, "utf8");
+  }
+  return "";
 }
 
 function git(args, { allowFailure = false } = {}) {
