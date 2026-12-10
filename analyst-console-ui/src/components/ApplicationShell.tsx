@@ -56,9 +56,19 @@ export function ApplicationShell({
   return (
     <div className={`appFrame${sidebarCollapsed ? " appFrameSidebarCollapsed" : ""}`}>
       <aside className="appSidebar" aria-label="Primary navigation panel">
-        <a className="appSidebarBrand" href="/" onClick={(event) => { event.preventDefault(); navigateTo("analyst"); }}>
-          <span className="brandMark" aria-hidden="true">FDP</span>
-          {!sidebarCollapsed && <span className="appSidebarBrandCopy"><strong>Fraud Detection Platform</strong><small>Bank fraud operations</small></span>}
+        <a
+          className="appSidebarBrand"
+          href="/"
+          aria-label="Fraud Detection Platform home"
+          onClick={(event) => { event.preventDefault(); navigateTo("analyst"); }}
+        >
+          <span className="brandMark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 3 20 6v5c0 5-3.4 8.2-8 10-4.6-1.8-8-5-8-10V6z" />
+              <path d="m8.5 12 2.2 2.2 4.8-4.8" />
+            </svg>
+          </span>
+          {!sidebarCollapsed && <span className="appSidebarBrandCopy"><strong>Fraud Detection<br />Platform</strong><small>Bank fraud operations</small></span>}
         </a>
         <button
           className="appSidebarCollapse"
@@ -67,7 +77,9 @@ export function ApplicationShell({
           aria-expanded={!sidebarCollapsed}
           onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
         >
-          <span aria-hidden="true">{sidebarCollapsed ? "›" : "‹"}</span>
+          <svg className="appSidebarCollapseIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {sidebarCollapsed ? <path d="m9 5 7 7-7 7" /> : <path d="m15 5-7 7 7 7" />}
+          </svg>
           {!sidebarCollapsed && <span>Collapse</span>}
         </button>
         <WorkspaceNavigation workspacePage={workspacePage} workspaceRoutes={workspaceRoutes} collapsed={sidebarCollapsed} onWorkspaceChange={navigateTo} />
@@ -86,8 +98,11 @@ export function ApplicationShell({
           </button>
           <nav className="appBreadcrumbs" aria-label="Breadcrumb">
             <ol>
-              <li><a href={currentRoute?.href ?? "/"} onClick={(event) => { event.preventDefault(); navigateTo(workspacePage); }}>{activeLabel}</a></li>
-              {detailTitle ? <li aria-current="page">{detailTitle}</li> : null}
+              <li><a href="/" onClick={(event) => { event.preventDefault(); navigateTo("analyst"); }}>Fraud Detection Platform</a></li>
+              {detailTitle ? <>
+                <li><a href={currentRoute?.href ?? "/"} onClick={(event) => { event.preventDefault(); navigateTo(workspacePage); }}>{activeLabel}</a></li>
+                <li aria-current="page">{detailTitle}</li>
+              </> : null}
             </ol>
           </nav>
           <div className="topbarActions">

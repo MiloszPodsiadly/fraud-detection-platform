@@ -190,6 +190,27 @@ describe("api client boundary", () => {
     })).not.toThrow();
   });
 
+  it("keeps BFF session endpoints inside auth bootstrap while rejecting other frontend routes", () => {
+    expect(() => runScopeGuard({
+      API_CLIENT_SCOPE_BASE: "refs/heads/does-not-exist-api-client",
+      API_CLIENT_SCOPE_CHANGED_FILES: "analyst-console-ui/src/auth/authProvider.ts"
+    })).not.toThrow();
+
+    const fixtureDirectory = mkdtempSync(join(process.cwd(), "src/auth/auth-scope-fixture-"));
+    const fixtureFile = join(fixtureDirectory, "unexpected-endpoint.ts");
+    const changedFile = relative(join(process.cwd(), ".."), fixtureFile).replaceAll("\\", "/");
+    writeFileSync(fixtureFile, "export const endpoint = fetch('/api/v1/admin/export');\n");
+    try {
+      const failure = captureScopeFailure({
+        API_CLIENT_SCOPE_BASE: "refs/heads/does-not-exist-api-client",
+        API_CLIENT_SCOPE_CHANGED_FILES: changedFile
+      });
+      expect(failure).toContain(`${changedFile}: endpoint URL strings must stay inside the API client boundary`);
+    } finally {
+      rmSync(fixtureDirectory, { recursive: true, force: true });
+    }
+  });
+
   it("allows ES module exports while blocking product export workflows in the runtime scope guard", () => {
     const script = readFileSync(join(process.cwd(), "../scripts/check-workspace-runtime-scope.mjs"), "utf8");
 
@@ -251,6 +272,37 @@ describe("api client boundary", () => {
     expect(failure).toContain("workspace runtime ownership is frontend-only; backend production code/resources must not change.");
   });
 
+  it("resolves legacy JSX paths to their migrated TSX runtime sources", () => {
+    expect(() => runScopeGuard({
+      WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_BASE: "refs/heads/does-not-exist-runtime-ownership",
+      WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES: [
+        "analyst-console-ui/src/workspace/WorkspaceDashboardShell.jsx",
+        "analyst-console-ui/src/workspace/PolicySecurityWorkspaceRuntime.jsx"
+      ].join(",")
+    }, "runtimeOwnership")).not.toThrow();
+  });
+
+  it("keeps the existing pure idempotency key helper while rejecting new workspace workflow semantics", () => {
+    expect(() => runScopeGuard({
+      WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_BASE: "refs/heads/does-not-exist-runtime-ownership",
+      WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES: "analyst-console-ui/src/utils/idempotencyKey.ts"
+    }, "runtimeOwnership")).not.toThrow();
+
+    const fixtureDirectory = mkdtempSync(join(process.cwd(), "src/workspace/runtime-ownership-scope-fixture-"));
+    const fixtureFile = join(fixtureDirectory, "NewWorkflow.tsx");
+    const changedFile = relative(join(process.cwd(), ".."), fixtureFile).replaceAll("\\", "/");
+    writeFileSync(fixtureFile, "export function NewWorkflow() {\n  const semantics = 'idempotency key workflow';\n  return semantics;\n}\n");
+    try {
+      const failure = captureScopeFailure({
+        WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_BASE: "refs/heads/does-not-exist-runtime-ownership",
+        WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES: changedFile
+      }, "runtimeOwnership");
+      expect(failure).toContain(`${changedFile}: workspace runtime ownership must not introduce`);
+    } finally {
+      rmSync(fixtureDirectory, { recursive: true, force: true });
+    }
+  });
+
   it("keeps workspace domain checks on UI code while reviewing security tooling by path", () => {
     const securityFiles = [
       "scripts/security/evidence/resolve-workflow-artifacts.mjs",
@@ -271,6 +323,15 @@ describe("api client boundary", () => {
     expect(() => runScopeGuard({
       WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES: apiClientBoundaryTest
     }, "runtimeOwnership")).not.toThrow();
+    for (const [changedFilesVariable, version] of [
+      ["WORKSPACE_RUNTIME_SCOPE_CHANGED_FILES", "workspaceRuntime"],
+      ["WORKSPACE_DETAIL_SCOPE_CHANGED_FILES", "workspaceDetail"],
+      ["WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES", "runtimeOwnership"]
+    ]) {
+      expect(() => runScopeGuard({
+        [changedFilesVariable]: "analyst-console-ui/src/auth/authProvider.ts"
+      }, version)).not.toThrow();
+    }
 
     const fixtureDirectory = mkdtempSync(join(process.cwd(), "../scripts/workspace-scope-fixture-"));
     const fixtureFile = join(fixtureDirectory, "unknown-feature-script.mjs");

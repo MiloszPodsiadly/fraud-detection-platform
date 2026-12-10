@@ -6,11 +6,11 @@ import { EMPTY_WORK_QUEUE_SUMMARY, parseWorkQueueSummary } from "./workQueueCont
 import type { WorkQueueSummary } from "./workQueueContracts.js";
 
 type SummaryOwner = ReturnType<typeof useFraudCaseReadOwner<"getFraudCaseWorkQueueSummary">>;
-type SummaryState = { summary: WorkQueueSummary } & (
+type SummaryState = { summary: WorkQueueSummary; hasLoaded: boolean } & (
   | { status: "idle" | "loading" | "ready"; error: null }
   | { status: "failed"; error: unknown }
 );
-const INITIAL_READ = { summary: EMPTY_WORK_QUEUE_SUMMARY, status: "idle", error: null } as const;
+const INITIAL_READ = { summary: EMPTY_WORK_QUEUE_SUMMARY, hasLoaded: false, status: "idle", error: null } as const;
 
 export function useFraudCaseWorkQueueSummary(options: FraudCaseReadOptions<"getFraudCaseWorkQueueSummary"> = {}) {
   const owner = useFraudCaseReadOwner("getFraudCaseWorkQueueSummary", options);
@@ -53,7 +53,7 @@ export function useFraudCaseWorkQueueSummary(options: FraudCaseReadOptions<"getF
       if (!summary) {
         throw new Error("The fraud case summary response is malformed.");
       }
-      setState({ owner, read: { summary, status: "ready", error: null } });
+      setState({ owner, read: { summary, hasLoaded: true, status: "ready", error: null } });
     } catch (error) {
       if (!isCurrent() || isAbortError(error)) {
         return;
@@ -78,6 +78,7 @@ export function useFraudCaseWorkQueueSummary(options: FraudCaseReadOptions<"getF
   const current = state.owner === owner ? state.read : INITIAL_READ;
   return {
     summary: current.summary,
+    hasLoaded: current.hasLoaded,
     isLoading: owner.active && (state.owner !== owner || current.status === "loading"),
     error: current.error,
     retry: loadSummary

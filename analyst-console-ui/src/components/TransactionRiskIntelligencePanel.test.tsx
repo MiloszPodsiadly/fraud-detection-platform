@@ -85,7 +85,7 @@ describe("TransactionRiskIntelligencePanel", () => {
     expect(within(summary).getByText("0.91")).toBeInTheDocument();
     expect(within(summary).getByText("Alert recommendation flag")).toBeInTheDocument();
     expect(within(summary).getByText("Review recommended")).toBeInTheDocument();
-    expect(screen.getByText("alertRecommended is a scored transaction field, not a final payment decision.")).toBeInTheDocument();
+    expect(screen.getByText("The score is a normalized risk-severity signal, not a calibrated fraud probability. The alert recommendation is a scored transaction field, not a final payment decision.")).toBeInTheDocument();
   });
 
   it("renders missing transaction timestamps as unavailable", () => {
@@ -98,7 +98,38 @@ describe("TransactionRiskIntelligencePanel", () => {
     renderPanel();
 
     const summary = screen.getByRole("region", { name: "Transaction Summary" });
-    expect(within(summary).getAllByText("Not available")).toHaveLength(2);
+    expect(within(summary).getByText("Transaction event time").parentElement).toHaveTextContent("Not available");
+    expect(within(summary).getByText("Scored at").parentElement).toHaveTextContent("Not available");
+  });
+
+  it("keeps zero score and zero amount distinct from missing evidence", () => {
+    useScoredTransactionDetail.mockReturnValue({
+      detail: availableDetail({ fraudScore: 0, transactionAmount: { amount: 0, currency: "PLN" } }),
+      isLoading: false,
+      error: null
+    });
+
+    renderPanel();
+
+    const summary = screen.getByRole("region", { name: "Transaction Summary" });
+    expect(within(summary).getByText("0.00")).toBeInTheDocument();
+    expect(within(summary).getByText("Transaction amount").parentElement).toHaveTextContent(/0/);
+    expect(within(summary).getByText("Transaction amount").parentElement).not.toHaveTextContent("Not supplied");
+  });
+
+  it("links to the exact scoring occurrence and exposes its full token in technical evidence", () => {
+    const token = "c".repeat(64);
+    useScoredTransactionDetail.mockReturnValue({ detail: availableDetail({ scoringOccurrenceToken: token }), isLoading: false, error: null });
+
+    renderPanel();
+
+    const navigation = screen.getByRole("navigation", { name: "Transaction investigation sections" });
+    expect(within(navigation).getByRole("link", { name: "Evidence" })).toHaveAttribute(
+      "href",
+      "#transaction-risk-intelligence-txn-available-1-evidence"
+    );
+    fireEvent.click(screen.getByText("Inspect technical evidence"));
+    expect(screen.getByText(token)).toBeInTheDocument();
   });
 
   it.each([

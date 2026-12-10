@@ -6,6 +6,33 @@ import { WORKSPACE_DETAIL_RUNTIME_STATE } from "../workspace/workspaceRuntimeSta
 import { AlertDetailsPage } from "./AlertDetailsPage.jsx";
 
 describe("AlertDetailsPage", () => {
+  it("organizes alert data into investigation sections without changing decision ownership", async () => {
+    const alertId = "alert-with-a-long-identifier-1234567890";
+    const apiClient = {
+      getAlert: vi.fn().mockResolvedValue({
+        ...alertDetails(alertId, "High amount activity"),
+        fraudScore: 0,
+        reasonCodes: ["HIGH_AMOUNT_ACTIVITY"],
+        merchantInfo: { merchantName: "Example Merchant", merchantId: "merchant-123", merchantCategoryCode: "5411" }
+      }),
+      getAssistantSummary: vi.fn().mockResolvedValue(summary("summary-current"))
+    };
+    render(page({ alertId, apiClient }));
+
+    expect(await screen.findByRole("navigation", { name: "Alert investigation sections" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Risk explanation" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Transaction context" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Evidence" })).toBeInTheDocument();
+    expect(screen.getByText("An alert is an investigation signal. It does not confirm fraud or make a payment decision.")).toBeInTheDocument();
+    expect(screen.getByText("HIGH_AMOUNT_ACTIVITY")).toBeInTheDocument();
+    expect(screen.getAllByText(alertId).length).toBeGreaterThan(0);
+    expect(screen.getByText("0.00", { selector: ".metricCard strong" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("href", "#alert-review");
+    expect(screen.getByRole("complementary", { name: "Alert decision actions" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Analyst decision" })).toBeInTheDocument();
+  });
+
   it("ignores stale alert detail response after alertId changes", async () => {
     const firstAlert = deferred();
     const secondAlert = deferred();
@@ -155,6 +182,7 @@ describe("AlertDetailsPage", () => {
 
     expect(await screen.findByText(/Refresh alert detail successfully before submitting a decision/)).toBeInTheDocument();
     expect(screen.getByText("Decision action unavailable: refresh required")).toBeInTheDocument();
+    expect(screen.getByText("Refresh alert details successfully before submitting a decision.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Submit decision" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Submit decision" }));
     expect(apiClient.submitAnalystDecision).toHaveBeenCalledTimes(1);

@@ -7,6 +7,8 @@ import { LoadingPanel } from "../components/LoadingPanel.jsx";
 import { PaginationControls } from "../components/PaginationControls.jsx";
 import { TransactionMonitorTable } from "../components/TransactionMonitorTable.jsx";
 import type { ScoredTransactionPage, TransactionRequest } from "../workspace/useScoredTransactionStream.jsx";
+import type { WorkspaceRefreshCoordinatorState } from "../workspace/workspaceRefreshCoordinator.js";
+import { formatTimestamp } from "../utils/intlFormatting.js";
 
 const INITIAL_FILTER_REQUEST: TransactionRequest = {
   page: 0, size: 25, query: "", riskLevel: "ALL", status: "ALL"
@@ -37,6 +39,8 @@ interface TransactionScoringWorkspacePageProps {
   error: unknown;
   onRetry?: () => void;
   liveUpdateControl?: ReactNode;
+  liveUpdateState?: WorkspaceRefreshCoordinatorState;
+  lastSuccessfulAt?: string | null;
   onTransactionFiltersChange?: (request: TransactionRequest) => void;
   onOpenTransaction?: (transactionId: string, scoringOccurrenceToken: string) => void;
   onTransactionPageChange: (page: number) => void;
@@ -54,6 +58,8 @@ export function TransactionScoringWorkspacePage({
   error,
   onRetry,
   liveUpdateControl,
+  liveUpdateState,
+  lastSuccessfulAt,
   onTransactionFiltersChange = () => {},
   onOpenTransaction,
   onTransactionPageChange,
@@ -82,6 +88,21 @@ export function TransactionScoringWorkspacePage({
           </button>
         </div>
       </div>
+
+      {canRead && (
+        <dl className="transactionStreamContext" aria-label="Transaction stream context">
+          <div>
+            <dt>Last successful refresh</dt>
+            <dd>{lastSuccessfulAt
+              ? formatTimestamp(lastSuccessfulAt) ?? "Unavailable"
+              : isLoading ? "Loading" : error ? "No successful refresh" : "Not yet loaded"}</dd>
+          </div>
+          <div>
+            <dt>Automatic updates</dt>
+            <dd>{liveUpdateLabel(liveUpdateState)}</dd>
+          </div>
+        </dl>
+      )}
 
       {!canRead && (
         <EmptyState title="Transaction reads unavailable" message="Transaction read access is not available in this runtime." />
@@ -133,6 +154,15 @@ export function TransactionScoringWorkspacePage({
       )}
     </section>
   );
+}
+
+function liveUpdateLabel(state?: WorkspaceRefreshCoordinatorState): string {
+  if (!state) return "Not configured";
+  if (state.halted) return "Stopped after a permanent response";
+  if (state.paused) return "Paused by analyst";
+  if (state.suspensionReason === "hidden") return "Paused while this tab is hidden";
+  if (state.suspensionReason === "offline") return "Paused while offline";
+  return "Active";
 }
 
 interface TransactionMonitorFiltersProps {

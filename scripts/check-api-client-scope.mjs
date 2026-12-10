@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,6 +36,7 @@ const allowedEndpointFiles = new Set([
   "analyst-console-ui/src/api/alertsApi.js",
   "analyst-console-ui/src/api/alertsApi.ts"
 ]);
+const allowedAuthBootstrapEndpoints = new Set(["/api/v1/session", "/bff/logout"]);
 
 for (const file of changedFiles) {
   const normalized = file.replaceAll("\\", "/");
@@ -51,12 +53,14 @@ for (const file of changedFiles) {
   if (!normalized.startsWith("analyst-console-ui/src/") || /\.(test|spec)\.[jt]sx?$/.test(normalized)) {
     continue;
   }
-  const diff = usingExplicitChangedFiles ? "" : git(["diff", "--unified=0", `${diffBase()}...HEAD`, "--", normalized]);
+  const diff = usingExplicitChangedFiles
+    ? fileContentAsAddedLines(normalized)
+    : git(["diff", "--unified=0", `${diffBase()}...HEAD`, "--", normalized]);
   for (const line of diff.split(/\r?\n/).filter((entry) => entry.startsWith("+") && !entry.startsWith("+++"))) {
-    if (!allowedEndpointFiles.has(normalized) && /["']\/(?:api|governance|system|bff)\//.test(line)) {
+    if (!allowedEndpointFiles.has(normalized) && containsUnapprovedEndpoint(normalized, line)) {
       violations.push(`${normalized}: endpoint URL strings must stay inside the API client boundary`);
     }
-    if (/\b(bulk|assign(?:ment)?|mass action)\b/i.test(line)) {
+    if (/\b(bulk|assign(?:ment)?|mass action)\b/i.test(withoutLocationNavigation(line))) {
       violations.push(`${normalized}: API client scope must not introduce export/bulk/assignment workflows`);
     }
   }
@@ -92,6 +96,26 @@ function resolveChangedFiles() {
 
 function diffBase() {
   return process.env.API_CLIENT_SCOPE_BASE || `origin/${process.env.GITHUB_BASE_REF || "master"}`;
+}
+
+function containsUnapprovedEndpoint(file, line) {
+  const endpointPaths = [...line.matchAll(/["'](\/(?:api|governance|system|bff)\/[^"']*)["']/g)]
+    .map((match) => match[1]);
+  if (endpointPaths.length === 0) return false;
+  const authBootstrapFile = file === "analyst-console-ui/src/auth/authProvider.ts"
+    || file === "analyst-console-ui/src/auth/authProvider.js";
+  return endpointPaths.some((path) => !(authBootstrapFile && allowedAuthBootstrapEndpoints.has(path)));
+}
+
+function withoutLocationNavigation(line) {
+  return line.replace(/\b(?:window|globalThis)\.location\.assign\s*\([^)]*\)/g, "");
+}
+
+function fileContentAsAddedLines(file) {
+  const absolute = join(repoRoot, file);
+  return existsSync(absolute)
+    ? readFileSync(absolute, "utf8").split(/\r?\n/).map((line) => `+${line}`).join("\n")
+    : "";
 }
 
 function assertRefExists(ref) {

@@ -4,6 +4,7 @@ import { AlertDetailsPage } from "../pages/AlertDetailsPage.jsx";
 import { AlertReadOnlyContextPage } from "../pages/AlertReadOnlyContextPage.jsx";
 import { FraudCaseDetailsPage } from "../pages/FraudCaseDetailsPage.jsx";
 import { TransactionRiskIntelligencePanel } from "../components/TransactionRiskIntelligencePanel.jsx";
+import { InvestigationLayout } from "../components/InvestigationLayout.jsx";
 import { AccessDeniedPanel } from "../components/SecurityStatePanels.jsx";
 import { isScoringOccurrenceToken } from "../transactions/transactionOccurrence.js";
 import { transactionRiskIntelligencePanelId } from "../transactions/transactionRiskIntelligencePanelId.js";
@@ -122,7 +123,7 @@ export function WorkspaceDetailRouter({
       });
     }
     return (
-      <section className="detailsLayout pageEnter">
+      <InvestigationLayout className="pageEnter" variant="full-width">
         <div className="panel detailsMain">
           <div className="panelHeader">
             <div>
@@ -141,7 +142,7 @@ export function WorkspaceDetailRouter({
             panelId={transactionRiskIntelligencePanelId(selectedScoredTransactionId)}
           />
         </div>
-      </section>
+      </InvestigationLayout>
     );
   }
 
@@ -257,19 +258,20 @@ interface BridgeStateProps {
 
 function renderBridgeState({ title, message, onBack }: BridgeStateProps) {
   return (
-    <section className="detailsLayout pageEnter">
+    <InvestigationLayout className="pageEnter" variant="full-width">
       <div className="panel detailsMain">
         <EmptyState title={title} message={message} />
         <button className="secondaryButton" type="button" onClick={onBack}>
           Back
         </button>
       </div>
-    </section>
+    </InvestigationLayout>
   );
 }
 
 function workspaceLabelFor(workspacePage: WorkspaceKey): string {
   const labels: Record<WorkspaceKey, string> = {
+    operationsOverview: "Operations Overview",
     analyst: "Fraud Case",
     fraudTransaction: "Fraud Transaction",
     transactionScoring: "Transaction Scoring",

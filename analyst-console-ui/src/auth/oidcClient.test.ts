@@ -1,7 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createOidcClient, createOidcClientSettings, isOidcCallbackPath } from "./oidcClient.js";
 
 describe("oidcClient", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    window.sessionStorage.clear();
+  });
+
   it("builds code-flow settings from Vite env values", () => {
     expect(createOidcClientSettings({
       VITE_OIDC_AUTHORITY: " http://localhost:8086/realms/fraud-detection ",
@@ -81,4 +86,49 @@ describe("oidcClient", () => {
     expect(isOidcCallbackPath("/auth/callback")).toBe(true);
     expect(isOidcCallbackPath("/")).toBe(false);
   });
+
+  it("preserves only known same-application workspace context for the post-login return", async () => {
+    window.history.replaceState({}, "", "/?workspace=transaction-scoring&transactionId=txn-42&scoringOccurrenceToken=occ-7&access_token=secret");
+    const { client } = createRedirectClient();
+
+    await client.beginLogin();
+    window.history.replaceState({}, "", "/auth/callback?code=private-code&state=private-state");
+
+    expect(client.consumeLoginReturnPath())
+      .toBe("/?workspace=transaction-scoring&transactionId=txn-42&scoringOccurrenceToken=occ-7");
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it.each(["//attacker.example/path", "https://attacker.example/path", "/auth/callback?code=secret"]) (
+    "rejects an unsafe or callback return path: %s",
+    (returnPath) => {
+      const { client } = createRedirectClient();
+      window.sessionStorage.setItem("fdp.oidc.return-path", returnPath);
+
+      expect(client.consumeLoginReturnPath()).toBeNull();
+      expect(window.sessionStorage.length).toBe(0);
+    }
+  );
 });
+
+function createRedirectClient() {
+  const signinRedirect = vi.fn().mockResolvedValue(undefined);
+  const client = createOidcClient({
+    settings: {
+      authority: "https://identity.example.test/realm",
+      client_id: "analyst-console-ui",
+      redirect_uri: "http://localhost:5173/auth/callback",
+      post_logout_redirect_uri: "http://localhost:5173/",
+      scope: "openid profile email",
+      response_type: "code"
+    },
+    loadOidcSdk: async () => ({
+      UserManager: function UserManager() {
+        this.removeUser = vi.fn().mockResolvedValue(undefined);
+        this.signinRedirect = signinRedirect;
+      },
+      WebStorageStateStore: function WebStorageStateStore() {}
+    })
+  });
+  return { client, signinRedirect };
+}

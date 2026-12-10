@@ -7,22 +7,23 @@ import {
   isInvalidWorkQueueCursorError
 } from "../fraudCases/workQueueState.js";
 import type { WorkQueue, WorkQueueRequest } from "../fraudCases/workQueueState.js";
+import type { WorkQueueSummary } from "../fraudCases/workQueueContracts.js";
 import type { HTMLAttributes } from "react";
+import { formatCount, formatTimestamp } from "../utils/intlFormatting.js";
 import { WorkQueueActiveChips } from "./fraudCaseWorkQueue/WorkQueueActiveChips.jsx";
 import { WorkQueueCards } from "./fraudCaseWorkQueue/WorkQueueCards.jsx";
 import { WorkQueueErrorPanel } from "./fraudCaseWorkQueue/WorkQueueErrorPanel.jsx";
 import { WorkQueueFilters } from "./fraudCaseWorkQueue/WorkQueueFilters.jsx";
 import { WorkQueueFooter } from "./fraudCaseWorkQueue/WorkQueueFooter.jsx";
-import { WorkQueueStageStats } from "./fraudCaseWorkQueue/WorkQueueStageStats.jsx";
+import { WorkQueueStatusStats } from "./fraudCaseWorkQueue/WorkQueueStatusStats.jsx";
 import { WorkQueueTable } from "./fraudCaseWorkQueue/WorkQueueTable.jsx";
 
-interface WorkQueueStages {
-  unstarted: number;
-  inProgress: number;
-  readyToSubmit: number;
-}
-
 interface FraudCaseWorkQueuePanelProps {
+  summary: WorkQueueSummary;
+  hasSummary: boolean;
+  summaryLoading: boolean;
+  summaryError: unknown;
+  onRetrySummary: () => void;
   queue: WorkQueue;
   request: WorkQueueRequest;
   draftRequest: WorkQueueRequest;
@@ -42,6 +43,11 @@ interface FraudCaseWorkQueuePanelProps {
 }
 
 export function FraudCaseWorkQueuePanel({
+  summary,
+  hasSummary,
+  summaryLoading,
+  summaryError,
+  onRetrySummary,
   queue,
   request,
   draftRequest,
@@ -61,9 +67,9 @@ export function FraudCaseWorkQueuePanel({
 }: FraudCaseWorkQueuePanelProps) {
   const items = dedupeByCaseId(queue.content || []);
   const [filtersExpanded, setFiltersExpanded] = useState(true);
+  const [loadedCaseSearch, setLoadedCaseSearch] = useState("");
   const alertPanelRef = useRef<HTMLDivElement>(null);
   const invalidCursor = isInvalidWorkQueueCursorError(error);
-  const stages = workQueueStages(items);
   const activeFilters = activeFilterLabels(request);
   const appliedSortLabel = sortLabelFor(request.sort);
   const effectiveDraft = draftRequest || initialFraudCaseWorkQueueRequest();
@@ -71,8 +77,23 @@ export function FraudCaseWorkQueuePanel({
     () => !sameEditableRequest(effectiveDraft, editableWorkQueueRequest(request)),
     [effectiveDraft, request]
   );
+  const normalizedLoadedCaseSearch = loadedCaseSearch.trim().toLocaleLowerCase();
+  const visibleItems = normalizedLoadedCaseSearch
+    ? items.filter((item) => `${item.caseNumber ?? ""} ${item.caseId}`.toLocaleLowerCase().includes(normalizedLoadedCaseSearch))
+    : items;
   const hasInvalidFilters = Boolean(validationError);
   const hasDuplicateWarning = warning?.type === "DUPLICATE_SLICE" || (queue.duplicateCaseIds || []).length > 0;
+  const globalSummaryValue = hasSummary
+    ? formatCount(summary.totalFraudCases)
+    : summaryLoading ? "Loading" : summaryError ? "Unavailable" : "Not requested";
+  const generatedAt = formatTimestamp(summary.generatedAt);
+  const snapshotConsistency = !hasSummary
+    ? null
+    : summary.snapshotConsistentWithWorkQueue === true
+      ? "Snapshot is consistent with the queue."
+      : summary.snapshotConsistentWithWorkQueue === false
+        ? "Snapshot is not consistent with the queue."
+        : "Snapshot consistency was not provided.";
 
   useEffect(() => {
     const status = readErrorStatus(error);
@@ -88,6 +109,20 @@ export function FraudCaseWorkQueuePanel({
           <p className="eyebrow">Fraud cases</p>
           <h2 id="fraud-case-work-queue-title" {...headingProps}>Fraud Case Work Queue</h2>
           <p className="sectionCopy">Read-only investigator queue. Counts reflect loaded cases only.</p>
+          <div className="workQueueGlobalSummary" aria-label="Global fraud case snapshot">
+            <strong>{globalSummaryValue}</strong>
+            <span>{hasSummary && summaryError ? "Last successful global snapshot" : "Global point-in-time cases"}</span>
+            <small>
+              Distinct from the loaded work queue.
+              {snapshotConsistency ? ` ${snapshotConsistency}` : " Snapshot consistency is not available yet."}
+              {generatedAt ? ` Generated ${generatedAt}.` : ""}
+            </small>
+            {Boolean(summaryError) && !summaryLoading && (
+              <button className="secondaryButton compactButton" type="button" onClick={onRetrySummary}>
+                Retry global count
+              </button>
+            )}
+          </div>
         </div>
         <div className="workQueueHeaderActions">
           <button
@@ -106,7 +141,25 @@ export function FraudCaseWorkQueuePanel({
         </div>
       </div>
 
-      <WorkQueueStageStats stages={stages} />
+      <WorkQueueStatusStats items={items} />
+
+      <div className="workQueueLocalSearch">
+        <label>
+          Search loaded cases
+          <input
+            type="search"
+            value={loadedCaseSearch}
+            onChange={(event) => setLoadedCaseSearch(event.currentTarget.value)}
+            placeholder="Case number or case ID"
+            autoComplete="off"
+          />
+        </label>
+        {normalizedLoadedCaseSearch && (
+          <p role="status" aria-live="polite">
+            Showing {visibleItems.length} of {items.length} loaded cases. Search covers only cases already loaded in this queue view.
+          </p>
+        )}
+      </div>
 
       <div className="workQueueFilterShell">
         <div className="workQueueToolbar workQueueFilterHeader">
@@ -177,8 +230,8 @@ export function FraudCaseWorkQueuePanel({
 
       {!Boolean(error) && (
         <>
-          <WorkQueueTable items={items} isLoading={isLoading} onOpenCase={onOpenCase} />
-          <WorkQueueCards items={items} isLoading={isLoading} onOpenCase={onOpenCase} />
+          <WorkQueueTable items={visibleItems} isLoading={isLoading} onOpenCase={onOpenCase} />
+          <WorkQueueCards items={visibleItems} isLoading={isLoading} onOpenCase={onOpenCase} />
           <WorkQueueFooter
             hasNext={queue.hasNext}
             isLoading={isLoading}
@@ -189,19 +242,6 @@ export function FraudCaseWorkQueuePanel({
       )}
     </section>
   );
-}
-
-function workQueueStages(items: WorkQueue["content"]): WorkQueueStages {
-  return items.reduce((stages, item) => {
-    if (item.status === "RESOLVED" || item.status === "CLOSED") {
-      stages.readyToSubmit += 1;
-    } else if (item.assignedInvestigatorId || item.status === "IN_REVIEW" || item.status === "ESCALATED") {
-      stages.inProgress += 1;
-    } else {
-      stages.unstarted += 1;
-    }
-    return stages;
-  }, { unstarted: 0, inProgress: 0, readyToSubmit: 0 });
 }
 
 function readErrorStatus(error: unknown): number | undefined {

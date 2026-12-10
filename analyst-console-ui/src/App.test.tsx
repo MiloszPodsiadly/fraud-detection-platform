@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,6 +59,7 @@ const {
         completeLoginCallback: vi.fn(),
         beginLogin: vi.fn(),
         beginLogout: vi.fn(),
+        consumeLoginReturnPath: vi.fn(() => null),
         hasLoginConfiguration: () => true,
         getRequestHeaders: () => ({})
       }
@@ -139,18 +140,11 @@ vi.mock("./auth/authProvider.js", () => ({
 }));
 
 vi.mock("./auth/oidcClient.js", () => ({
-  isOidcCallbackPath: () => callbackPath.value
+  isOidcCallbackPath: () => callbackPath.value && window.location.pathname === "/auth/callback"
 }));
 
 import App from "./App.jsx";
 import { normalizeSession } from "./auth/session.js";
-
-function expectOverviewMetricValue(label: string, value: string | number) {
-  const overview = screen.getByRole("region", { name: "Workspace overview metrics" });
-  const metricLabel = within(overview).getByText(label, { selector: "dt" });
-  const metricValue = metricLabel.parentElement?.querySelector("dd");
-  expect(metricValue?.textContent).toBe(String(value));
-}
 
 describe("App", () => {
   beforeEach(() => {
@@ -202,14 +196,15 @@ describe("App", () => {
       completeLoginCallback,
       beginLogin: vi.fn(),
       beginLogout: vi.fn(),
+      consumeLoginReturnPath: vi.fn(() => null),
       hasLoginConfiguration: () => true,
       getRequestHeaders: () => ({})
     };
   });
 
   it("handles the dedicated OIDC callback path before loading active workspace and navigation counters", async () => {
+    window.history.replaceState({}, "", "/auth/callback");
     completeLoginCallback.mockImplementation(async () => {
-      callbackPath.value = false;
       return {
         userId: "subject-1",
         roles: ["ANALYST"],
@@ -223,18 +218,23 @@ describe("App", () => {
     providerState.value = {
       ...providerState.value,
       getSessionState: (session) => ({ status: session?.userId ? "authenticated" : "unauthenticated" }),
+      consumeLoginReturnPath: vi.fn(() => "/?workspace=transaction-scoring"),
       getRequestHeaders: () => ({ Authorization: "Bearer callback-token" })
     };
 
     render(<App />);
 
     await waitFor(() => expect(completeLoginCallback).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1));
-    expect(listAlerts).toHaveBeenCalledWith({ page: 0, size: 1 }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
-    expect(listFraudCaseWorkQueue).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(listScoredTransactions).toHaveBeenCalledTimes(1));
+    expect(providerState.value.consumeLoginReturnPath).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe("?workspace=transaction-scoring");
+    expect(await screen.findByRole("heading", { name: "Transaction scoring stream" })).toBeInTheDocument();
+    expect(getFraudCaseWorkQueueSummary).not.toHaveBeenCalled();
+    expect(listAlerts).not.toHaveBeenCalled();
+    expect(listFraudCaseWorkQueue).not.toHaveBeenCalled();
     expect(listScoredTransactions).toHaveBeenCalledWith({
       page: 0,
-      size: 1,
+      size: 25,
       query: "",
       riskLevel: "ALL",
       status: "ALL"
@@ -242,7 +242,7 @@ describe("App", () => {
   });
 
   it("clears a selected detail when the OIDC callback changes the active account", async () => {
-    window.history.replaceState({}, "", "/?alertId=previous-account-alert");
+    window.history.replaceState({}, "", "/auth/callback?alertId=previous-account-alert");
     const previousAccount = {
       ...authenticatedSession(),
       userId: "analyst-account-a",
@@ -252,7 +252,6 @@ describe("App", () => {
     callbackPath.value = true;
     completeLoginCallback.mockImplementation(() => new Promise((resolve) => {
       setTimeout(() => {
-        callbackPath.value = false;
         resolve({
           ...authenticatedSession(),
           userId: "analyst-account-b",
@@ -293,11 +292,100 @@ describe("App", () => {
     render(<App />);
 
     await waitFor(() => expect(refreshSession).toHaveBeenCalledTimes(1));
-    expect(await screen.findAllByText("The provider session expired or no longer has a usable access token.")).toHaveLength(2);
+    expect(await screen.findByRole("heading", { name: "Your session has expired" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in again with OIDC" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
     expect(listAlerts).not.toHaveBeenCalled();
     expect(listFraudCaseWorkQueue).not.toHaveBeenCalled();
     expect(getFraudCaseWorkQueueSummary).not.toHaveBeenCalled();
     expect(listScoredTransactions).not.toHaveBeenCalled();
+  });
+
+  it("shows a dedicated sign-in page without protected shell content for an unauthenticated provider", async () => {
+    callbackPath.value = false;
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Sign in to continue" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in with OIDC" })).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: "Color theme" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Transactions" })).not.toBeInTheDocument();
+    expect(listAlerts).not.toHaveBeenCalled();
+    expect(listFraudCaseWorkQueue).not.toHaveBeenCalled();
+    expect(getFraudCaseWorkQueueSummary).not.toHaveBeenCalled();
+    expect(listScoredTransactions).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with OIDC" }));
+    expect(providerState.value.beginLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps protected content hidden while the initial identity check is pending", async () => {
+    callbackPath.value = false;
+    const pendingSession = deferred();
+    refreshSession.mockReturnValue(pendingSession.promise);
+
+    render(<App />);
+
+    expect(screen.getByRole("heading", { name: "Checking your sign-in" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Transactions" })).not.toBeInTheDocument();
+    expect(listAlerts).not.toHaveBeenCalled();
+
+    pendingSession.resolve({ userId: "", roles: [], extraAuthorities: [], authorities: [] });
+    expect(await screen.findByRole("heading", { name: "Sign in to continue" })).toBeInTheDocument();
+  });
+
+  it("shows safe provider recovery when session bootstrap fails", async () => {
+    callbackPath.value = false;
+    refreshSession.mockRejectedValue(new Error("access_token=must-not-render"));
+
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "We couldn't verify your sign-in" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check sign-in again" })).toBeInTheDocument();
+    expect(screen.queryByText(/access_token|must-not-render/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
+    expect(listAlerts).not.toHaveBeenCalled();
+  });
+
+  it("does not offer provider sign-in when required configuration is missing", async () => {
+    callbackPath.value = false;
+    providerState.value = {
+      ...providerState.value,
+      hasLoginConfiguration: () => false
+    };
+
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Sign in to continue" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign-in is not configured" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Ask your administrator to configure the identity provider");
+    expect(listAlerts).not.toHaveBeenCalled();
+  });
+
+  it("keeps provider startup errors generic and retryable", async () => {
+    callbackPath.value = false;
+    providerState.value.beginLogin.mockRejectedValue(new Error("authorization_code=must-not-render"));
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in with OIDC" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The sign-in redirect could not be started");
+    expect(screen.queryByText(/authorization_code|must-not-render/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in with OIDC" })).toBeEnabled();
+  });
+
+  it("does not expose callback error details or protected content", async () => {
+    window.history.replaceState({}, "", "/auth/callback");
+    completeLoginCallback.mockRejectedValue(new Error("code=private-response&state=secret"));
+
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Sign-in wasn't completed" })).toBeInTheDocument();
+    expect(screen.queryByText(/private-response|secret/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in again with OIDC" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
+    expect(listAlerts).not.toHaveBeenCalled();
   });
 
   it("loads analyst workspace data once after an authenticated oidc bootstrap without flipping the session badge back to loading", async () => {
@@ -320,20 +408,14 @@ describe("App", () => {
 
     await waitFor(() => expect(refreshSession).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1));
-    expect(listAlerts).toHaveBeenCalledWith({ page: 0, size: 1 }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(listFraudCaseWorkQueue).toHaveBeenCalledTimes(1);
-    expect(listScoredTransactions).toHaveBeenCalledWith({
-      page: 0,
-      size: 1,
-      query: "",
-      riskLevel: "ALL",
-      status: "ALL"
-    }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(listAlerts).not.toHaveBeenCalled();
+    expect(listScoredTransactions).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
     expect(screen.queryByText("Loading session state...")).not.toBeInTheDocument();
   });
 
-  it("recreates the api client when auth material refreshes for the same session identity", async () => {
+  it("creates the api client only after bootstrap supplies current auth material for the same identity", async () => {
     callbackPath.value = false;
     const initialSession = authenticatedSession();
     const refreshedSession = authenticatedSession();
@@ -355,14 +437,14 @@ describe("App", () => {
     await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1));
     const authenticatedClientCreations = createAlertsApiClient.mock.calls
       .filter(([options]) => options.session?.userId === "subject-1");
-    expect(authenticatedClientCreations.length).toBeGreaterThanOrEqual(2);
+    expect(authenticatedClientCreations).toHaveLength(1);
     expect(authenticatedClientCreations.at(-1)[0].session.userId).toBe(refreshedSession.userId);
     expect(authenticatedClientCreations.at(-1)[0].session.roles).toEqual(refreshedSession.roles);
     expect(new Set(authenticatedClientCreations.at(-1)[0].session.authorities))
       .toEqual(new Set(normalizeSession(refreshedSession).authorities));
   });
 
-  it("marks workspace counters degraded when one counter fails without hiding successful counters", async () => {
+  it("keeps fraud case queue failures scoped to the active workspace", async () => {
     callbackPath.value = false;
     refreshSession.mockResolvedValue(authenticatedSession());
     providerState.value = {
@@ -370,16 +452,17 @@ describe("App", () => {
       getSessionState: () => ({ status: "authenticated" }),
       getRequestHeaders: () => ({ Authorization: "Bearer token-1" })
     };
-    listAlerts.mockRejectedValue(new Error("alerts counter unavailable"));
-    listScoredTransactions.mockResolvedValue({ content: [], totalElements: 9, totalPages: 1, page: 0, size: 25, totalElementsCapped: false });
+    listFraudCaseWorkQueue.mockRejectedValue(new Error("queue read unavailable"));
 
     render(<App />);
 
-    expect(await screen.findByText("Some workspace counters are temporarily unavailable.")).toBeInTheDocument();
-    expectOverviewMetricValue("Transactions", 9);
+    expect(await screen.findByRole("heading", { name: "Unable to load work queue" })).toBeInTheDocument();
+    expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1);
+    expect(listAlerts).not.toHaveBeenCalled();
+    expect(listScoredTransactions).not.toHaveBeenCalled();
   });
 
-  it("clears degraded counter state on session boundary reset", async () => {
+  it("clears the active fraud case error state on session boundary reset", async () => {
     callbackPath.value = false;
     refreshSession.mockResolvedValue(authenticatedSession());
     providerState.value = {
@@ -388,15 +471,14 @@ describe("App", () => {
       getRequestHeaders: () => ({ Authorization: "Bearer token-1" }),
       beginLogout: vi.fn().mockResolvedValue(undefined)
     };
-    listAlerts.mockRejectedValue(new Error("alerts counter unavailable"));
-    listScoredTransactions.mockResolvedValue({ content: [], totalElements: 9, totalPages: 1, page: 0, size: 25, totalElementsCapped: false });
+    listFraudCaseWorkQueue.mockRejectedValue(new Error("queue read unavailable"));
 
     render(<App />);
 
-    expect(await screen.findByText("Some workspace counters are temporarily unavailable.")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Unable to load work queue" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
 
-    await waitFor(() => expect(screen.queryByText("Some workspace counters are temporarily unavailable.")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Unable to load work queue" })).not.toBeInTheDocument());
   });
 
   it("clears stale detail selection across session boundary before loading detail data", async () => {
@@ -587,6 +669,7 @@ describe("App", () => {
 
     await waitFor(() => expect(refreshSession).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("link", { name: "Model evidence" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Model Card & artifact evidence" }));
     expect(await screen.findByRole("heading", { name: "Model Card" })).toBeInTheDocument();
     await waitFor(() => expect(getCurrentModelCard).toHaveBeenCalledTimes(1));
     expect(getCurrentShadowPerformanceSummary).not.toHaveBeenCalled();
@@ -729,7 +812,7 @@ describe("App", () => {
     expect(screen.queryByRole("heading", { name: "Session required" })).not.toBeInTheDocument();
   });
 
-  it("loads the global fraud case counter when transaction scoring is the initial workspace", async () => {
+  it("keeps fraud case reads off the transaction scoring workspace", async () => {
     callbackPath.value = false;
     window.history.replaceState({}, "", "/?workspace=transaction-scoring");
     refreshSession.mockResolvedValue(authenticatedSession());
@@ -744,8 +827,7 @@ describe("App", () => {
     render(<App />);
 
     expect(await screen.findByText("txn-visible")).toBeInTheDocument();
-    await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1));
-    expectOverviewMetricValue("Global fraud cases", 47);
+    expect(getFraudCaseWorkQueueSummary).not.toHaveBeenCalled();
     expect(listFraudCaseWorkQueue).not.toHaveBeenCalled();
   });
 
@@ -764,15 +846,16 @@ describe("App", () => {
     render(<App />);
 
     expect(await screen.findByText("txn-visible")).toBeInTheDocument();
-    await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1));
+    expect(getFraudCaseWorkQueueSummary).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("link", { name: "Global fraud cases" }));
 
-    await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(2));
-    expectOverviewMetricValue("Global fraud cases", 47);
+    await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1));
+    expect(listFraudCaseWorkQueue).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Global fraud case snapshot")).toHaveTextContent("47");
   });
 
-  it("keeps the global fraud case counter available after switching away without retrying the hidden work queue", async () => {
+  it("stops fraud case reads after switching away and refreshes only the active workspace", async () => {
     callbackPath.value = false;
     refreshSession.mockResolvedValue(authenticatedSession());
     providerState.value = {
@@ -786,13 +869,13 @@ describe("App", () => {
     render(<App />);
 
     await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1));
+    expect(listFraudCaseWorkQueue).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("link", { name: "Transactions" }));
     expect(await screen.findByText("txn-visible")).toBeInTheDocument();
-    await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(2));
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 
     await waitFor(() => expect(transactionStreamRequestCount()).toBe(2));
-    expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(2);
+    expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1);
     expect(listFraudCaseWorkQueue).toHaveBeenCalledTimes(1);
   });
 

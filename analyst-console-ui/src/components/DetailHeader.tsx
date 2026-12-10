@@ -54,10 +54,10 @@ export function DetailHeader({
         </nav>
         <h2 id={headingId} ref={headingRef} tabIndex={-1}>{title}</h2>
         <dl className="detailHeaderMeta">
-          <div><dt>Entity ID</dt><dd><code>{entityId || "Unknown"}</code></dd></div>
+          <div><dt>Entity ID</dt><dd><code className="detailEntityId">{entityId || "Unknown"}</code></dd></div>
           {status && <div><dt>Status</dt><dd><span className="statusPill">{status}</span></dd></div>}
           {actionState && <div><dt>Actions</dt><dd>{actionState}</dd></div>}
-          {lastLoadedAt && <div><dt>Last successful load</dt><dd>{formatDateTime(lastLoadedAt)}</dd></div>}
+          {lastLoadedAt && <div><dt>Last successful load</dt><dd><time dateTime={lastLoadedAt}>{formatDateTime(lastLoadedAt)}</time></dd></div>}
         </dl>
       </div>
       {riskLevel ? <RiskBadge riskLevel={riskLevel} /> : null}

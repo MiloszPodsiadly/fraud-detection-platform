@@ -59,7 +59,7 @@ export function SessionBadge({ session, sessionState, authProvider, onSessionCha
   const modeLabel = authenticated
     ? provider.authenticatedModeLabel
     : stateModeLabel(lifecycleState, provider);
-  const modeSummary = provider.kind === "demo" ? "Demo auth mode" : "Provider-backed mode";
+  const modeSummary = provider.kind === "demo" ? "Demo provider" : "Configured identity provider";
 
   async function startOidcLogin() {
     if (typeof provider.beginLogin !== "function") {
@@ -170,7 +170,7 @@ function SessionDetailsPanel({ session, sessionState, provider, onSessionChange 
     ? authenticatedDescription(roleSummary, authorityCount, provider)
     : getSessionStateDescription({ status: lifecycleState }, provider);
   const modeLabel = authenticated ? provider.authenticatedModeLabel : stateModeLabel(lifecycleState, provider);
-  const modeSummary = provider.kind === "demo" ? "Demo auth mode" : "Provider-backed mode";
+  const modeSummary = provider.kind === "demo" ? "Demo provider" : "Configured identity provider";
 
   function changeRole(event: ChangeEvent<HTMLSelectElement>) {
     if (!provider.supportsSessionEditing) {

@@ -22,14 +22,14 @@ export interface WorkQueueSummary {
   totalFraudCases: number;
   generatedAt: CanonicalUtcTimestamp | null;
   scope: "GLOBAL_FRAUD_CASES";
-  snapshotConsistentWithWorkQueue: boolean;
+  snapshotConsistentWithWorkQueue: boolean | null;
 }
 
 export const EMPTY_WORK_QUEUE_SUMMARY: WorkQueueSummary = {
   totalFraudCases: 0,
   generatedAt: null,
   scope: "GLOBAL_FRAUD_CASES",
-  snapshotConsistentWithWorkQueue: false
+  snapshotConsistentWithWorkQueue: null
 };
 
 const TEXT_FIELDS: readonly QueueTextField[] = [
@@ -72,7 +72,7 @@ export function parseWorkQueueSummary(value: unknown): WorkQueueSummary | null {
     totalFraudCases: value.totalFraudCases,
     generatedAt: generatedAt ?? null,
     scope: EMPTY_WORK_QUEUE_SUMMARY.scope,
-    snapshotConsistentWithWorkQueue: snapshotConsistentWithWorkQueue ?? false
+    snapshotConsistentWithWorkQueue: snapshotConsistentWithWorkQueue ?? null
   };
 }
 

@@ -15,6 +15,7 @@ const registrySource = readFileSync(resolve(dirname(fileURLToPath(import.meta.ur
 describe("WorkspaceRouteRegistry", () => {
   it("contains every workspace route with declarative metadata", () => {
     const expectedOrder = [
+      "operationsOverview",
       "transactionScoring",
       "fraudTransaction",
       "suspiciousTransactions",
@@ -56,6 +57,7 @@ describe("WorkspaceRouteRegistry", () => {
 
   it("references only known runtime capability keys", () => {
     const knownCapabilityKeys = new Set([
+      "canReadOperationsOverview",
       "canReadFraudCases",
       "canReadAlerts",
       "canReadTransactions",

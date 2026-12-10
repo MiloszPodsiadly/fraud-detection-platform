@@ -9,6 +9,8 @@ import { ErrorState } from "../components/ErrorState.jsx";
 import { EngineIntelligencePanel } from "../components/EngineIntelligencePanel.jsx";
 import { FraudCaseEvidenceSummarySection } from "../components/FraudCaseEvidenceSummarySection.jsx";
 import { FraudCaseEvidenceTimelineSection } from "../components/FraudCaseEvidenceTimelineSection.jsx";
+import { InvestigationLayout } from "../components/InvestigationLayout.jsx";
+import { InvestigationTableViewport } from "../components/InvestigationPresentation.jsx";
 import { FraudCaseReadSurfaceLayout } from "../components/FraudCaseReadSurfaceLayout.jsx";
 import { LoadingPanel } from "../components/LoadingPanel.jsx";
 import { RiskBadge } from "../components/RiskBadge.jsx";
@@ -316,7 +318,7 @@ export function FraudCaseDetailsPage({
 
   return (
     <div className="pageEnter">
-      <div className="detailsLayout">
+      <InvestigationLayout variant="decision-rail">
         <section className="panel detailsMain">
           <DetailHeader
             title={fraudCase.suspicionType || "Fraud case"}
@@ -346,10 +348,10 @@ export function FraudCaseDetailsPage({
             </div>
             <div className="metricCard">
               <strong>{fraudCase.transactions?.length || 0}</strong>
-              <span>Grouped transfers</span>
+              <span>Transactions</span>
             </div>
             <div className="metricCard">
-              <strong>{fraudCase.aggregationWindow}</strong>
+              <strong>{formatAggregationWindow(fraudCase.aggregationWindow)}</strong>
               <span>Aggregation window</span>
             </div>
             <div className="metricCard">
@@ -378,7 +380,7 @@ export function FraudCaseDetailsPage({
                 <h2>Grouped transactions</h2>
               </div>
             </div>
-            <div className="tableWrap">
+            <InvestigationTableViewport label="Grouped fraud case transactions">
               <table className="alertTable">
                 <thead>
                   <tr>
@@ -464,11 +466,11 @@ export function FraudCaseDetailsPage({
                   })}
                 </tbody>
               </table>
-            </div>
+            </InvestigationTableViewport>
           </section>
         </section>
 
-        <aside className="panel decisionRail">
+        <aside className="panel decisionRail" aria-label="Fraud case decision actions">
           <p className="eyebrow">Decision</p>
           <h2>Update case</h2>
           {!canUpdateCase && (
@@ -545,7 +547,7 @@ export function FraudCaseDetailsPage({
             </dl>
           </div>
         </aside>
-      </div>
+      </InvestigationLayout>
     </div>
   );
 }
@@ -600,14 +602,25 @@ function isCurrentMutation(
 }
 
 function formatPln(value: unknown): string {
-  if (value === null || value === undefined) {
-    return "N/A";
-  }
+  const amount = typeof value === "number" ? value : Number.NaN;
+  if (!Number.isFinite(amount)) return "Not available";
 
   return new Intl.NumberFormat(undefined, {
     style: "currency",
     currency: "PLN"
-  }).format(Number(value));
+  }).format(amount);
+}
+
+function formatAggregationWindow(value: unknown): string {
+  if (typeof value !== "string") return "Not available";
+  const match = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/.exec(value);
+  if (!match || !match.slice(1).some(Boolean)) return "Not available";
+  const [, hours, minutes, seconds] = match;
+  const parts: string[] = [];
+  if (hours) parts.push(`${hours} hr`);
+  if (minutes) parts.push(`${minutes} min`);
+  if (seconds) parts.push(`${seconds} sec`);
+  return parts.join(" ");
 }
 
 const CASE_STATUSES_WITH_OPEN: readonly FraudCaseStatus[] = [

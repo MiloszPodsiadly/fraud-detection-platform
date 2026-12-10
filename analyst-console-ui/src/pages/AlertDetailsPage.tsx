@@ -6,12 +6,14 @@ import type { AlertSummary } from "../workspace/useAlertQueue.js";
 import { isAbortError } from "../api/alertsApi.js";
 import { AUTHORITIES, hasAuthority } from "../auth/session.js";
 import { AnalystDecisionForm } from "../components/AnalystDecisionForm.jsx";
+import { AlertScoringEvidence, ReasonCodeReference } from "../components/AlertScoringEvidence.jsx";
 import { AssistantSummaryPanel } from "../components/AssistantSummaryPanel.jsx";
 import { DetailHeader } from "../components/DetailHeader.jsx";
 import { DetailStateBanner } from "../components/DetailStateBanner.jsx";
 import { EmptyState } from "../components/EmptyState.jsx";
 import { ErrorState } from "../components/ErrorState.jsx";
-import { JsonInspector } from "../components/JsonInspector.jsx";
+import { InvestigationLayout } from "../components/InvestigationLayout.jsx";
+import { EvidenceFields, InvestigationSection, InvestigationSectionNavigation } from "../components/InvestigationPresentation.jsx";
 import { LoadingPanel } from "../components/LoadingPanel.jsx";
 import { PermissionNotice } from "../components/SecurityStatePanels.jsx";
 import { TransactionSummary } from "../components/TransactionSummary.jsx";
@@ -234,9 +236,16 @@ export function AlertDetailsPage({
     hasAlert: Boolean(alert)
   });
   const decisionDisabled = isLoading || detailState === "stale" || Boolean(error && !alert);
+  const decisionDisabledReason = detailState === "stale"
+    ? "Refresh alert details successfully before submitting a decision."
+    : isLoading
+      ? "Alert details are loading. Decision submission is unavailable until the current record is ready."
+      : error && !alert
+        ? "Alert details could not be loaded. Retry the read before submitting a decision."
+        : undefined;
 
   return (
-    <section className="detailsLayout pageEnter">
+    <InvestigationLayout className="pageEnter" variant="decision-rail">
       <div className="panel detailsMain">
         {isLoading && <LoadingPanel label="Loading alert details..." />}
         {!isLoading && canReadAlert !== true && (
@@ -294,65 +303,89 @@ export function AlertDetailsPage({
               onRetry={loadAlert}
               retryLabel={`Retry alert ${alert.alertId} detail`}
             />
-            <p className="muted">
-              Created {formatDateTime(alert.createdAt)} with correlation ID{" "}
-              <code>{alert.correlationId}</code>
-            </p>
             {!isWorkspaceDetailRuntimeAvailable(normalizedAlertSummaryRuntimeState) && !alertSummary && (
               <DetailStateBanner
                 state="runtime-not-ready"
                 message="Alert queue summary is not mounted for this workspace; detail data is loaded directly from the alert service."
               />
             )}
+            <InvestigationSectionNavigation label="Alert investigation sections" items={[
+              { id: "alert-overview", label: "Overview" },
+              { id: "alert-risk", label: "Risk explanation" },
+              { id: "alert-transaction", label: "Transaction context" },
+              { id: "alert-evidence", label: "Evidence" },
+              { id: "alert-review", label: "Review" }
+            ]} />
 
-            <div className="metricGrid">
-              <Metric label="Fraud score" value={formatScore(alert.fraudScore)} />
-              <Metric label="Status" value={alert.alertStatus} />
-              <Metric label="Customer" value={alert.customerId} />
-              <Metric label="Transaction" value={alert.transactionId} />
-            </div>
+            <InvestigationSection
+              id="alert-overview"
+              title="Overview"
+              eyebrow="Alert investigation"
+              description="An alert is an investigation signal. It does not confirm fraud or make a payment decision."
+            >
+              <div className="metricGrid">
+                <Metric label="Fraud score" value={formatScore(alert.fraudScore)} />
+                <Metric label="Recorded risk" value={alert.riskLevel} />
+                <Metric label="Operational status" value={alert.alertStatus} />
+                <Metric label="Customer" value={alert.customerId} />
+                <Metric label="Transaction" value={alert.transactionId} />
+              </div>
+              <EvidenceFields items={[
+                { label: "Alert ID", value: identifierValue(alert.alertId) },
+                { label: "Event time", value: formatDateTime(alert.alertTimestamp) },
+                { label: "Created at", value: formatDateTime(alert.createdAt) },
+                { label: "Correlation ID", value: identifierValue(alert.correlationId) }
+              ]} />
+            </InvestigationSection>
 
-            <TransactionSummary alert={alert} />
+            <InvestigationSection
+              id="alert-risk"
+              title="Risk explanation"
+              eyebrow="Recorded reasons and decision history"
+              description="Reason codes describe the alert payload. An analyst decision and a case outcome remain separate records."
+            >
+              <div className="splitGrid">
+                <section className="subPanel">
+                  <h3>Reason codes</h3>
+                  <ReasonCodeReference reasonCodes={alert.reasonCodes || []} />
+                </section>
 
-            <div className="splitGrid">
-              <section className="subPanel">
-                <h3>Reason codes</h3>
-                <div className="tagList">
-                  {(alert.reasonCodes || []).map((reason) => (
-                    <span className="tag" key={reason}>{reason}</span>
-                  ))}
-                  {(!alert.reasonCodes || alert.reasonCodes.length === 0) && (
-                    <span className="muted">No reason codes supplied.</span>
-                  )}
-                </div>
-              </section>
+                <section className="subPanel">
+                  <h3>Analyst decision record</h3>
+                  <dl className="kvList">
+                    <div><dt>Alert status</dt><dd>{alert.alertStatus || "Unknown"}</dd></div>
+                    <div><dt>Alert event time</dt><dd>{formatDateTime(alert.alertTimestamp)}</dd></div>
+                    <div><dt>Analyst decision</dt><dd>{alert.analystDecision || "Pending"}</dd></div>
+                    <div><dt>Analyst</dt><dd>{alert.analystId || "Unassigned"}</dd></div>
+                    <div><dt>Decision recorded at</dt><dd>{formatDateTime(alert.decidedAt)}</dd></div>
+                  </dl>
+                </section>
+              </div>
+            </InvestigationSection>
 
-              <section className="subPanel">
-                <h3>Decision state</h3>
-                <dl className="kvList">
-                  <div><dt>Status</dt><dd>{alert.alertStatus || "Unknown"}</dd></div>
-                  <div><dt>Alert timestamp</dt><dd>{formatDateTime(alert.alertTimestamp)}</dd></div>
-                  <div><dt>Decision</dt><dd>{alert.analystDecision || "Pending"}</dd></div>
-                  <div><dt>Analyst</dt><dd>{alert.analystId || "Unassigned"}</dd></div>
-                  <div><dt>Decided at</dt><dd>{formatDateTime(alert.decidedAt)}</dd></div>
-                </dl>
-              </section>
-            </div>
+            <InvestigationSection id="alert-transaction" title="Transaction context" eyebrow="Fields supplied with this alert">
+              <TransactionSummary alert={alert} />
+            </InvestigationSection>
 
-            <AssistantSummaryPanel
-              summary={assistantSummary}
-              isLoading={isAssistantLoading}
-              error={assistantError}
-              onRetry={loadAssistantSummary}
-            />
-
-            <JsonInspector title="Feature snapshot" value={recordOrNull(alert.featureSnapshot)} />
-            <JsonInspector title="Score details" value={recordOrNull(alert.scoreDetails)} />
+            <InvestigationSection
+              id="alert-evidence"
+              title="Evidence"
+              eyebrow="Alert-linked evidence"
+              description="Assistant summary and technical evidence are shown only for this authorized alert read."
+            >
+              <AssistantSummaryPanel
+                summary={assistantSummary}
+                isLoading={isAssistantLoading}
+                error={assistantError}
+                onRetry={loadAssistantSummary}
+              />
+              <AlertScoringEvidence featureSnapshot={alert.featureSnapshot} scoreDetails={alert.scoreDetails} />
+            </InvestigationSection>
           </>
         )}
       </div>
 
-      <aside className="panel decisionRail">
+      <aside className="panel decisionRail" id="alert-review" aria-label="Alert decision actions">
         {canSubmitDecision ? (
           <AnalystDecisionForm
             alertId={alertId}
@@ -360,6 +393,7 @@ export function AlertDetailsPage({
             apiClient={apiClient}
             canSubmit
             disabled={decisionDisabled}
+            disabledReason={decisionDisabledReason}
             summary={alert || alertSummary}
             onSubmitted={handleDecisionSubmitted}
           />
@@ -371,7 +405,7 @@ export function AlertDetailsPage({
           />
         )}
       </aside>
-    </section>
+    </InvestigationLayout>
   );
 }
 
@@ -409,12 +443,19 @@ function alertDetailFailureState(error: unknown, currentAlert: AlertDetails | nu
 }
 
 function Metric({ label, value }: { label: string; value: unknown }) {
+  const displayValue = (typeof value === "string" || typeof value === "number") && value !== ""
+    ? value
+    : "Unknown";
   return (
     <div className="metricCard">
       <span>{label}</span>
-      <strong>{typeof value === "string" || typeof value === "number" ? value || "Unknown" : "Unknown"}</strong>
+      <strong>{displayValue}</strong>
     </div>
   );
+}
+
+function identifierValue(value: string | null | undefined) {
+  return value ? <code className="investigationIdentifier">{value}</code> : null;
 }
 
 function isCurrentAssistantRequest(
@@ -459,8 +500,4 @@ function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (isRecord(error) && typeof error.message === "string") return error.message;
   return "The request could not be completed.";
-}
-
-function recordOrNull(value: unknown): Record<string, unknown> | null {
-  return isRecord(value) ? value : null;
 }

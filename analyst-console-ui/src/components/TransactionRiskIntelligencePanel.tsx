@@ -4,7 +4,7 @@ import { createAlertsApiClient } from "../api/alertsApi.js";
 import type { EngineComparison, EngineDiagnosticSignal, EngineResult, EngineWarning } from "../engineIntelligence/engineIntelligenceContractTypes.js";
 import type { ScoredTransactionDetail } from "../transactions/transactionDetailContract.js";
 import type { FraudFeedbackLabel } from "../transactions/fraudFeedbackValidation.js";
-import { formatDateTime, formatScore } from "../utils/format.js";
+import { formatAmount, formatDateTime, formatScore } from "../utils/format.js";
 import { AnalystRecommendationPanel } from "./AnalystRecommendationPanel.jsx";
 import {
   BoundedEngineResultsView,
@@ -20,6 +20,7 @@ import { transactionRiskIntelligencePanelId } from "../transactions/transactionR
 import { isScoringOccurrenceToken } from "../transactions/transactionOccurrence.js";
 import { merchantDisplayValue } from "../transactions/merchantDisplay.js";
 import { alertRecommendationPresentation } from "../transactions/alertRecommendationPresentation.js";
+import { EvidenceFields, InvestigationSection, InvestigationSectionNavigation } from "./InvestigationPresentation.jsx";
 
 const STATUS_COPY: Readonly<Record<EngineStatus, string>> = {
   AVAILABLE: "Engine Intelligence is available for this transaction.",
@@ -62,6 +63,7 @@ interface DetailProps {
   apiClient?: ApiClient | null;
   onRefreshTransactions?: () => void | Promise<unknown>;
   requiresOccurrenceReview: boolean;
+  sectionIdPrefix: string;
   onConfirmOccurrenceReview: () => void;
 }
 
@@ -115,6 +117,7 @@ export function TransactionRiskIntelligencePanel({
           apiClient={apiClient}
           onRefreshTransactions={onRefreshTransactions}
           requiresOccurrenceReview={requiresOccurrenceReview}
+          sectionIdPrefix={safePanelId}
           onConfirmOccurrenceReview={() => setReviewConfirmation({ token: expectedOccurrenceToken, confirmed: true })}
         />
       )}
@@ -123,42 +126,80 @@ export function TransactionRiskIntelligencePanel({
 }
 
 function TransactionRiskIntelligenceDetail({
-  detail, apiClient, onRefreshTransactions, requiresOccurrenceReview, onConfirmOccurrenceReview
+  detail, apiClient, onRefreshTransactions, requiresOccurrenceReview, sectionIdPrefix, onConfirmOccurrenceReview
 }: DetailProps) {
   const intelligence = detail.engineIntelligence;
   const alertRecommendation = alertRecommendationPresentation(detail.alertRecommended);
+  const sectionIds = {
+    overview: `${sectionIdPrefix}-overview`,
+    signals: `${sectionIdPrefix}-risk-signals`,
+    merchant: `${sectionIdPrefix}-merchant-context`,
+    evidence: `${sectionIdPrefix}-evidence`,
+    feedback: `${sectionIdPrefix}-feedback`
+  };
   return (
     <>
-      <section className="detailSection" aria-label="Transaction Summary">
-        <h4>Transaction Summary</h4>
-        <dl>
-          <Field label="Transaction ID" value={detail.transactionId} />
-          <Field label="Correlation ID" value={detail.correlationId} />
-          <Field label="Transaction time" value={formatDateTime(detail.transactionTimestamp)} />
-          <Field label="Scored at" value={formatDateTime(detail.scoredAt)} />
-          <Field label="Fraud score" value={formatScore(detail.fraudScore)} />
-          <Field label="Risk level" value={detail.riskLevel || "Not available"} />
-          <Field label="Alert recommendation flag" value={alertRecommendation.label} />
-          <Field label="Reason codes" value={listText(detail.reasonCodes)} />
-        </dl>
-        <p className="sectionCopy">alertRecommended is a scored transaction field, not a final payment decision.</p>
-      </section>
+      <InvestigationSectionNavigation items={[
+        { id: sectionIds.overview, label: "Overview" },
+        { id: sectionIds.signals, label: "Risk signals" },
+        { id: sectionIds.merchant, label: "Merchant context" },
+        { id: sectionIds.evidence, label: "Evidence" },
+        { id: sectionIds.feedback, label: "Feedback" }
+      ]} label="Transaction investigation sections" />
 
-      <MerchantInvestigationSection detail={detail} />
+      <InvestigationSection id={sectionIds.overview} title="Transaction Summary" eyebrow="Scored occurrence">
+        <div className="metricGrid transactionOccurrenceSummary">
+          <div className="metricCard"><strong>{formatScore(detail.fraudScore)}</strong><span>Recorded score (0–1)</span></div>
+          <div className="metricCard"><strong>{detail.riskLevel || "Unknown"}</strong><span>Recorded risk level</span></div>
+          <div className="metricCard"><strong>{alertRecommendation.label}</strong><span>Alert recommendation</span></div>
+          <div className="metricCard"><strong>{formatAmount(detail.transactionAmount)}</strong><span>Transaction amount</span></div>
+        </div>
+        <EvidenceFields items={[
+          { label: "Transaction ID", value: detail.transactionId },
+          { label: "Customer ID", value: detail.customerId },
+          { label: "Correlation ID", value: detail.correlationId },
+          { label: "Alert recommendation flag", value: detail.alertRecommended === null || detail.alertRecommended === undefined ? null : String(detail.alertRecommended) },
+          { label: "Transaction event time", value: timestampValue(detail.transactionTimestamp) },
+          { label: "Scored at", value: timestampValue(detail.scoredAt) },
+          { label: "Reason codes", value: listText(detail.reasonCodes) }
+        ]} emptyLabel="Not available" />
+        <p className="sectionCopy">The score is a normalized risk-severity signal, not a calibrated fraud probability. The alert recommendation is a scored transaction field, not a final payment decision.</p>
+      </InvestigationSection>
 
-      <section className={`detailSection transactionRiskStatus transactionRiskStatus${statusClass(intelligence.status)}`} aria-label="Engine Intelligence Status">
-        <h4>Engine Intelligence Status</h4>
-        <dl>
-          <Field label="Status" value={intelligence.status} />
-          <Field label="Contract version" value={nullableText(intelligence.contractVersion)} />
-          <Field label="Generated at" value={formatDateTime(intelligence.generatedAt)} />
-        </dl>
-        <p className="sectionCopy">{STATUS_COPY[intelligence.status] || STATUS_COPY.UNAVAILABLE}</p>
-      </section>
+      <InvestigationSection id={sectionIds.signals} title="Risk Signals" eyebrow="Recorded and diagnostic evidence">
+        <section className={`detailSection transactionRiskStatus transactionRiskStatus${statusClass(intelligence.status)}`} aria-label="Engine Intelligence Status">
+          <h4>Engine Intelligence Status</h4>
+          <EvidenceFields items={[
+            { label: "Status", value: intelligence.status },
+            { label: "Contract version", value: nullableText(intelligence.contractVersion) },
+            { label: "Generated at", value: timestampValue(intelligence.generatedAt) }
+          ]} emptyLabel="Not available" />
+          <p className="sectionCopy">{STATUS_COPY[intelligence.status] || STATUS_COPY.UNAVAILABLE}</p>
+        </section>
+        <ComparisonSummary comparison={intelligence.comparison} />
+        <AnalystRecommendationPanel recommendation={detail.analystRecommendation} />
+        <EngineResults engines={intelligence.engines} />
+        <DiagnosticSignals diagnosticSignals={intelligence.diagnosticSignals} />
+        <Warnings warnings={intelligence.warnings} />
+      </InvestigationSection>
 
-      <ComparisonSummary comparison={intelligence.comparison} />
-      <AnalystRecommendationPanel recommendation={detail.analystRecommendation} />
+      <MerchantInvestigationSection detail={detail} id={sectionIds.merchant} />
+
+      <InvestigationSection id={sectionIds.evidence} title="Evidence and provenance" eyebrow="Exact source references">
+        <details className="technicalEvidenceDisclosure">
+          <summary>Inspect technical evidence</summary>
+          <EvidenceFields items={[
+            { label: "Scoring occurrence token", value: <code className="detailEntityId">{detail.scoringOccurrenceToken}</code> },
+            { label: "Transaction event time", value: timestampValue(detail.transactionTimestamp) },
+            { label: "Scored at", value: timestampValue(detail.scoredAt) },
+            { label: "Engine contract version", value: nullableText(intelligence.contractVersion) },
+            { label: "Engine evidence generated at", value: timestampValue(intelligence.generatedAt) }
+          ]} emptyLabel="Not available" />
+        </details>
+      </InvestigationSection>
+
       <AnalystFeedbackSection
+        sectionId={sectionIds.feedback}
         transactionId={detail.transactionId}
         scoringOccurrenceToken={detail.scoringOccurrenceToken}
         apiClient={apiClient}
@@ -166,14 +207,11 @@ function TransactionRiskIntelligenceDetail({
         requiresOccurrenceReview={requiresOccurrenceReview}
         onConfirmOccurrenceReview={onConfirmOccurrenceReview}
       />
-      <EngineResults engines={intelligence.engines} />
-      <DiagnosticSignals diagnosticSignals={intelligence.diagnosticSignals} />
-      <Warnings warnings={intelligence.warnings} />
     </>
   );
 }
 
-function MerchantInvestigationSection({ detail }: { detail: ScoredTransactionDetail }) {
+function MerchantInvestigationSection({ detail, id }: { detail: ScoredTransactionDetail; id: string }) {
   const merchantFields = MERCHANT_DISPLAY_FIELDS.map(([label, key]): [string, string | null | undefined] => [label, merchantDisplayValue(detail.merchantInfo, key)])
     .filter(([, value]) => value !== null);
   const hasMerchantContext = merchantFields.length > 0;
@@ -199,15 +237,15 @@ function MerchantInvestigationSection({ detail }: { detail: ScoredTransactionDet
   ];
 
   return (
-    <section className="detailSection" aria-label="Merchant Investigation">
-      <h4>Merchant Investigation</h4>
+    <section className="detailSection investigationSection" id={id} aria-label="Merchant Investigation">
+      <h2>Merchant and device context</h2>
       <p className="sectionCopy">
         Merchant details supplied with this transaction are context only. They do not establish independently verified merchant identity or merchant risk.
       </p>
       <p className="sectionCopy">
         This bounded local evidence table is not a graph view. It lists only direct fields returned for this scoring occurrence; it performs no arbitrary traversal or cross-customer discovery.
       </p>
-      <div className="tableWrap">
+      <div className="tableWrap investigationTableViewport" role="region" aria-label="Direct transaction context" tabIndex={0}>
         <table className="alertTable">
           <caption>Direct context for the selected transaction occurrence</caption>
           <thead>
@@ -231,6 +269,7 @@ function MerchantInvestigationSection({ detail }: { detail: ScoredTransactionDet
         </table>
       </div>
       {!hasMerchantContext && <p className="emptyStateMessage">No displayable transaction merchant details are available.</p>}
+      <p className="sectionCopy">No device context is supplied with this transaction occurrence.</p>
       <p className="sectionCopy">
         Verified Merchant Risk history is not provided by this transaction detail. The current implementation does not connect an independently admitted merchant evidence source. Absence of evidence is not evidence of low risk.
       </p>
@@ -276,6 +315,7 @@ const FEEDBACK_OPTIONS = [
 }[];
 
 interface AnalystFeedbackSectionProps {
+  sectionId: string;
   transactionId: string;
   scoringOccurrenceToken: string;
   apiClient?: ApiClient | null;
@@ -285,7 +325,7 @@ interface AnalystFeedbackSectionProps {
 }
 
 function AnalystFeedbackSection({
-  transactionId, scoringOccurrenceToken, apiClient, onRefreshTransactions,
+  sectionId, transactionId, scoringOccurrenceToken, apiClient, onRefreshTransactions,
   requiresOccurrenceReview, onConfirmOccurrenceReview
 }: AnalystFeedbackSectionProps) {
   const {
@@ -319,7 +359,7 @@ function AnalystFeedbackSection({
   const hasScoringOccurrenceToken = isScoringOccurrenceToken(scoringOccurrenceToken);
 
   return (
-    <section className="detailSection analystFeedbackSection" aria-label="Analyst Feedback">
+    <section className="detailSection analystFeedbackSection investigationSection" id={sectionId} aria-label="Analyst Feedback">
       <h4>Analyst Feedback</h4>
       <p className="sectionCopy">
         Feedback records analyst review outcome only. It does not authorize payment, approve, decline, block,
@@ -552,12 +592,28 @@ function DiagnosticBoundaryBanner() {
 }
 
 function Field({ label, value }: { label: string; value: ReactNode }) {
+  const isMissing = value === null || value === undefined || value === "";
   return (
     <>
       <dt>{label}</dt>
-      <dd>{value || "Not available"}</dd>
+      <dd>{isMissing ? "Not available" : value}</dd>
     </>
   );
+}
+
+function timestampValue(value: string | null | undefined): ReactNode {
+  if (!value) return null;
+  if (formatDateTime(value) === "Not available") return "Not available";
+  const date = new Date(value);
+  const formatted = new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short"
+  }).format(date);
+  return <time dateTime={value}>{formatted}</time>;
 }
 
 function nullableText(value: unknown): string {

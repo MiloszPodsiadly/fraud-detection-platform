@@ -3,6 +3,27 @@ import type { OidcUserSnapshot } from "./oidcSessionSource.js";
 
 const DEFAULT_SCOPE = "openid profile email";
 const CALLBACK_PATH = "/auth/callback";
+const RETURN_PATH_KEY = "fdp.oidc.return-path";
+const RETURN_QUERY_KEYS = new Set([
+  "workspace",
+  "alertId",
+  "fraudCaseId",
+  "suspiciousTransactionId",
+  "linkedAlertContext",
+  "transactionId",
+  "scoringOccurrenceToken"
+]);
+const WORKSPACE_VALUES = new Set([
+  "transaction-scoring",
+  "fraud-transaction",
+  "suspicious-transactions",
+  "analyst",
+  "reports",
+  "shadow-performance",
+  "policy-governance",
+  "policy-security",
+  "compliance"
+]);
 
 type OidcEnvironment = Partial<Pick<ImportMetaEnv,
   "VITE_OIDC_AUTHORITY" | "VITE_OIDC_CLIENT_ID" | "VITE_OIDC_REDIRECT_URI"
@@ -26,6 +47,7 @@ export interface OidcClient {
   beginLogin(): Promise<void>;
   completeLoginCallback(): Promise<OidcUserSnapshot>;
   beginLogout(): Promise<void>;
+  consumeLoginReturnPath(): string | null;
 }
 
 export function createOidcClientSettings(env: OidcEnvironment = import.meta.env): OidcSettings {
@@ -56,6 +78,7 @@ export function createOidcClient({
       return userManager.getUser();
     },
     async beginLogin() {
+      preserveCurrentReturnPath();
       const userManager = await getUserManager();
       if (typeof userManager.removeUser === "function") await userManager.removeUser();
       await userManager.signinRedirect();
@@ -73,6 +96,9 @@ export function createOidcClient({
         post_logout_redirect_uri: settings.post_logout_redirect_uri
       });
       await userManager.signoutRedirect(args);
+    },
+    consumeLoginReturnPath() {
+      return consumePreservedReturnPath();
     }
   };
 
@@ -87,6 +113,55 @@ export function createOidcClient({
     }
     return userManagerPromise;
   }
+}
+
+function preserveCurrentReturnPath(): void {
+  if (typeof window === "undefined" || isOidcCallbackPath()) return;
+  const returnPath = normalizeApplicationReturnPath(`${window.location.pathname}${window.location.search}`);
+  if (!returnPath) return;
+  try {
+    window.sessionStorage.setItem(RETURN_PATH_KEY, returnPath);
+  } catch {
+    // Login remains available when session storage is disabled; callback then returns to the application root.
+  }
+}
+
+function consumePreservedReturnPath(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const stored = window.sessionStorage.getItem(RETURN_PATH_KEY);
+    window.sessionStorage.removeItem(RETURN_PATH_KEY);
+    return stored ? normalizeApplicationReturnPath(stored) : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeApplicationReturnPath(candidate: string): string | null {
+  if (!candidate.startsWith("/") || candidate.startsWith("//") || candidate.includes("\\")) return null;
+  let url: URL;
+  try {
+    url = new URL(candidate, window.location.origin);
+  } catch {
+    return null;
+  }
+  if (url.origin !== window.location.origin || url.pathname === CALLBACK_PATH || url.pathname.startsWith(`${CALLBACK_PATH}/`)) {
+    return null;
+  }
+
+  const params = new URLSearchParams(url.search);
+  for (const key of [...params.keys()]) {
+    if (!RETURN_QUERY_KEYS.has(key)) params.delete(key);
+  }
+  const workspace = params.get("workspace");
+  if (workspace && !WORKSPACE_VALUES.has(workspace)) params.delete("workspace");
+  for (const key of ["alertId", "fraudCaseId", "suspiciousTransactionId", "transactionId", "scoringOccurrenceToken"]) {
+    const value = params.get(key);
+    if (value !== null && (!value.trim() || value.length > 256)) params.delete(key);
+  }
+  if (params.get("linkedAlertContext") !== "1") params.delete("linkedAlertContext");
+  const query = params.toString();
+  return `${url.pathname}${query ? `?${query}` : ""}`;
 }
 
 async function defaultLoadOidcSdk(): Promise<OidcSdk> {

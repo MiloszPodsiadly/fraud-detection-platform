@@ -1,7 +1,7 @@
 type BadgeType = "status" | "priority" | "risk" | "sla";
 
 const BADGE_VALUES: Record<BadgeType, readonly string[]> = {
-  status: ["OPEN", "IN_REVIEW", "ESCALATED", "RESOLVED", "CLOSED", "REOPENED"],
+  status: ["OPEN", "IN_REVIEW", "ESCALATED", "RESOLVED", "CLOSED", "REOPENED", "CONFIRMED_FRAUD", "FALSE_POSITIVE"],
   priority: ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
   risk: ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
   sla: ["WITHIN_SLA", "NEAR_BREACH", "BREACHED", "NOT_APPLICABLE"]

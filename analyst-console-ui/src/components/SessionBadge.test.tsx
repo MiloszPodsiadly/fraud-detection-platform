@@ -21,7 +21,7 @@ describe("SessionBadge", () => {
     expect(screen.getByText("Authenticated")).toBeInTheDocument();
     expect(screen.getByText(`reviewer access active via local demo session. ${ROLE_AUTHORITIES.REVIEWER.length} authorities available.`)).toBeInTheDocument();
     expect(screen.getByText("local/dev only")).toBeInTheDocument();
-    expect(screen.getByText("Demo auth mode")).toBeInTheDocument();
+    expect(screen.getByText("Demo provider")).toBeInTheDocument();
     expect(screen.getByLabelText("Role")).toHaveValue("REVIEWER");
     expect(screen.getByText("alert:decision:submit")).toBeInTheDocument();
     expect(screen.getByText("fraud-case:audit:read")).toBeInTheDocument();
@@ -44,7 +44,7 @@ describe("SessionBadge", () => {
     expect(screen.getAllByText("Not authenticated")).toHaveLength(2);
     expect(screen.getAllByText("Demo auth headers are disabled")).toHaveLength(2);
     expect(screen.getAllByText("headers off")).toHaveLength(2);
-    expect(screen.getAllByText("Demo auth mode")).toHaveLength(2);
+    expect(screen.getAllByText("Demo provider")).toHaveLength(2);
   });
 
   it("renders a read-only provider boundary for oidc-backed sessions", () => {
@@ -69,7 +69,7 @@ describe("SessionBadge", () => {
 
     expect(screen.getByText("OIDC session")).toBeInTheDocument();
     expect(screen.getByText("oidc")).toBeInTheDocument();
-    expect(screen.getByText("Provider-backed mode")).toBeInTheDocument();
+    expect(screen.getByText("Configured identity provider")).toBeInTheDocument();
     expect(screen.getByText(/Login redirect is active/)).toBeInTheDocument();
     expect(screen.getByLabelText("User")).toBeDisabled();
     expect(screen.getByLabelText("Role")).toBeDisabled();

@@ -42,6 +42,7 @@ interface StreamError extends Error {
 type StreamState<Identity> = {
   identity: Identity | null;
   page: ScoredTransactionPage;
+  lastSuccessfulAt: string | null;
   isStale?: boolean;
 } & (
   | { status: "idle" | "loading" | "ready"; error: null }
@@ -75,7 +76,7 @@ export function useScoredTransactionStream({ enabled = true, autoLoad = true, se
   const identity = useMemo(() => ({ owner, request }), [owner, request]);
   type Identity = typeof identity;
   const [state, setState] = useState<StreamState<Identity>>({
-    identity: null, page: INITIAL_TRANSACTION_PAGE, status: "idle", error: null
+    identity: null, page: INITIAL_TRANSACTION_PAGE, lastSuccessfulAt: null, status: "idle", error: null
   });
   const stateRef = useRef(state);
   const currentIdentityRef = useRef<Identity | null>(null);
@@ -127,7 +128,14 @@ export function useScoredTransactionStream({ enabled = true, autoLoad = true, se
     const previousPage = canPreservePage ? previousState.page : INITIAL_TRANSACTION_PAGE;
     const isCurrent = () => currentIdentityRef.current === current
       && requestSeqRef.current === sequence && !controller.signal.aborted;
-    setState({ identity: current, page: previousPage, status: "loading", error: null, isStale: canPreservePage });
+    setState({
+      identity: current,
+      page: previousPage,
+      lastSuccessfulAt: canPreservePage ? previousState.lastSuccessfulAt : null,
+      status: "loading",
+      error: null,
+      isStale: canPreservePage
+    });
     try {
       const nextPage = await client.listScoredTransactions(current.request, { signal: controller.signal });
       if (!isCurrent()) {
@@ -140,7 +148,14 @@ export function useScoredTransactionStream({ enabled = true, autoLoad = true, se
         setRequest({ ...current.request, page: 0 });
         return null;
       }
-      setState({ identity: current, page: nextPage, status: "ready", error: null, isStale: false });
+      setState({
+        identity: current,
+        page: nextPage,
+        lastSuccessfulAt: new Date().toISOString(),
+        status: "ready",
+        error: null,
+        isStale: false
+      });
       return nextPage;
     } catch (apiError) {
       if (!isCurrent() || isAbortError(apiError)) {
@@ -155,6 +170,7 @@ export function useScoredTransactionStream({ enabled = true, autoLoad = true, se
       setState({
         identity: current,
         page: retainValidatedPage ? previousPage : INITIAL_TRANSACTION_PAGE,
+        lastSuccessfulAt: retainValidatedPage ? previousState.lastSuccessfulAt : null,
         status: "failed",
         error: safeReadError(fields),
         isStale: retainValidatedPage
@@ -176,7 +192,7 @@ export function useScoredTransactionStream({ enabled = true, autoLoad = true, se
 
   useEffect(() => {
     if (!canRequest) {
-      setState({ identity, page: INITIAL_TRANSACTION_PAGE, status: "idle", error: null });
+      setState({ identity, page: INITIAL_TRANSACTION_PAGE, lastSuccessfulAt: null, status: "idle", error: null });
     } else if (autoLoad && activeRequestRef.current?.identity !== identity) {
       void refresh();
     }
@@ -190,6 +206,7 @@ export function useScoredTransactionStream({ enabled = true, autoLoad = true, se
   const ownsState = state.identity === identity;
   return {
     page: ownsState && canRequest ? state.page : INITIAL_TRANSACTION_PAGE,
+    lastSuccessfulAt: ownsState && canRequest ? state.lastSuccessfulAt : null,
     request,
     isLoading: canRequest && (!ownsState || state.status === "loading"),
     error: ownsState && canRequest ? state.error : null,

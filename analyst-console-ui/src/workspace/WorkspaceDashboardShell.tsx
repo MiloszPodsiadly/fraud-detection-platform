@@ -6,12 +6,9 @@ import type { ApplicationShellAuthProvider } from "../components/ApplicationShel
 import { WorkspaceDetailRouter } from "./WorkspaceDetailRouter.jsx";
 import { WORKSPACE_ROUTE_ENTRIES, resolveWorkspaceRouteResult } from "./WorkspaceRouteRegistry.jsx";
 import type { WorkspaceKey, WorkspaceRouteResolution } from "./WorkspaceRouteRegistry.jsx";
-import { useWorkspaceCounters } from "./useWorkspaceCounters.js";
 import { useWorkspaceRefreshNotice } from "./useWorkspaceRefreshNotice.js";
 import { useWorkspaceRuntime } from "./useWorkspaceRuntime.js";
 import { createWorkspaceRefreshHandler, shouldBlockDashboardFetch } from "./workspaceRefreshContract.js";
-import { LIVE_REFRESH_INTERVALS } from "./workspaceRefreshCoordinator.js";
-import { useWorkspaceRefreshCoordinator } from "./useWorkspaceRefreshCoordinator.js";
 import { WORKSPACE_DETAIL_RUNTIME_STATE } from "./workspaceRuntimeStates.js";
 import type { SessionState } from "../auth/sessionState.js";
 import type { WorkspaceRuntime } from "./WorkspaceRuntimeProvider.js";
@@ -67,11 +64,11 @@ export function WorkspaceDashboardShell({
     session,
     authProvider,
     apiClient,
-    workspaceSessionResetKey,
     canReadFraudCases,
     canReadAlerts,
     canReadTransactions,
     canReadSuspiciousTransactions,
+    canReadOperationsOverview,
     canReadGovernanceAdvisories,
     canReadModelGovernance,
     canReadPolicyGovernance,
@@ -83,39 +80,17 @@ export function WorkspaceDashboardShell({
   const ActiveWorkspaceRuntime = activeRoute.Runtime;
   const { refreshNotice, consumeRefreshResult } = useWorkspaceRefreshNotice(activeRoute.key);
   const sharedWorkspaceReadsEnabled = runtimeStatus === "ready" && !shouldBlockDashboardFetch(sessionState);
-  const workspaceCountersEnabled = sharedWorkspaceReadsEnabled && shouldShowWorkspaceCounters(activeRoute);
   const authorizedRoutes = authorizedWorkspaceRoutes(WORKSPACE_ROUTE_ENTRIES, {
     canReadFraudCases,
     canReadAlerts,
     canReadTransactions,
     canReadSuspiciousTransactions,
+    canReadOperationsOverview,
     canReadGovernanceAdvisories,
     canReadModelGovernance,
     canReadPolicyGovernance,
     canReadPolicySecurity
   });
-  const workspaceCounterState = useWorkspaceCounters({
-    enabled: workspaceCountersEnabled,
-    autoLoad: false,
-    includeAlerts: activeRoute.key !== "fraudTransaction",
-    includeFraudCases: activeRoute.key !== "analyst",
-    includeSuspiciousTransactions: activeRoute.key !== "suspiciousTransactions",
-    includeTransactions: true
-  });
-  const counterRefresh = useWorkspaceRefreshCoordinator({
-    enabled: workspaceCountersEnabled,
-    scopeKey: JSON.stringify([
-      workspaceSessionResetKey,
-      activeRoute.key,
-      canReadFraudCases,
-      canReadAlerts,
-      canReadTransactions,
-      canReadSuspiciousTransactions
-    ]),
-    intervalMs: LIVE_REFRESH_INTERVALS.overview,
-    refresh: workspaceCounterState.refreshForPolling
-  });
-  const { setCounterValue } = workspaceCounterState;
 
   function closeSelection() {
     clearSelection();
@@ -125,7 +100,6 @@ export function WorkspaceDashboardShell({
     <ActiveWorkspaceRuntime
       route={activeRoute}
       sharedWorkspaceReadsEnabled={sharedWorkspaceReadsEnabled}
-      setCounterValue={setCounterValue}
       setSessionState={setSessionState}
       onOpenAlert={openAlert}
       onOpenSuspiciousLinkedAlertContext={openSuspiciousLinkedAlertContext}
@@ -137,7 +111,6 @@ export function WorkspaceDashboardShell({
     >
       {({
         workspaceContent,
-        navigationState = {},
         detailRouterState = {},
         error,
         refreshWorkspace
@@ -158,9 +131,9 @@ export function WorkspaceDashboardShell({
         );
         const refreshDashboard = createWorkspaceRefreshHandler({
           sessionState,
-          sharedWorkspaceReadsEnabled: workspaceCountersEnabled,
+          sharedWorkspaceReadsEnabled: false,
           refreshWorkspace,
-          refreshWorkspaceCounters: counterRefresh.refreshNow
+          refreshWorkspaceCounters: () => {}
         });
         const refreshDashboardWithNotice = () => {
           return consumeRefreshResult(refreshDashboard());
@@ -169,10 +142,6 @@ export function WorkspaceDashboardShell({
           invalidWorkspaceRoute,
           resolvedRoute
         });
-        const workspaceCountersForRoute = activeRoute.key === "fraudTransaction"
-          ? { ...workspaceCounterState.counters, alerts: navigationState.alertPage?.totalElements ?? null }
-          : workspaceCounterState.counters;
-
         if ((selectedAlertId || selectedFraudCaseId || selectedLinkedAlertContext
           || selectedScoredTransactionId || invalidScoredTransactionSelection) && apiClient) {
           return frame(
@@ -206,32 +175,8 @@ export function WorkspaceDashboardShell({
 
         return frame(
           <AlertsListPage
-            workspacePage={activeRoute.key}
             routeFallbackNotice={routeFallbackNotice}
             refreshNotice={refreshNotice}
-            workspaceRoutes={visibleWorkspaceRoutes(WORKSPACE_ROUTE_ENTRIES, {
-              canReadSuspiciousTransactions,
-              canReadModelGovernance,
-              canReadPolicyGovernance,
-              canReadPolicySecurity
-            })}
-            showWorkspaceCounters={shouldShowWorkspaceCounters(activeRoute)}
-            workspaceCounters={workspaceCountersForRoute}
-            workspaceCountersStatus={workspaceCounterState}
-            canReadFraudCases={canReadFraudCases}
-            canReadAlerts={canReadAlerts}
-            canReadTransactions={canReadTransactions}
-            canReadSuspiciousTransactions={canReadSuspiciousTransactions}
-            canReadGovernanceAdvisories={canReadGovernanceAdvisories}
-            canReadModelGovernance={canReadModelGovernance}
-            alertPage={navigationState.alertPage}
-            fraudCaseSummary={navigationState.fraudCaseSummary}
-            fraudCaseTotalElements={workspaceCounterState.counters.fraudCases}
-            fraudCaseSummaryError={navigationState.fraudCaseSummaryError || workspaceCounterState.errorByCounter.fraudCases}
-            isFraudCaseSummaryLoading={navigationState.isFraudCaseSummaryLoading
-              || (activeRoute.key !== "analyst" && workspaceCounterState.isLoading && workspaceCounterState.counters.fraudCases == null)}
-            advisoryQueue={navigationState.advisoryQueue}
-            governanceAnalytics={navigationState.governanceAnalytics}
             sessionState={sessionState}
             error={error}
             onRetry={refreshDashboardWithNotice}
@@ -258,12 +203,8 @@ function fallbackNoticeFor({ invalidWorkspaceRoute, resolvedRoute }: FallbackNot
 }
 
 export type WorkspaceVisibilityCapabilities = Partial<Pick<WorkspaceRuntime,
-  | "canReadFraudCases" | "canReadAlerts" | "canReadTransactions" | "canReadSuspiciousTransactions"
+  | "canReadFraudCases" | "canReadAlerts" | "canReadTransactions" | "canReadSuspiciousTransactions" | "canReadOperationsOverview"
   | "canReadGovernanceAdvisories" | "canReadModelGovernance" | "canReadPolicyGovernance" | "canReadPolicySecurity">>;
-
-function visibleWorkspaceRoutes(routes: typeof WORKSPACE_ROUTE_ENTRIES, capabilities: WorkspaceVisibilityCapabilities) {
-  return routes.filter((route) => capabilities[route.capabilityKey] !== false);
-}
 
 export function authorizedWorkspaceRoutes(routes: typeof WORKSPACE_ROUTE_ENTRIES, capabilities: WorkspaceVisibilityCapabilities) {
   return routes.filter((route) => capabilities[route.capabilityKey] === true);
@@ -284,8 +225,4 @@ function toApplicationShellAuthProvider(
     beginLogout: provider.beginLogout,
     hasLoginConfiguration: provider.hasLoginConfiguration
   };
-}
-
-function shouldShowWorkspaceCounters(route: WorkspaceRouteResolution["route"]): boolean {
-  return !("showWorkspaceCounters" in route) || route.showWorkspaceCounters !== false;
 }

@@ -50,6 +50,26 @@ describe("FraudCaseDetailsPage", () => {
     }
   });
 
+  it("formats the authoritative aggregation window and does not render malformed PLN values as NaN", async () => {
+    const details = {
+      ...fraudCase("case-1", "Open case"),
+      aggregationWindow: "PT10M",
+      totalAmountPln: Number.NaN,
+      thresholdPln: Number.POSITIVE_INFINITY
+    };
+    const apiClient = { getFraudCase: vi.fn().mockResolvedValue(details), updateFraudCase: vi.fn() };
+    render(page({ caseId: "case-1", apiClient }));
+
+    expect(await screen.findByText("Open case")).toBeInTheDocument();
+    expect(screen.getByText("10 min")).toBeInTheDocument();
+    const totalAmountMetric = screen.getByText("Total PLN").closest(".metricCard");
+    const thresholdMetric = screen.getByText("Threshold").closest(".metricCard");
+    expect(totalAmountMetric?.querySelector("strong")).toHaveTextContent("Not available");
+    expect(thresholdMetric?.querySelector("strong")).toHaveTextContent("Not available");
+    expect(document.body).not.toHaveTextContent("NaN");
+    expect(document.body).not.toHaveTextContent("Infinity");
+  });
+
   it("ignores stale fraud case response after caseId changes", async () => {
     const firstCase = deferred();
     const secondCase = deferred();

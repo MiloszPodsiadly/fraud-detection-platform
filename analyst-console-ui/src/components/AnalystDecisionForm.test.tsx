@@ -42,6 +42,15 @@ describe("AnalystDecisionForm", () => {
     expect(screen.getByLabelText("Reason")).toBeEnabled();
   });
 
+  it("announces why an authorized decision is temporarily unavailable", () => {
+    render(form({ disabled: true, disabledReason: "Refresh the alert before submitting." }));
+
+    const submit = screen.getByRole("button", { name: "Submit decision" });
+    expect(screen.getByRole("status")).toHaveTextContent("Refresh the alert before submitting.");
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveAttribute("aria-describedby", "decision-disabled-reason");
+  });
+
   it("passes an abort signal with the idempotency key when submitting a decision", async () => {
     const onSubmitted = vi.fn();
     const apiClient = {
@@ -108,6 +117,7 @@ describe("AnalystDecisionForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Submit decision" }));
 
     expect(await screen.findByText("Decision saved. Status: RESOLVED")).toBeInTheDocument();
+    expect(screen.getAllByRole("status").some((status) => status.textContent?.includes("Decision saved. Status: RESOLVED"))).toBe(true);
     expect(screen.getByText("Decision saved. Dashboard refresh failed; retry refresh.")).toBeInTheDocument();
     expect(screen.queryByText("failed")).not.toBeInTheDocument();
   });
@@ -123,6 +133,7 @@ describe("AnalystDecisionForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Submit decision" }));
 
     expect(await screen.findByText("Secure request identifier could not be generated. Reload the page and try again.")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Secure request identifier could not be generated.");
     expect(apiClient.submitAnalystDecision).not.toHaveBeenCalled();
     expect(screen.queryByText(/Decision saved/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Submit decision" })).toBeEnabled();
@@ -135,14 +146,15 @@ describe("AnalystDecisionForm", () => {
   });
 });
 
-function form({ alertId = "alert-1", apiClient = { submitAnalystDecision: vi.fn() }, onSubmitted = vi.fn() } = {}) {
+function form({ alertId = "alert-1", apiClient = { submitAnalystDecision: vi.fn() }, onSubmitted = vi.fn(), disabled = false, disabledReason } = {}) {
   return (
     <AnalystDecisionForm
       alertId={alertId}
       session={normalizeSession({ userId: "analyst-1", roles: ["ANALYST"] })}
       apiClient={apiClient}
       canSubmit
-      disabled={false}
+      disabled={disabled}
+      disabledReason={disabledReason}
       onSubmitted={onSubmitted}
     />
   );

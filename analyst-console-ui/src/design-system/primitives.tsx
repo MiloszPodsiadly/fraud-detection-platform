@@ -103,11 +103,41 @@ export interface TabItem {
   content: ReactNode;
 }
 
-export function Tabs({ label, items }: { label: string; items: readonly TabItem[] }) {
-  const [activeTab, setActiveTab] = useState(0);
+interface TabsProps {
+  label: string;
+  items: readonly TabItem[];
+  keepMounted?: boolean;
+  activeTabId?: string;
+  initialActiveTabId?: string;
+  onActiveTabChange?: (tabId: string) => void;
+}
+
+export function Tabs({
+  label,
+  items,
+  keepMounted = false,
+  activeTabId,
+  initialActiveTabId,
+  onActiveTabChange
+}: TabsProps) {
+  const [internalActiveTabId, setInternalActiveTabId] = useState(
+    () => initialActiveTabId && items.some((item) => item.id === initialActiveTabId)
+      ? initialActiveTabId
+      : items[0]?.id ?? ""
+  );
   const tabListId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   if (items.length === 0) return null;
+  const selectedTabId = activeTabId ?? internalActiveTabId;
+  const selectedIndex = items.findIndex((item) => item.id === selectedTabId);
+  const activeTab = selectedIndex >= 0 ? selectedIndex : 0;
+
+  function selectTab(index: number) {
+    const item = items[index];
+    if (!item) return;
+    if (activeTabId === undefined) setInternalActiveTabId(item.id);
+    onActiveTabChange?.(item.id);
+  }
 
   function onKeyDown(index: number, event: ReactKeyboardEvent<HTMLButtonElement>) {
     let nextIndex: number | null = null;
@@ -117,11 +147,28 @@ export function Tabs({ label, items }: { label: string; items: readonly TabItem[
     if (event.key === "End") nextIndex = items.length - 1;
     if (nextIndex === null) return;
     event.preventDefault();
-    setActiveTab(nextIndex);
+    selectTab(nextIndex);
     tabRefs.current[nextIndex]?.focus();
   }
 
-  const activeItem = items[activeTab] || items[0]!;
+  function renderPanel(item: TabItem, index: number) {
+    const tabId = `${tabListId}-tab-${item.id}`;
+    const panelId = `${tabListId}-panel-${item.id}`;
+    return (
+      <div
+        key={item.id}
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={tabId}
+        className="ds-tab-panel"
+        tabIndex={0}
+        hidden={keepMounted && activeTab !== index}
+      >
+        {item.content}
+      </div>
+    );
+  }
+
   return (
     <section className="ds-tabs">
       <div className="ds-tab-list" role="tablist" aria-label={label}>
@@ -139,7 +186,7 @@ export function Tabs({ label, items }: { label: string; items: readonly TabItem[
               aria-controls={panelId}
               tabIndex={activeTab === index ? 0 : -1}
               className="ds-tab"
-              onClick={() => setActiveTab(index)}
+              onClick={() => selectTab(index)}
               onKeyDown={(event) => onKeyDown(index, event)}
             >
               {item.label}
@@ -147,9 +194,7 @@ export function Tabs({ label, items }: { label: string; items: readonly TabItem[
           );
         })}
       </div>
-      <div id={`${tabListId}-panel-${activeItem.id}`} role="tabpanel" aria-labelledby={`${tabListId}-tab-${activeItem.id}`} className="ds-tab-panel" tabIndex={0}>
-        {activeItem.content}
-      </div>
+      {keepMounted ? items.map(renderPanel) : renderPanel(items[activeTab]!, activeTab)}
     </section>
   );
 }

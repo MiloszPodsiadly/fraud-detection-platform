@@ -3,6 +3,7 @@ import { formatAgeAgo, formatDurationFromSeconds } from "../../fraudCases/workQu
 import { WorkQueueBadge } from "./WorkQueueBadge.jsx";
 import { WorkQueueEmptyState } from "./WorkQueueEmptyState.jsx";
 import { WorkQueueSkeletonRows } from "./WorkQueueSkeleton.jsx";
+import { formatCount } from "../../utils/intlFormatting.js";
 import type { WorkQueueItem } from "../../fraudCases/workQueueContracts.js";
 
 interface WorkQueueTableProps {
@@ -67,7 +68,7 @@ function WorkQueueRow({ item, onOpenCase }: Pick<WorkQueueTableProps, "onOpenCas
         <WorkQueueBadge type="sla" value={item.slaStatus} />
         <span>{formatDateTime(item.slaDeadlineAt)}</span>
       </td>
-      <td className="numericCell">{item.linkedAlertCount ?? 0}</td>
+      <td className="numericCell">{item.linkedAlertCount == null ? "Not supplied" : formatCount(item.linkedAlertCount)}</td>
       <td>
         <button
           className="rowButton"

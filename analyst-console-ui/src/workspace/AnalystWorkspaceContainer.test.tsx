@@ -8,7 +8,7 @@ describe("AnalystWorkspaceContainer", () => {
       <AnalystWorkspaceContainer
         canReadFraudCases
         workQueueState={workQueueState()}
-        summaryState={{ error: null, retry: vi.fn() }}
+        summaryState={{ summary: emptySummary(), hasLoaded: false, isLoading: false, error: null, retry: vi.fn() }}
         onOpenFraudCase={vi.fn()}
       />
     );
@@ -25,12 +25,12 @@ describe("AnalystWorkspaceContainer", () => {
       <AnalystWorkspaceContainer
         canReadFraudCases
         workQueueState={workQueueState()}
-        summaryState={{ error: "summary unavailable", retry }}
+        summaryState={{ summary: emptySummary(), hasLoaded: false, isLoading: false, error: "summary unavailable", retry }}
         onOpenFraudCase={vi.fn()}
       />
     );
 
-    screen.getByRole("button", { name: "Retry summary" }).click();
+    screen.getByRole("button", { name: "Retry global count" }).click();
 
     expect(retry).toHaveBeenCalledTimes(1);
   });
@@ -38,6 +38,10 @@ describe("AnalystWorkspaceContainer", () => {
 
 function emptyWorkQueue() {
   return { content: [], size: 20, hasNext: false, nextCursor: null, sort: "createdAt,desc" };
+}
+
+function emptySummary() {
+  return { totalFraudCases: 0, generatedAt: null, scope: "GLOBAL_FRAUD_CASES" as const, snapshotConsistentWithWorkQueue: null };
 }
 
 function emptyWorkQueueRequest() {

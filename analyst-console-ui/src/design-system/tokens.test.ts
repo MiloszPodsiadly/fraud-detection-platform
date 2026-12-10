@@ -62,6 +62,7 @@ describe("semantic design tokens", () => {
     }
     expect(contrast(colorFor("--color-text-muted", values), canvas), `${theme} muted text on canvas`).toBeGreaterThanOrEqual(4.5);
     expect(contrast(colorFor("--color-accent-contrast", values), colorFor("--color-accent", values)), `${theme} accent button label`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(colorFor("--color-diagnostic", values), colorFor("--color-diagnostic-surface", values)), `${theme} diagnostic banner text`).toBeGreaterThanOrEqual(4.5);
     expect(contrast(colorFor("--color-on-danger", values), colorFor("--color-danger", values)), `${theme} error icon`).toBeGreaterThanOrEqual(4.5);
   });
 

@@ -2,6 +2,7 @@ import { render } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse } from "@babel/parser";
 import { describe, expect, it, vi } from "vitest";
 import { SuspiciousTransactionWorkspacePage } from "./SuspiciousTransactionWorkspacePage.tsx";
 
@@ -42,16 +43,74 @@ function forbiddenAffirmativeTerms(text) {
 }
 
 function extractUserFacingStrings(source) {
-  return Array.from(source.matchAll(/>([^<>{}]+)</g))
-    .map((match) => match[1])
-    .concat(Array.from(source.matchAll(/"([^"]+)"/g)).map((match) => match[1]))
-    .join(" ");
+  const ast = parse(source, { sourceType: "module", plugins: ["jsx", "typescript"] });
+  const strings = [];
+  const visibleAttributes = new Set(["aria-label", "alt", "placeholder", "title"]);
+
+  function collectExpression(node) {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "StringLiteral") {
+      strings.push(node.value);
+      return;
+    }
+    if (node.type === "TemplateLiteral") {
+      strings.push(...node.quasis.map((part) => part.value.cooked ?? part.value.raw));
+      node.expressions.forEach(collectExpression);
+      return;
+    }
+    if (node.type === "JSXElement" || node.type === "JSXFragment") {
+      collectJsx(node);
+      return;
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (["loc", "start", "end", "extra", "comments", "tokens"].includes(key)) continue;
+      if (Array.isArray(value)) value.forEach(collectExpression);
+      else if (value && typeof value === "object") collectExpression(value);
+    }
+  }
+
+  function collectJsx(node) {
+    if (node.type === "JSXElement") {
+      for (const attribute of node.openingElement.attributes) {
+        if (attribute.type !== "JSXAttribute" || !visibleAttributes.has(attribute.name.name)) continue;
+        if (attribute.value?.type === "StringLiteral") strings.push(attribute.value.value);
+        else if (attribute.value?.type === "JSXExpressionContainer") collectExpression(attribute.value.expression);
+      }
+      node.children.forEach(collectJsx);
+      return;
+    }
+    if (node.type === "JSXFragment") {
+      node.children.forEach(collectJsx);
+      return;
+    }
+    if (node.type === "JSXText") strings.push(node.value);
+    else if (node.type === "JSXExpressionContainer") collectExpression(node.expression);
+  }
+
+  function findJsx(node) {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "JSXElement" || node.type === "JSXFragment") {
+      collectJsx(node);
+      return;
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (["loc", "start", "end", "extra", "comments", "tokens"].includes(key)) continue;
+      if (Array.isArray(value)) value.forEach(findJsx);
+      else if (value && typeof value === "object") findJsx(value);
+    }
+  }
+
+  findJsx(ast);
+  return strings.join(" ");
 }
 
 function readViewState(overrides = {}) {
   return {
     items: [],
     slice: { content: [], size: 20, hasNext: false, nextCursor: null },
+    filters: { status: null, riskLevel: null, customerId: "", linkedAlertId: "" },
+    filterIdentity: "test-owner",
+    setFilters: vi.fn(),
     isLoadingList: false,
     listError: null,
     detail: null,

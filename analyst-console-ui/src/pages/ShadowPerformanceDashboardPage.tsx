@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import type { ComponentProps } from "react";
+import { Tabs } from "../design-system/primitives.js";
 import { ShadowPerformanceDashboard } from "../components/ShadowPerformanceDashboard.jsx";
 import { PromotionReviewReadinessPanel } from "../components/PromotionReviewReadinessPanel.jsx";
 import { ModelCardPanel } from "../components/ModelCardPanel.jsx";
@@ -67,48 +69,124 @@ export function ShadowPerformanceDashboardPage({
   onRetry,
   workspaceHeadingProps = {}
 }: Props) {
+  const [activeSectionId, setActiveSectionId] = useState(() => sectionForHash(window.location.hash) ?? "overview");
+  const hasLifecycleWorkflow = Boolean(modelPromotionWorkflow);
+
+  useEffect(() => {
+    const syncFromLocation = () => {
+      const section = sectionForHash(window.location.hash);
+      setActiveSectionId(section === "lifecycle" && !hasLifecycleWorkflow ? "overview" : section ?? "overview");
+    };
+    window.addEventListener("popstate", syncFromLocation);
+    window.addEventListener("hashchange", syncFromLocation);
+    return () => {
+      window.removeEventListener("popstate", syncFromLocation);
+      window.removeEventListener("hashchange", syncFromLocation);
+    };
+  }, [hasLifecycleWorkflow]);
+
+  function navigateToSection(sectionId: string) {
+    setActiveSectionId(sectionId);
+    const target = SECTION_HASHES[sectionId];
+    if (!target || window.location.hash === `#${target}`) return;
+    window.history.pushState(null, "", `${window.location.pathname}${window.location.search}#${target}`);
+  }
+
+  const sections = [
+    {
+      id: "overview",
+      label: "Overview",
+      content: (
+        <ShadowPerformanceDashboard
+          summary={summary}
+          isLoading={isLoading}
+          error={error}
+          canReadShadowPerformance={canReadShadowPerformance}
+          onRetry={onRetry}
+          headingProps={workspaceHeadingProps}
+        />
+      )
+    },
+    {
+      id: "model-card",
+      label: "Model Card & artifact evidence",
+      content: (
+        <ModelCardPanel
+          card={modelCard}
+          isLoading={modelCardIsLoading}
+          error={modelCardError}
+          canReadModelCard={canReadModelCard}
+          onRetry={onModelCardRetry}
+        />
+      )
+    },
+    {
+      id: "shadow-performance",
+      label: "Shadow Performance",
+      content: (
+        <ExactModelShadowPerformancePanel
+          state={exactModelShadowPerformanceState}
+          canRead={canReadExactModelShadowPerformance}
+          modelCard={modelCard}
+        />
+      )
+    },
+    {
+      id: "readiness",
+      label: "Readiness",
+      content: (
+        <PromotionReviewReadinessPanel
+          report={promotionReadinessReport}
+          isLoading={promotionReadinessIsLoading}
+          error={promotionReadinessError}
+          canReadPromotionReadiness={canReadPromotionReadiness}
+          onRetry={onPromotionReadinessRetry}
+        />
+      )
+    },
+    ...(modelPromotionWorkflow ? [{
+      id: "lifecycle",
+      label: "Lifecycle",
+      content: (
+        <div id="model-governance-lifecycle">
+          <ModelPromotionPanel
+            workflow={modelPromotionWorkflow}
+            modelCard={modelCard}
+            canRead={canReadModelPromotion}
+            canRegister={canRegisterModelPromotion}
+            canPropose={canProposeModelPromotion}
+            canApprove={canApproveModelPromotion}
+            canReject={canRejectModelPromotion}
+            canRetire={canRetireModelPromotion}
+            canRequestEmergency={canRequestEmergencyModelRetirement}
+            canAuthorizeEmergency={canAuthorizeEmergencyModelRetirement}
+            canAuditEmergency={canAuditEmergencyModelRetirement}
+          />
+        </div>
+      )
+    }] : [])
+  ];
+
   return (
-    <>
-      <ShadowPerformanceDashboard
-        summary={summary}
-        isLoading={isLoading}
-        error={error}
-        canReadShadowPerformance={canReadShadowPerformance}
-        onRetry={onRetry}
-        headingProps={workspaceHeadingProps}
-      />
-      <PromotionReviewReadinessPanel
-        report={promotionReadinessReport}
-        isLoading={promotionReadinessIsLoading}
-        error={promotionReadinessError}
-        canReadPromotionReadiness={canReadPromotionReadiness}
-        onRetry={onPromotionReadinessRetry}
-      />
-      <ModelCardPanel
-        card={modelCard}
-        isLoading={modelCardIsLoading}
-        error={modelCardError}
-        canReadModelCard={canReadModelCard}
-        onRetry={onModelCardRetry}
-      />
-      <ExactModelShadowPerformancePanel
-        state={exactModelShadowPerformanceState}
-        canRead={canReadExactModelShadowPerformance}
-        modelCard={modelCard}
-      />
-      {modelPromotionWorkflow && <ModelPromotionPanel
-        workflow={modelPromotionWorkflow}
-        modelCard={modelCard}
-        canRead={canReadModelPromotion}
-        canRegister={canRegisterModelPromotion}
-        canPropose={canProposeModelPromotion}
-        canApprove={canApproveModelPromotion}
-        canReject={canRejectModelPromotion}
-        canRetire={canRetireModelPromotion}
-        canRequestEmergency={canRequestEmergencyModelRetirement}
-        canAuthorizeEmergency={canAuthorizeEmergencyModelRetirement}
-        canAuditEmergency={canAuditEmergencyModelRetirement}
-      />}
-    </>
+    <Tabs
+      label="Model intelligence sections"
+      items={sections}
+      keepMounted
+      activeTabId={activeSectionId}
+      onActiveTabChange={navigateToSection}
+    />
   );
+}
+
+const SECTION_HASHES: Record<string, string> = {
+  overview: "shadow-performance-summary",
+  "model-card": "model-card",
+  "shadow-performance": "exact-model-shadow-performance",
+  readiness: "promotion-review-readiness",
+  lifecycle: "model-governance-lifecycle"
+};
+
+function sectionForHash(hash: string): string | null {
+  const target = hash.replace(/^#/, "");
+  return Object.entries(SECTION_HASHES).find(([, sectionHash]) => sectionHash === target)?.[0] ?? null;
 }

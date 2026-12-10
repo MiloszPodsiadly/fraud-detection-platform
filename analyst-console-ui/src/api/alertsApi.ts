@@ -42,6 +42,20 @@ import {
 import type { AuditRecoveryReceipt, AuditRecoveryView, PolicyCredential } from "../governance/policySecurityContracts.js";
 import * as engineIntelligenceContract from "../engineIntelligence/engineIntelligenceContractValidation.js";
 import { validateFraudFeedbackRequest } from "../transactions/fraudFeedbackValidation.js";
+import {
+  isValidOperationsAlertAnalytics,
+  isValidOperationsFraudCaseLifecycleAnalytics,
+  isValidOperationsAnalyticsQuery,
+  isValidOperationsSuspiciousSignalAnalytics,
+  isValidOperationsTransactionAnalytics
+} from "../operationsAnalytics/operationsAnalyticsContracts.js";
+import type {
+  OperationsAlertAnalytics,
+  OperationsAnalyticsQuery,
+  OperationsFraudCaseLifecycleAnalytics,
+  OperationsSuspiciousSignalAnalytics,
+  OperationsTransactionAnalytics
+} from "../operationsAnalytics/operationsAnalyticsContracts.js";
 
 export { isAbortError } from "./apiErrors.js";
 
@@ -133,6 +147,19 @@ export function createAlertsApiClient({
   const request = createApiTransport({ baseUrl, session, authProvider });
 
   return Object.freeze({
+    getOperationsTransactionAnalytics: (window: OperationsAnalyticsQuery, requestOptions?: SignalOptions) =>
+      operationsAnalyticsRequest(request, "transactions", window, isValidOperationsTransactionAnalytics,
+        "transaction analytics", requestOptions),
+    getOperationsAlertAnalytics: (window: OperationsAnalyticsQuery, requestOptions?: SignalOptions) =>
+      operationsAnalyticsRequest(request, "alerts", window, isValidOperationsAlertAnalytics,
+        "alert analytics", requestOptions),
+    getOperationsSuspiciousSignalAnalytics: (window: OperationsAnalyticsQuery, requestOptions?: SignalOptions) =>
+      operationsAnalyticsRequest(request, "suspicious-signals", window, isValidOperationsSuspiciousSignalAnalytics,
+        "suspicious-signal analytics", requestOptions),
+    getOperationsFraudCaseLifecycleAnalytics: (requestOptions?: SignalOptions) =>
+      requireOperationsAnalyticsResponse(
+        request("/api/v1/operations/analytics/fraud-cases", requestOptions),
+        isValidOperationsFraudCaseLifecycleAnalytics, "fraud-case lifecycle analytics"),
     listAlerts: (requestParams?: PageFilters, requestOptions?: SignalOptions) => listAlertsWithRequest(request, requestParams, requestOptions),
     listFraudCaseWorkQueue: (requestParams?: FraudCaseFilters, requestOptions?: SignalOptions) => listFraudCaseWorkQueueWithRequest(request, requestParams, requestOptions),
     getFraudCaseWorkQueueSummary: (requestOptions?: RequestOptions) => request("/api/v1/fraud-cases/work-queue/summary", requestOptions),
@@ -651,6 +678,44 @@ async function requirePolicySecurityResponse<T>(
   const value = await response;
   if (!validate(value)) {
     throw new Error(`The policy-security ${payload} response is malformed or belongs to a different operation.`);
+  }
+  return value;
+}
+
+type OperationsAnalyticsResponse = OperationsTransactionAnalytics | OperationsAlertAnalytics
+  | OperationsSuspiciousSignalAnalytics | OperationsFraudCaseLifecycleAnalytics;
+
+function operationsAnalyticsRequest<T extends OperationsAnalyticsResponse>(
+  request: Request,
+  resource: "transactions" | "alerts" | "suspicious-signals",
+  window: OperationsAnalyticsQuery,
+  validate: (value: unknown) => value is T,
+  label: string,
+  requestOptions?: SignalOptions
+): Promise<T> {
+  if (!isValidOperationsAnalyticsQuery(window)) {
+    throw new TypeError("The operations analytics window is invalid.");
+  }
+  const params = new URLSearchParams({
+    from: window.from,
+    to: window.to,
+    bucketSeconds: String(window.bucketSeconds)
+  });
+  return requireOperationsAnalyticsResponse(
+    request(`/api/v1/operations/analytics/${resource}?${params.toString()}`, requestOptions),
+    validate,
+    label
+  );
+}
+
+async function requireOperationsAnalyticsResponse<T extends OperationsAnalyticsResponse>(
+  response: Promise<unknown>,
+  validate: (value: unknown) => value is T,
+  label: string
+): Promise<T> {
+  const value = await response;
+  if (!validate(value)) {
+    throw new Error(`The ${label} response is malformed or outside the bounded analytics contract.`);
   }
   return value;
 }

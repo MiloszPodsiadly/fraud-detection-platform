@@ -8,6 +8,7 @@ import {
 import type { AnalystSession } from "./auth/session.js";
 import { SESSION_STATES, getSessionStateForProvider } from "./auth/sessionState.js";
 import type { SessionState } from "./auth/sessionState.js";
+import { PublicAuthenticationPage } from "./components/PublicAuthenticationPage.js";
 import { WorkspaceDashboardShell } from "./workspace/WorkspaceDashboardShell.jsx";
 import { WorkspaceRuntimeProvider } from "./workspace/WorkspaceRuntimeProvider.jsx";
 import { useWorkspaceRoute } from "./workspace/useWorkspaceRoute.js";
@@ -43,6 +44,8 @@ function OperationalApp() {
   const [session, setSession] = useState<AnalystSession>(() => normalizeSession(authProvider.getInitialSession()));
   const [sessionState, setSessionState] = useState<SessionState>(() => getSessionStateForProvider(authProvider.getInitialSession(), authProvider));
   const [callbackError, setCallbackError] = useState<unknown>(null);
+  const [providerActionError, setProviderActionError] = useState<string | null>(null);
+  const [providerActionPending, setProviderActionPending] = useState(false);
   const handlingOidcCallback = authProvider.kind === "oidc" && isOidcCallbackPath();
   const [sessionBootstrapPending, setSessionBootstrapPending] = useState(Boolean(authProvider.requiresSessionBootstrap) || authProvider.kind === "oidc");
   const skipNextOidcBootstrapRef = useRef<boolean>(false);
@@ -128,7 +131,9 @@ function OperationalApp() {
         }
         setSession(normalizeSession(nextSession));
         skipNextOidcBootstrapRef.current = true;
-        window.history.replaceState({}, "", "/");
+        const returnPath = authProvider.consumeLoginReturnPath?.() || "/";
+        window.history.replaceState({}, "", returnPath);
+        window.dispatchEvent(new PopStateEvent("popstate"));
         setSessionState(getSessionStateForProvider(nextSession, authProvider));
       })
       .catch((callbackFailure) => {
@@ -148,6 +153,45 @@ function OperationalApp() {
   function changeSession(nextSession: Parameters<typeof normalizeSession>[0]) {
     setSession(normalizeSession(nextSession));
   }
+
+  async function beginProviderSignIn() {
+    if (typeof authProvider.beginLogin !== "function" || !authProvider.hasLoginConfiguration?.()) {
+      return;
+    }
+    setProviderActionError(null);
+    setProviderActionPending(true);
+    try {
+      await authProvider.beginLogin();
+    } catch {
+      setProviderActionError("The sign-in redirect could not be started. Check the identity provider configuration and try again.");
+    } finally {
+      setProviderActionPending(false);
+    }
+  }
+
+  async function retryProviderSession() {
+    if (typeof authProvider.refreshSession !== "function") {
+      return;
+    }
+    setProviderActionError(null);
+    setCallbackError(null);
+    setSessionBootstrapPending(true);
+    setSessionState({ status: SESSION_STATES.LOADING });
+    try {
+      const nextSession = await authProvider.refreshSession();
+      setSession(normalizeSession(nextSession));
+      setSessionState(getSessionStateForProvider(nextSession, authProvider));
+    } catch {
+      setSessionState({ status: SESSION_STATES.AUTH_ERROR });
+    } finally {
+      setSessionBootstrapPending(false);
+    }
+  }
+
+  const providerBacked = authProvider.kind === "oidc" || authProvider.kind === "bff";
+  const providerConfigured = typeof authProvider.beginLogin === "function"
+    && Boolean(authProvider.hasLoginConfiguration?.());
+  const signInLabel = authProvider.kind === "oidc" ? "Sign in with OIDC" : "Continue with organization sign-in";
 
   const detailMode = Boolean(selectedAlertId || selectedFraudCaseId || selectedSuspiciousTransactionId
     || selectedScoredTransactionId || invalidScoredTransactionSelection) && !detailSelectionPendingBoundaryReset;
@@ -173,23 +217,48 @@ function OperationalApp() {
 
   if (handlingOidcCallback) {
     return (
-      <div className="appShell">
-        <main>
-          <section className="panelStack" aria-label="OIDC callback">
-            <article className="panel">
-              <p className="eyebrow">OIDC callback</p>
-              <h1>{callbackError ? "Sign-in callback failed" : "Completing sign-in"}</h1>
-              <p>
-                {callbackError
-                  ? callbackError instanceof Error && callbackError.message
-                    ? callbackError.message
-                    : "The configured OIDC provider did not complete the redirect."
-                  : "Finishing the provider redirect before returning to the analyst console."}
-              </p>
-            </article>
-          </section>
-        </main>
-      </div>
+      <PublicAuthenticationPage
+        status={callbackError ? "callback-error" : "checking"}
+        actionLabel={signInLabel}
+        providerConfigured={providerConfigured}
+        actionPending={providerActionPending}
+        actionError={providerActionError}
+        onSignIn={beginProviderSignIn}
+      />
+    );
+  }
+
+  if (providerBacked && sessionBootstrapPending) {
+    return (
+      <PublicAuthenticationPage
+        status="checking"
+        actionLabel={signInLabel}
+        providerConfigured={providerConfigured}
+        onSignIn={beginProviderSignIn}
+      />
+    );
+  }
+
+  if (providerBacked
+      && sessionState.status !== SESSION_STATES.AUTHENTICATED
+      && sessionState.status !== SESSION_STATES.ACCESS_DENIED) {
+    const status = sessionState.status === SESSION_STATES.EXPIRED
+      ? "expired"
+      : sessionState.status === SESSION_STATES.AUTH_ERROR
+        ? "provider-error"
+        : sessionState.status === SESSION_STATES.LOADING
+          ? "provider-error"
+          : "sign-in";
+    return (
+      <PublicAuthenticationPage
+        status={status}
+        actionLabel={signInLabel}
+        providerConfigured={providerConfigured}
+        actionPending={providerActionPending}
+        actionError={providerActionError}
+        onSignIn={beginProviderSignIn}
+        onRetry={retryProviderSession}
+      />
     );
   }
 

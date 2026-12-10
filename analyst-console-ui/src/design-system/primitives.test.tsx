@@ -54,6 +54,25 @@ describe("design-system primitives", () => {
     expect(screen.getByRole("tabpanel")).toHaveTextContent("Evidence panel");
   });
 
+  it("keeps inactive tab panels mounted when requested so form drafts survive navigation", () => {
+    function StatefulTabs() {
+      const [draft, setDraft] = useState("");
+      return <Tabs label="Governance sections" keepMounted items={[
+        { id: "metadata", label: "Metadata", content: <label>Draft<input value={draft} onChange={(event) => setDraft(event.currentTarget.value)} /></label> },
+        { id: "lifecycle", label: "Lifecycle", content: <p>Lifecycle actions</p> }
+      ]} />;
+    }
+
+    render(<StatefulTabs />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Draft" }), { target: { value: "unsaved review note" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Lifecycle" }));
+
+    const inactivePanel = Array.from(document.querySelectorAll<HTMLElement>("[role='tabpanel'][hidden]"))[0];
+    expect(inactivePanel?.querySelector("input")).toHaveValue("unsaved review note");
+    fireEvent.click(screen.getByRole("tab", { name: "Metadata" }));
+    expect(screen.getByRole("textbox", { name: "Draft" })).toHaveValue("unsaved review note");
+  });
+
   it("exposes tooltip content to keyboard users", () => {
     render(<Tooltip label="Authorization is checked by the server."><Button>Details</Button></Tooltip>);
     expect(screen.getByRole("tooltip")).toHaveTextContent("Authorization is checked by the server.");

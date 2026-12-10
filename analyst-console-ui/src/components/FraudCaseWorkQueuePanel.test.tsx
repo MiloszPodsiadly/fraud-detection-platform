@@ -3,6 +3,34 @@ import { describe, expect, it, vi } from "vitest";
 import { FraudCaseWorkQueuePanel } from "./FraudCaseWorkQueuePanel.jsx";
 
 describe("FraudCaseWorkQueuePanel", () => {
+  it("does not present an unrequested global summary as a confirmed zero", () => {
+    renderPanel();
+
+    const snapshot = screen.getByLabelText("Global fraud case snapshot");
+    expect(snapshot).toHaveTextContent("Not requested");
+    expect(snapshot).toHaveTextContent("Snapshot consistency is not available yet.");
+    expect(snapshot).not.toHaveTextContent("0");
+  });
+
+  it("shows a confirmed zero global snapshot separately from the loaded work queue", () => {
+    renderPanel({
+      summary: {
+        totalFraudCases: 0,
+        generatedAt: "2026-12-08T10:00:00Z",
+        scope: "GLOBAL_FRAUD_CASES",
+        snapshotConsistentWithWorkQueue: false
+      },
+      hasSummary: true
+    });
+
+    const snapshot = screen.getByLabelText("Global fraud case snapshot");
+    expect(within(snapshot).getByText("0")).toBeInTheDocument();
+    expect(snapshot).toHaveTextContent("Global point-in-time cases");
+    expect(snapshot).toHaveTextContent("Distinct from the loaded work queue.");
+    expect(snapshot).toHaveTextContent("Snapshot is not consistent with the queue.");
+    expect(snapshot).toHaveTextContent("Generated");
+  });
+
   it("renders the analyst table columns and minimal allowed fields", () => {
     renderPanel({
       queue: {
@@ -60,24 +88,74 @@ describe("FraudCaseWorkQueuePanel", () => {
     expect(within(cards).getByRole("button", { name: "Open fraud case CASE-2026-0001" })).toBeInTheDocument();
   });
 
-  it("renders loaded workflow stage counts without fake tab semantics", () => {
+  it("keeps all backend case lifecycle statuses filterable and readable", () => {
+    renderPanel({
+      queue: {
+        content: [
+          workQueueItem({ caseId: "confirmed", status: "CONFIRMED_FRAUD" }),
+          workQueueItem({ caseId: "false-positive", status: "FALSE_POSITIVE" })
+        ],
+        hasNext: false
+      }
+    });
+
+    const table = screen.getByRole("table", { name: "Fraud case work queue table" });
+    const rows = within(table).getAllByRole("row");
+    expect(within(rows[1]).getByText("CONFIRMED FRAUD")).toBeInTheDocument();
+    expect(within(rows[2]).getByText("FALSE POSITIVE")).toBeInTheDocument();
+    const statusFilter = screen.getByLabelText("Status");
+    expect(within(statusFilter).getByRole("option", { name: "CONFIRMED_FRAUD" })).toBeInTheDocument();
+    expect(within(statusFilter).getByRole("option", { name: "FALSE_POSITIVE" })).toBeInTheDocument();
+  });
+
+  it("searches only loaded case identifiers and reports the loaded-result scope", () => {
+    renderPanel({
+      queue: {
+        content: [
+          workQueueItem({ caseId: "case-1", caseNumber: "CASE-1" }),
+          workQueueItem({ caseId: "case-2", caseNumber: "CASE-2", status: "IN_REVIEW" })
+        ],
+        hasNext: true
+      }
+    });
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search loaded cases" }), { target: { value: "case-1" } });
+
+    const table = screen.getByRole("table", { name: "Fraud case work queue table" });
+    expect(within(table).getByText("CASE-1")).toBeInTheDocument();
+    expect(within(table).queryByText("CASE-2")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Showing 1 of 2 loaded cases");
+    expect(screen.getByRole("status")).toHaveTextContent("Search covers only cases already loaded");
+    expect(screen.getByRole("button", { name: "Load more fraud cases" })).toBeEnabled();
+  });
+
+  it("renders counts from authoritative loaded case statuses without invented workflow stages", () => {
     renderPanel({
       queue: {
         content: [
           workQueueItem({ caseId: "case-1", caseNumber: "CASE-1", assignedInvestigatorId: "" }),
-          workQueueItem({ caseId: "case-2", caseNumber: "CASE-2", assignedInvestigatorId: "investigator-1" }),
+          workQueueItem({ caseId: "case-2", caseNumber: "CASE-2", status: "IN_REVIEW", assignedInvestigatorId: "investigator-1" }),
           workQueueItem({ caseId: "case-3", caseNumber: "CASE-3", status: "CLOSED" })
         ],
         hasNext: false
       }
     });
 
-    const stageCounts = screen.getByLabelText("Loaded fraud case workflow stage counts");
-    expect(within(stageCounts).getByText("Loaded unstarted")).toBeInTheDocument();
-    expect(within(stageCounts).getByText("Loaded in progress")).toBeInTheDocument();
-    expect(within(stageCounts).getByText("Loaded ready to submit")).toBeInTheDocument();
+    const statusCounts = screen.getByLabelText("Loaded fraud case status counts");
+    expect(within(statusCounts).getByText("OPEN")).toBeInTheDocument();
+    expect(within(statusCounts).getByText("IN REVIEW")).toBeInTheDocument();
+    expect(within(statusCounts).getByText("CLOSED")).toBeInTheDocument();
+    expect(statusCounts).toHaveTextContent("Counts cover cases loaded in this queue view, not the global case total.");
+    expect(within(statusCounts).queryByText(/unstarted|in progress|ready to submit/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.queryAllByRole("tab")).toHaveLength(0);
+  });
+
+  it("keeps missing alert counts distinct from a recorded zero", () => {
+    renderPanel({ queue: { content: [workQueueItem({ linkedAlertCount: null })], hasNext: false } });
+
+    expect(screen.getByRole("table", { name: "Fraud case work queue table" })).toHaveTextContent("Not supplied");
+    expect(screen.getByLabelText("Fraud case work queue cards")).toHaveTextContent("Not supplied");
   });
 
   it("deduplicates duplicate case ids in the rendered table", () => {
@@ -202,6 +280,16 @@ describe("FraudCaseWorkQueuePanel", () => {
 
 function renderPanel(overrides = {}) {
   const props = {
+    summary: {
+      totalFraudCases: 0,
+      generatedAt: null,
+      scope: "GLOBAL_FRAUD_CASES",
+      snapshotConsistentWithWorkQueue: null
+    },
+    hasSummary: false,
+    summaryLoading: false,
+    summaryError: null,
+    onRetrySummary: vi.fn(),
     queue: { content: [workQueueItem({ assignedInvestigatorId: "" })], hasNext: false, nextCursor: null, sort: "createdAt,desc", size: 20 },
     request: defaultRequest(),
     draftRequest: defaultRequest(),

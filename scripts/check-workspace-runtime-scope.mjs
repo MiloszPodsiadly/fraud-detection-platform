@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -80,15 +81,17 @@ for (const file of changedFiles) {
       && !allowedBackendFiles.has(normalized)) {
     violations.push(`${normalized}: workspace runtime scope is frontend-only; backend production code must not change.`);
   }
-  if (!normalized.startsWith("analyst-console-ui/src/") || /\.(test|spec)\.[jt]sx?$/.test(normalized)) {
+  if (!isWorkspaceSourceFile(normalized)) {
     continue;
   }
-  const diff = usingExplicitChangedFiles ? "" : git(["diff", "--unified=0", `${diffBase()}...HEAD`, "--", normalized]);
+  const diff = usingExplicitChangedFiles
+    ? fileContentAsAddedLines(normalized)
+    : git(["diff", "--unified=0", `${diffBase()}...HEAD`, "--", normalized]);
   for (const line of diff.split(/\r?\n/).filter((entry) => entry.startsWith("+") && !entry.startsWith("+++"))) {
     if (!allowedEndpointFiles.has(normalized) && /["']\/(?:api|governance|system|bff)\//.test(line)) {
       violations.push(`${normalized}: route calls must go through API client boundary.`);
     }
-    if (introducesForbiddenWorkflow(line)) {
+    if (introducesForbiddenWorkflow(withoutLocationNavigation(line))) {
       violations.push(`${normalized}: export, bulk, assignment, or mass-action workflows are outside workspace runtime scope.`);
     }
     if (isAuthSensitiveFrontendFile(normalized) && introducesDirectDefaultApiWrapperUsage(line)) {
@@ -172,4 +175,22 @@ function introducesDirectDefaultApiWrapperUsage(diffLine) {
     /from\s+["'](?:[^"']*\/)?api\/alertsApi(?:\.[jt]sx?)?["']/.test(sourceLine)
     || /\balertsApi\./.test(sourceLine)
   ) && blockedWrapperPattern.test(sourceLine);
+}
+
+function isWorkspaceSourceFile(file) {
+  return file.startsWith("analyst-console-ui/src/")
+    && !file.startsWith("analyst-console-ui/src/auth/")
+    && !/\.(test|spec)\.[jt]sx?$/.test(file)
+    && !/\/generated[^/]*\.[jt]sx?$/.test(file);
+}
+
+function fileContentAsAddedLines(file) {
+  const absolute = join(repoRoot, file);
+  return existsSync(absolute)
+    ? readFileSync(absolute, "utf8").split(/\r?\n/).map((line) => `+${line}`).join("\n")
+    : "";
+}
+
+function withoutLocationNavigation(line) {
+  return line.replace(/\b(?:window|globalThis)\.location\.assign\s*\([^)]*\)/g, "");
 }

@@ -37,11 +37,13 @@ export function TransactionScoringWorkspaceContainer({
       transactionPageRequest={transactionStreamState.request}
       isLoading={transactionStreamState.isLoading}
       isStale={transactionStreamState.isStale}
+      lastSuccessfulAt={transactionStreamState.lastSuccessfulAt}
       error={transactionStreamState.error}
       onRetry={onRetryWorkspace}
       liveUpdateControl={liveRefreshState && onLiveUpdatePauseChange
         ? <WorkspaceLiveUpdateControl state={liveRefreshState} onPauseChange={onLiveUpdatePauseChange} />
         : null}
+      liveUpdateState={liveRefreshState}
       onTransactionFiltersChange={onFiltersChange}
       onOpenTransaction={onOpenTransaction}
       onTransactionPageChange={onPageChange}

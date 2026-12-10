@@ -22,9 +22,27 @@ describe("AlertReadOnlyContextPage", () => {
     expect(await screen.findByRole("heading", { name: "Alert context" })).toBeInTheDocument();
     expect(screen.getByText("Alert score")).toBeInTheDocument();
     expect(screen.getByText("0.91")).toBeInTheDocument();
-    expect(screen.getByText("Read-only alert metadata")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Linked records" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Read-only alert context sections" })).toBeInTheDocument();
+    expect(screen.getByText("Source suspicious transaction")).toBeInTheDocument();
+    expect(screen.getByText("suspicious-1")).toBeInTheDocument();
     expect(screen.getByText("HIGH_AMOUNT_ACTIVITY")).toBeInTheDocument();
     expect(screen.queryByText("Fraud score")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /decision|fraud/i })).not.toBeInTheDocument();
+  });
+
+  it("keeps the source transaction visible while exposing only the linked context surface", async () => {
+    const linkedAlertContextClient = resolverClient();
+    render(page({ suspiciousTransactionId: "source-suspicious-transaction-1", linkedAlertContextClient }));
+
+    expect(await screen.findByRole("heading", { name: "Linked alert overview" })).toBeInTheDocument();
+    expect(screen.getByText("source-suspicious-transaction-1")).toBeInTheDocument();
+    expect(screen.getByText("txn-1")).toBeInTheDocument();
+    expect(linkedAlertContextClient.getSuspiciousTransactionLinkedAlertContext).toHaveBeenCalledWith(
+      "source-suspicious-transaction-1",
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+    expect(screen.queryByRole("button", { name: /submit|confirm|escalate/i })).not.toBeInTheDocument();
   });
 
   it("AlertReadOnlyContextPageAcceptsLinkedAlertResolverClientOnlyTest", async () => {

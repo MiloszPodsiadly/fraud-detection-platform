@@ -1,7 +1,10 @@
 import { formatAmount } from "../utils/format.js";
+import { EvidenceFields } from "./InvestigationPresentation.jsx";
 
 interface TransactionSummaryProps {
   alert: {
+    transactionId?: string | null;
+    customerId?: string | null;
     transactionAmount?: unknown;
     merchantInfo?: {
       merchantName?: string | null;
@@ -19,25 +22,23 @@ export function TransactionSummary({ alert }: TransactionSummaryProps) {
   return (
     <section className="subPanel">
       <h3>Transaction summary</h3>
-      <div className="summaryGrid">
-        <SummaryItem label="Amount" value={formatAmount(alert.transactionAmount)} />
-        <SummaryItem label="Merchant" value={alert.merchantInfo?.merchantName || alert.merchantInfo?.merchantId} />
-        <SummaryItem label="MCC" value={alert.merchantInfo?.merchantCategoryCode} />
-        <SummaryItem label="Channel" value={alert.merchantInfo?.channel} />
-        <SummaryItem label="Device" value={alert.deviceInfo?.deviceId} />
-        <SummaryItem label="IP address" value={alert.deviceInfo?.ipAddress} />
-        <SummaryItem label="Location" value={[alert.locationInfo?.city, alert.locationInfo?.countryCode].filter(Boolean).join(", ")} />
-        <SummaryItem label="Segment" value={alert.customerContext?.segment} />
-      </div>
+      <EvidenceFields items={[
+        { label: "Amount", value: formatAmount(alert.transactionAmount) },
+        { label: "Transaction ID", value: identifierValue(alert.transactionId) },
+        { label: "Customer ID", value: identifierValue(alert.customerId) },
+        { label: "Merchant", value: alert.merchantInfo?.merchantName },
+        { label: "Merchant ID", value: identifierValue(alert.merchantInfo?.merchantId) },
+        { label: "Merchant category code", value: alert.merchantInfo?.merchantCategoryCode },
+        { label: "Channel", value: alert.merchantInfo?.channel },
+        { label: "Device ID", value: identifierValue(alert.deviceInfo?.deviceId) },
+        { label: "IP address", value: alert.deviceInfo?.ipAddress },
+        { label: "Location", value: [alert.locationInfo?.city, alert.locationInfo?.countryCode].filter(Boolean).join(", ") },
+        { label: "Customer segment", value: alert.customerContext?.segment }
+      ]} />
     </section>
   );
 }
 
-function SummaryItem({ label, value }: { label: string; value: string | null | undefined }) {
-  return (
-    <div className="summaryItem">
-      <span>{label}</span>
-      <strong>{value || "Not supplied"}</strong>
-    </div>
-  );
+function identifierValue(value: string | null | undefined) {
+  return value ? <code className="investigationIdentifier">{value}</code> : null;
 }

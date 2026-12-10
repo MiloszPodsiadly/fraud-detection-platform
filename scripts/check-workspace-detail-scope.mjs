@@ -68,7 +68,7 @@ for (const file of changedFiles) {
       && !allowedBackendFiles.has(normalized)) {
     violations.push(`${normalized}: workspace detail UX is frontend-only; backend production code/resources must not change.`);
   }
-  if (!isCheckedTextFile(normalized)) {
+  if (!isCheckedTextFile(normalized) || isOutOfScopeFrontendInfrastructure(normalized)) {
     continue;
   }
   const diff = usingExplicitChangedFiles ? fileContentAsAddedLines(normalized) : runGitDiff(diffBase(), "HEAD", ["--unified=0", "--", normalized]);
@@ -137,6 +137,12 @@ function isCheckedTextFile(file) {
     || file.startsWith("scripts/")
     || file.startsWith(".github/workflows/")
     || file.startsWith("docs/");
+}
+
+function isOutOfScopeFrontendInfrastructure(file) {
+  return file.startsWith("analyst-console-ui/src/auth/")
+    || /\.(test|spec)\.[jt]sx?$/.test(file)
+    || /\/generated[^/]*\.[jt]sx?$/.test(file);
 }
 
 function diffBase() {

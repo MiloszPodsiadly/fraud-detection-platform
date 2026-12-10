@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WORKSPACE_ROUTE_REGISTRY } from "./WorkspaceRouteRegistry.tsx";
 import { WorkspaceRuntimeContext } from "./useWorkspaceRuntime.js";
@@ -17,7 +17,11 @@ const apiClient = {
   getCurrentPromotionReviewReadinessReport: vi.fn(),
   getCurrentModelCard: vi.fn(),
   getGovernanceAdvisoryAudit: vi.fn(),
-  recordGovernanceAdvisoryAudit: vi.fn()
+  recordGovernanceAdvisoryAudit: vi.fn(),
+  getOperationsTransactionAnalytics: vi.fn(),
+  getOperationsAlertAnalytics: vi.fn(),
+  getOperationsSuspiciousSignalAnalytics: vi.fn(),
+  getOperationsFraudCaseLifecycleAnalytics: vi.fn()
 };
 
 describe("workspace runtime ownership", () => {
@@ -36,6 +40,16 @@ describe("workspace runtime ownership", () => {
     apiClient.getCurrentModelCard.mockResolvedValue(modelCard());
     apiClient.getGovernanceAdvisoryAudit.mockResolvedValue({ status: "AVAILABLE", audit_events: [] });
     apiClient.recordGovernanceAdvisoryAudit.mockResolvedValue(undefined);
+    apiClient.getOperationsTransactionAnalytics.mockImplementation((query) => Promise.resolve(
+      transactionOperationsAnalytics(query)
+    ));
+    apiClient.getOperationsAlertAnalytics.mockImplementation((query) => Promise.resolve(
+      alertOperationsAnalytics(query)
+    ));
+    apiClient.getOperationsSuspiciousSignalAnalytics.mockImplementation((query) => Promise.resolve(
+      suspiciousOperationsAnalytics(query)
+    ));
+    apiClient.getOperationsFraudCaseLifecycleAnalytics.mockResolvedValue(fraudCaseOperationsAnalytics());
   });
 
   it("loads only analyst workspace data on initial analyst runtime mount", async () => {
@@ -76,6 +90,49 @@ describe("workspace runtime ownership", () => {
     await waitFor(() => expect(apiClient.getCurrentShadowPerformanceSummary).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(apiClient.getCurrentPromotionReviewReadinessReport).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(apiClient.getCurrentModelCard).toHaveBeenCalledTimes(1));
+  });
+
+  it("loads latest activity from authorized read models and opens exact source identities", async () => {
+    const occurrenceToken = "a".repeat(64);
+    apiClient.listScoredTransactions.mockResolvedValue(page([{
+      transactionId: "txn-latest",
+      scoringOccurrenceToken: occurrenceToken,
+      scoredAt: "2026-12-10T12:30:00Z",
+      riskLevel: "HIGH",
+      fraudScore: 0.91
+    }]));
+    apiClient.listAlerts.mockResolvedValue(alertPage([{
+      alertId: "alert-latest",
+      alertTimestamp: "2026-12-10T12:31:00Z",
+      alertStatus: "OPEN",
+      riskLevel: "CRITICAL"
+    }]));
+    const props = {
+      ...runtimeProps(),
+      onOpenScoredTransaction: vi.fn()
+    };
+
+    renderRuntime("operationsOverview", {}, runtimeValue(), props);
+
+    await screen.findByText("txn-latest");
+    await screen.findByText("alert-latest");
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent))
+      .toEqual(expect.arrayContaining([expect.stringContaining("alert-latest"), expect.stringContaining("txn-latest")]));
+    expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("alert-latest");
+    fireEvent.click(screen.getByRole("button", { name: "Open scored occurrence txn-latest" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open alert alert-latest" }));
+
+    expect(props.onOpenScoredTransaction).toHaveBeenCalledWith("txn-latest", occurrenceToken);
+    expect(props.onOpenAlert).toHaveBeenCalledWith("alert-latest");
+  });
+
+  it("does not load transaction activity or analytics without transaction read authority", async () => {
+    renderRuntime("operationsOverview", { canReadTransactions: false });
+
+    await waitFor(() => expect(apiClient.listAlerts).toHaveBeenCalledTimes(1));
+    expect(apiClient.listScoredTransactions).not.toHaveBeenCalled();
+    expect(apiClient.getOperationsTransactionAnalytics).not.toHaveBeenCalled();
+    expect(apiClient.getOperationsAlertAnalytics).toHaveBeenCalledTimes(1);
   });
 
   it("keeps governance queue and reports analytics as separate active owners", async () => {
@@ -271,10 +328,10 @@ function runtimeElement(routeKey, runtimeOverrides = {}, runtimeContext = runtim
       <Runtime
         route={route}
         sharedWorkspaceReadsEnabled
-        setCounterValue={props.setCounterValue}
         setSessionState={props.setSessionState}
         onOpenAlert={props.onOpenAlert}
         onOpenFraudCase={props.onOpenFraudCase}
+        onOpenScoredTransaction={props.onOpenScoredTransaction}
       >
         {(result) => {
           props.onResult?.(result);
@@ -287,10 +344,10 @@ function runtimeElement(routeKey, runtimeOverrides = {}, runtimeContext = runtim
 
 function runtimeProps() {
   return {
-    setCounterValue: vi.fn(),
     setSessionState: vi.fn(),
     onOpenAlert: vi.fn(),
     onOpenFraudCase: vi.fn(),
+    onOpenScoredTransaction: vi.fn(),
     onResult: null
   };
 }
@@ -338,6 +395,87 @@ function page(content, overrides = {}) {
     size: 25,
     totalElementsCapped: false,
     ...overrides
+  };
+}
+
+function alertPage(content) {
+  return {
+    content,
+    totalElements: content.length,
+    totalPages: content.length > 0 ? 1 : 0,
+    page: 0,
+    size: 10
+  };
+}
+
+function analyticsWindow(query) {
+  const bucketMillis = query.bucketSeconds * 1_000;
+  const from = Date.parse(query.from);
+  const bucketCount = (Date.parse(query.to) - from) / bucketMillis;
+  return {
+    generatedAt: new Date(Date.parse(query.to) + 1_000).toISOString(),
+    window: {
+      ...query,
+      intervalSemantics: "UTC_HALF_OPEN",
+      timezone: "UTC",
+      completenessSemantics: "COMPLETE_CLOSED_BUCKETS_ONLY"
+    },
+    activity: Array.from({ length: bucketCount }, (_, index) => ({
+      from: new Date(from + index * bucketMillis).toISOString(),
+      to: new Date(from + (index + 1) * bucketMillis).toISOString(),
+      count: 0
+    }))
+  };
+}
+
+function transactionOperationsAnalytics(query) {
+  return {
+    ...analyticsWindow(query),
+    populationSemantics: "TEST_TRANSACTION_POPULATION",
+    coverageSemantics: "COMPLETE_TEST_FIXTURE",
+    scoreRecordsInWindow: 0,
+    validScoreRecords: 0,
+    unknownOrInvalidScoreRecords: 0,
+    unknownRiskRecords: 0,
+    riskDistribution: ["LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"].map((category) => ({ category, count: 0 })),
+    scoreHistogram: [
+      { label: "0.00–0.20", lowerInclusive: 0, upperExclusive: 0.2, includesOne: false, count: 0 },
+      { label: "0.20–0.40", lowerInclusive: 0.2, upperExclusive: 0.4, includesOne: false, count: 0 },
+      { label: "0.40–0.60", lowerInclusive: 0.4, upperExclusive: 0.6, includesOne: false, count: 0 },
+      { label: "0.60–0.80", lowerInclusive: 0.6, upperExclusive: 0.8, includesOne: false, count: 0 },
+      { label: "0.80–1.00", lowerInclusive: 0.8, upperExclusive: 1, includesOne: true, count: 0 }
+    ]
+  };
+}
+
+function alertOperationsAnalytics(query) {
+  return {
+    ...analyticsWindow(query),
+    populationSemantics: "TEST_ALERT_POPULATION",
+    coverageSemantics: "COMPLETE_TEST_FIXTURE",
+    alertRecords: 0,
+    riskDistribution: ["LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"].map((category) => ({ category, count: 0 }))
+  };
+}
+
+function suspiciousOperationsAnalytics(query) {
+  return {
+    ...analyticsWindow(query),
+    populationSemantics: "TEST_SUSPICIOUS_SIGNAL_POPULATION",
+    coverageSemantics: "COMPLETE_TEST_FIXTURE",
+    signalRecords: 0,
+    riskDistribution: ["LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"].map((category) => ({ category, count: 0 }))
+  };
+}
+
+function fraudCaseOperationsAnalytics() {
+  return {
+    generatedAt: new Date().toISOString(),
+    populationSemantics: "TEST_CURRENT_CASE_POPULATION",
+    coverageSemantics: "COMPLETE_TEST_FIXTURE",
+    currentCases: 0,
+    statusDistribution: ["OPEN", "IN_REVIEW", "ESCALATED", "RESOLVED", "REOPENED", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "CLOSED", "UNKNOWN"]
+      .map((category) => ({ category, count: 0 }))
   };
 }
 

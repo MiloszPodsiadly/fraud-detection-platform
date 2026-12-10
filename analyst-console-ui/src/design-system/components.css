@@ -1,4 +1,8 @@
-.ds-button {
+.ds-button,
+.primaryButton,
+.secondaryButton,
+.rowButton,
+.backButton {
   display: inline-flex;
   min-height: 2.5rem;
   align-items: center;
@@ -16,23 +20,35 @@
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
-.ds-button-primary {
+.ds-button-primary,
+.primaryButton {
   background: var(--color-accent);
   color: var(--color-accent-contrast);
 }
 
-.ds-button-primary:hover:not(:disabled) {
+.ds-button-primary:hover:not(:disabled),
+.primaryButton:hover:not(:disabled) {
   background: var(--color-accent-hover);
 }
 
-.ds-button-secondary {
+.ds-button-secondary,
+.secondaryButton,
+.rowButton,
+.backButton {
   border-color: var(--color-border);
   background: var(--color-surface);
 }
 
 .ds-button-secondary:hover:not(:disabled),
-.ds-button-quiet:hover:not(:disabled) {
+.ds-button-quiet:hover:not(:disabled),
+.secondaryButton:hover:not(:disabled),
+.rowButton:hover:not(:disabled),
+.backButton:hover:not(:disabled) {
   background: var(--surface-hover);
+}
+
+.compactButton {
+  padding: 0.55rem 0.75rem;
 }
 
 .ds-button-danger {
@@ -46,7 +62,11 @@
   color: var(--color-text-secondary);
 }
 
-.ds-button:disabled {
+.ds-button:disabled,
+.primaryButton:disabled,
+.secondaryButton:disabled,
+.rowButton:disabled,
+.backButton:disabled {
   border-color: var(--color-border);
   background: var(--color-surface-muted);
   color: var(--color-text-disabled);
@@ -54,6 +74,10 @@
 }
 
 .ds-button:focus-visible,
+.primaryButton:focus-visible,
+.secondaryButton:focus-visible,
+.rowButton:focus-visible,
+.backButton:focus-visible,
 .ds-input:focus-visible,
 .ds-tab:focus-visible,
 .ds-tooltip:focus-visible,

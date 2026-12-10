@@ -4,6 +4,8 @@ import { isAbortError } from "../api/alertsApi.js";
 import { DetailHeader } from "../components/DetailHeader.jsx";
 import { EmptyState } from "../components/EmptyState.jsx";
 import { ErrorState } from "../components/ErrorState.jsx";
+import { InvestigationLayout } from "../components/InvestigationLayout.jsx";
+import { EvidenceFields, InvestigationSection, InvestigationSectionNavigation } from "../components/InvestigationPresentation.jsx";
 import { LoadingPanel } from "../components/LoadingPanel.jsx";
 import { formatDateTime, formatScore } from "../utils/format.js";
 
@@ -153,7 +155,7 @@ export function AlertReadOnlyContextPage({
   }
 
   return (
-    <section className="detailsLayout pageEnter">
+    <InvestigationLayout className="pageEnter" variant="full-width">
       <div className="panel detailsMain">
         {isLoading && <LoadingPanel label="Loading alert context..." />}
         {!isLoading && detailState === "access-denied" && (
@@ -228,13 +230,35 @@ export function AlertReadOnlyContextPage({
               headingId={`read-only-alert-context-${safeDomId(availableContext.alertId)}`}
             />
             <ReadOnlyAlertContextBanner />
-            <div className="metricGrid">
-              <Metric label="Alert score" value={formatScore(availableContext.alertScore)} />
-              <Metric label="Operational status" value={availableContext.alertStatus} />
-              <Metric label="Risk level" value={availableContext.riskLevel} />
-              <Metric label="Customer" value={availableContext.customerId} />
-            </div>
-            <div className="splitGrid">
+            <InvestigationSectionNavigation label="Read-only alert context sections" items={[
+              { id: "linked-alert-overview", label: "Overview" },
+              { id: "linked-alert-risk", label: "Risk explanation" },
+              { id: "linked-alert-records", label: "Linked records" }
+            ]} />
+            <InvestigationSection
+              id="linked-alert-overview"
+              title="Linked alert overview"
+              eyebrow="Read-only context"
+              description="Found through the source suspicious transaction. This view does not load a broader alert record."
+            >
+              <div className="metricGrid">
+                <Metric label="Alert score" value={formatScore(availableContext.alertScore)} />
+                <Metric label="Operational status" value={availableContext.alertStatus} />
+                <Metric label="Recorded risk" value={availableContext.riskLevel} />
+              </div>
+              <EvidenceFields items={[
+                { label: "Linked alert ID", value: identifierValue(availableContext.alertId) },
+                { label: "Source suspicious transaction", value: identifierValue(suspiciousTransactionId) },
+                { label: "Created at", value: formatDateTime(availableContext.createdAt) },
+                { label: "Updated at", value: formatDateTime(availableContext.updatedAt) }
+              ]} />
+            </InvestigationSection>
+            <InvestigationSection
+              id="linked-alert-risk"
+              title="Risk explanation"
+              eyebrow="Recorded reason codes"
+              description="These reason codes are supplied by the linked-context response; they do not establish an analyst decision or a final case outcome."
+            >
               <section className="subPanel">
                 <h3>Reason codes</h3>
                 <div className="tagList">
@@ -246,30 +270,31 @@ export function AlertReadOnlyContextPage({
                   )}
                 </div>
               </section>
-              <section className="subPanel">
-                <h3>Read-only alert metadata</h3>
-                <dl className="kvList">
-                  <div><dt>Alert</dt><dd>{valueOrUnknown(availableContext.alertId)}</dd></div>
-                  <div><dt>Transaction</dt><dd>{valueOrUnknown(availableContext.transactionId)}</dd></div>
-                  <div><dt>Customer</dt><dd>{valueOrUnknown(availableContext.customerId)}</dd></div>
-                  <div><dt>Account</dt><dd>{valueOrUnknown(availableContext.accountId)}</dd></div>
-                  <div><dt>Correlation ID</dt><dd>{valueOrUnknown(availableContext.correlationId)}</dd></div>
-                  <div><dt>Score decision ID</dt><dd>{valueOrUnknown(availableContext.scoreDecisionId)}</dd></div>
-                  <div><dt>Created at</dt><dd>{formatDateTime(availableContext.createdAt)}</dd></div>
-                  <div><dt>Updated at</dt><dd>{formatDateTime(availableContext.updatedAt)}</dd></div>
-                </dl>
-              </section>
-            </div>
+            </InvestigationSection>
+            <InvestigationSection
+              id="linked-alert-records"
+              title="Linked records"
+              eyebrow="Linked response identifiers"
+              description="Only references present in the linked-context payload are shown. No additional transaction or alert fetch is made."
+            >
+              <EvidenceFields items={[
+                { label: "Transaction ID", value: identifierValue(availableContext.transactionId) },
+                { label: "Customer ID", value: identifierValue(availableContext.customerId) },
+                { label: "Account ID", value: identifierValue(availableContext.accountId) },
+                { label: "Correlation ID", value: identifierValue(availableContext.correlationId) },
+                { label: "Score decision ID", value: identifierValue(availableContext.scoreDecisionId) }
+              ]} />
+            </InvestigationSection>
           </>
         )}
       </div>
-    </section>
+    </InvestigationLayout>
   );
 }
 
 function ReadOnlyState({ title, message, workspaceLabel, onBack, headingRef }: ReadOnlyStateProps) {
   return (
-    <section className="detailsLayout pageEnter">
+    <InvestigationLayout className="pageEnter" variant="full-width">
       <div className="panel detailsMain">
         <ReadOnlyStateContent
           title={title}
@@ -279,7 +304,7 @@ function ReadOnlyState({ title, message, workspaceLabel, onBack, headingRef }: R
           headingRef={headingRef}
         />
       </div>
-    </section>
+    </InvestigationLayout>
   );
 }
 
@@ -322,10 +347,13 @@ function ReadOnlyAlertContextBanner() {
 }
 
 function Metric({ label, value }: { label: string; value: unknown }) {
+  const displayValue = (typeof value === "string" || typeof value === "number") && value !== ""
+    ? value
+    : "Unknown";
   return (
     <div className="metricCard">
       <span>{label}</span>
-      <strong>{typeof value === "string" || typeof value === "number" ? value || "Unknown" : "Unknown"}</strong>
+      <strong>{displayValue}</strong>
     </div>
   );
 }
@@ -380,9 +408,8 @@ function normalizeComparable(value: unknown): string {
   return value === null || value === undefined ? "" : String(value).trim();
 }
 
-function valueOrUnknown(value: unknown): string {
-  const normalized = normalizeComparable(value);
-  return normalized || "Unknown";
+function identifierValue(value: string | null | undefined) {
+  return value ? <code className="investigationIdentifier">{value}</code> : null;
 }
 
 function safeDomId(value: unknown): string {

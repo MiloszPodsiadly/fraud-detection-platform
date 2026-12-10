@@ -4,6 +4,7 @@ import { merchantDisplayValue } from "../transactions/merchantDisplay.js";
 import { alertRecommendationPresentation } from "../transactions/alertRecommendationPresentation.js";
 import { isScoringOccurrenceToken } from "../transactions/transactionOccurrence.js";
 import type { ScoredTransactionRow } from "../transactions/transactionDetailContract.js";
+import { InvestigationTableViewport } from "./InvestigationPresentation.jsx";
 
 interface Props {
   transactions: readonly ScoredTransactionRow[];
@@ -15,18 +16,19 @@ export function TransactionMonitorTable({
   onOpenTransaction
 }: Props) {
   return (
-    <div className="tableWrap">
+    <InvestigationTableViewport label="Scored transaction results">
       <table className="alertTable">
+        <caption>Scored transaction occurrences</caption>
         <thead>
           <tr>
-            <th>Risk</th>
-            <th>Transaction</th>
-            <th>Merchant</th>
-            <th>Amount</th>
-            <th>Alert recommendation</th>
-            <th>Scored</th>
-            <th className="numericCell">Score</th>
-            <th>Detail</th>
+            <th scope="col">Risk</th>
+            <th scope="col">Transaction</th>
+            <th scope="col">Merchant</th>
+            <th scope="col">Amount</th>
+            <th scope="col">Alert recommendation</th>
+            <th scope="col">Scored at</th>
+            <th scope="col" className="numericCell">Score</th>
+            <th scope="col">Details</th>
           </tr>
         </thead>
         <tbody>
@@ -38,7 +40,7 @@ export function TransactionMonitorTable({
             return (
                 <tr key={`${transaction.transactionId}:${occurrenceToken || "occurrence-unavailable"}`}>
                   <td><RiskBadge riskLevel={transaction.riskLevel} /></td>
-                  <td>
+                  <td className="transactionTableIdentity">
                     <strong>{transaction.transactionId}</strong>
                     <span>{transaction.customerId}</span>
                   </td>
@@ -73,6 +75,6 @@ export function TransactionMonitorTable({
           })}
         </tbody>
       </table>
-    </div>
+    </InvestigationTableViewport>
   );
 }

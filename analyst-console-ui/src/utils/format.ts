@@ -51,7 +51,13 @@ export function formatScore(value: unknown): string {
     return "N/A";
   }
 
-  return Number(value).toFixed(2);
+  const scoreText = typeof value === "string" ? value.trim() : null;
+  const score = typeof value === "number"
+    ? value
+    : scoreText && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(scoreText)
+      ? Number(scoreText)
+      : Number.NaN;
+  return Number.isFinite(score) ? score.toFixed(2) : "Not available";
 }
 
 export function formatAmount(money: unknown): string {

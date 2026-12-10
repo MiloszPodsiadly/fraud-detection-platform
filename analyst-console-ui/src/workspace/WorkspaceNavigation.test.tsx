@@ -69,5 +69,24 @@ describe("WorkspaceNavigation", () => {
 
     expect(screen.getByRole("link", { name: "Alerts" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("heading", { name: "Operations" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Alerts" }).querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("uses decorative route-specific icons rather than route-label initials", () => {
+    render(
+      <WorkspaceNavigation
+        workspacePage="transactionScoring"
+        onWorkspaceChange={vi.fn()}
+      />
+    );
+
+    const navigation = screen.getByRole("navigation", { name: "Primary workspace sections" });
+    const links = within(navigation).getAllByRole("link");
+    expect(links).toHaveLength(WORKSPACE_ROUTE_ENTRIES.length);
+    for (const link of links) {
+      expect(link.querySelector("svg.workspaceNavigationIcon")).toHaveAttribute("aria-hidden", "true");
+      expect(link.querySelector("svg.workspaceNavigationIcon path")).toBeTruthy();
+      expect(link.querySelector(".workspaceNavigationMark")).toBeNull();
+    }
   });
 });

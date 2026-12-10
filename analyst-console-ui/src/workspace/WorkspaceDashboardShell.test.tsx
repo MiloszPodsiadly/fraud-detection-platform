@@ -20,7 +20,8 @@ describe("WorkspaceDashboardShell composition", () => {
     expect(shellSource).toContain("resolveWorkspaceRouteResult(workspacePage)");
     expect(shellSource).toContain("const ActiveWorkspaceRuntime = activeRoute.Runtime");
     expect(shellSource).toContain("<ActiveWorkspaceRuntime");
-    expect(shellSource).toContain("workspaceRoutes={visibleWorkspaceRoutes(WORKSPACE_ROUTE_ENTRIES");
+    expect(shellSource).toContain("const authorizedRoutes = authorizedWorkspaceRoutes(WORKSPACE_ROUTE_ENTRIES");
+    expect(shellSource).toContain("workspaceRoutes={authorizedRoutes}");
   });
 
   it("delegates refresh behavior to the single refresh contract", () => {
@@ -46,10 +47,9 @@ describe("WorkspaceDashboardShell composition", () => {
     expect(shellSource).not.toContain("ReportsWorkspaceContainer");
   });
 
-  it("keeps shared counters and detail routing single-owned by the shell", () => {
-    expect(shellSource).toContain("useWorkspaceCounters");
+  it("keeps shared counter reads off unrelated routes and detail routing single-owned by the shell", () => {
+    expect(shellSource).not.toContain("useWorkspaceCounters");
     expect(shellSource).toContain("<WorkspaceDetailRouter");
-    expect(shellSource.match(/useWorkspaceCounters\(/g)).toHaveLength(1);
     expect(shellSource.match(/<WorkspaceDetailRouter/g)).toHaveLength(1);
   });
 
@@ -62,30 +62,22 @@ describe("WorkspaceDashboardShell composition", () => {
     }));
   });
 
-  it("shadowPerformanceWorkspaceLoadsSharedWorkspaceCounters", async () => {
+  it("shadowPerformanceWorkspaceLoads only its active model evidence reads", async () => {
     const apiClient = renderShadowPerformanceShell();
 
     await waitFor(() => expect(apiClient.getCurrentShadowPerformanceSummary).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(apiClient.listAlerts).toHaveBeenCalledTimes(1));
-    expect(apiClient.getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1);
-    expect(apiClient.getSuspiciousTransactionSummary).toHaveBeenCalledTimes(1);
-    expect(apiClient.listScoredTransactions).toHaveBeenCalledTimes(1);
+    expect(apiClient.listAlerts).not.toHaveBeenCalled();
+    expect(apiClient.getFraudCaseWorkQueueSummary).not.toHaveBeenCalled();
+    expect(apiClient.getSuspiciousTransactionSummary).not.toHaveBeenCalled();
+    expect(apiClient.listScoredTransactions).not.toHaveBeenCalled();
   });
 
-  it("shadowPerformanceWorkspaceRendersSharedWorkspaceCounters", async () => {
+  it("shadowPerformanceWorkspaceDoesNotRender unrelated global counters", async () => {
     const apiClient = renderShadowPerformanceShell();
 
     await waitFor(() => expect(apiClient.getCurrentShadowPerformanceSummary).toHaveBeenCalledTimes(1));
-    const overview = await screen.findByRole("region", { name: "Workspace overview metrics" });
-    expect(overview).toHaveTextContent("Alerts");
-    expect(overview).toHaveTextContent("41");
-    expect(overview).toHaveTextContent("Global fraud cases");
-    expect(overview).toHaveTextContent("42");
-    expect(overview).toHaveTextContent("Suspicious signals");
-    expect(overview).toHaveTextContent("43");
-    expect(overview).toHaveTextContent("Transactions");
-    expect(overview).toHaveTextContent("44");
-    expect(overview).toHaveTextContent("Not verified");
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Not verified")).not.toBeInTheDocument();
     expect(screen.queryByText("Some workspace counters are temporarily unavailable.")).not.toBeInTheDocument();
   });
 
@@ -97,11 +89,9 @@ describe("WorkspaceDashboardShell composition", () => {
       shadowPageSource
     ].join("\n");
 
-    expect(shellSource).toContain("useWorkspaceCounters");
-    expect(shellSource).not.toContain("transactions: navigationState.transactionPage?.totalElements");
-    expect(shellSource).toContain("alerts: navigationState.alertPage?.totalElements ?? null");
-    expect(shellSource).toContain("workspaceCounters={workspaceCountersForRoute}");
-    expect(shellSource).toContain("workspaceCountersStatus={workspaceCounterState}");
+    expect(shellSource).not.toContain("useWorkspaceCounters");
+    expect(shellSource).not.toContain("workspaceCounters");
+    expect(shellSource).not.toContain("workspaceCounterState");
     expect(shadowContainerSource).toContain("summary={summaryState.summary}");
     expect(shadowContentSources).not.toContain("useWorkspaceCounters");
     expect(shadowContentSources).not.toContain("workspaceCounters");
@@ -144,10 +134,10 @@ function renderShadowPerformanceShell() {
 function apiClientMock() {
   return {
     getCurrentShadowPerformanceSummary: vi.fn().mockResolvedValue(shadowSummary()),
-    listAlerts: vi.fn().mockResolvedValue({ totalElements: 41 }),
-    getFraudCaseWorkQueueSummary: vi.fn().mockResolvedValue({ totalFraudCases: 42 }),
-    getSuspiciousTransactionSummary: vi.fn().mockResolvedValue({ totalSuspiciousTransactions: 43 }),
-    listScoredTransactions: vi.fn().mockResolvedValue({ totalElements: 44 })
+    listAlerts: vi.fn(),
+    getFraudCaseWorkQueueSummary: vi.fn(),
+    getSuspiciousTransactionSummary: vi.fn(),
+    listScoredTransactions: vi.fn()
   };
 }
 

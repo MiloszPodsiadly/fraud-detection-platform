@@ -1,12 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Component, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { Component, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUTHORITIES } from "../auth/session.js";
 import { availableDetail } from "../transactions/transactionRiskIntelligenceFixtures.js";
 import { WorkspaceRuntimeProvider } from "./WorkspaceRuntimeProvider.jsx";
+import { WorkspaceDetailRouter } from "./WorkspaceDetailRouter.jsx";
 import { WorkspaceDashboardShell } from "./WorkspaceDashboardShell.tsx";
 import { WORKSPACE_ROUTE_REGISTRY } from "./WorkspaceRouteRegistry.tsx";
-import { useWorkspaceCounters } from "./useWorkspaceCounters.js";
+import { useWorkspaceRuntime } from "./useWorkspaceRuntime.js";
 
 const provider = {
   kind: "demo",
@@ -18,28 +19,30 @@ const alertRoute = WORKSPACE_ROUTE_REGISTRY.fraudTransaction;
 const AlertRuntime = alertRoute.Runtime;
 const PRIVATE_ALERT_DIAGNOSTIC = "customer-55931 Bearer eyJhbGciOiJIUzI1NiJ9 internal-alerts.private \\n at FraudQueueService.java:612 cursor-secret-7f2";
 
-function expectOverviewMetric(label: string, value: string | number) {
-  const overview = screen.getByRole("region", { name: "Workspace overview metrics" });
-  const metricLabel = within(overview).getByText(label, { selector: "dt" });
-  expect(metricLabel.parentElement?.textContent).toContain(String(value));
-}
-
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
 describe("transaction scoring read boundary with real provider, API client, hooks and views", () => {
-  it("does not present the initial empty page as a confirmed zero counter", async () => {
+  it("shows loading and empty states without presenting an unrequested global count", async () => {
     const pending = deferred();
-    installTransport({ list: () => pending.promise.then((response) => response.clone()) });
+    const transport = installTransport({ list: () => pending.promise.then((response) => response.clone()) });
     const frames = [];
     render(<StatefulWorkspaceShell currentSession={session("a")} frames={frames} />);
 
-    expectOverviewMetric("Transactions", "Unavailable");
+    expect(await screen.findByText("Loading scored transactions..." )).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
+    expect(transport.calls).toHaveLength(1);
+    expect(transport.calls[0].params).toMatchObject({ size: "25", page: "0" });
 
-    await act(async () => pending.resolve(jsonResponse(listPage("a", {}, 0))));
-    await waitFor(() => expectOverviewMetric("Transactions", 0));
+    await act(async () => pending.resolve(jsonResponse({
+      content: [], page: 0, size: 25, totalElements: 0, totalPages: 0, totalElementsCapped: false
+    })));
+    expect(await screen.findByText("No scored transactions match this view")).toBeInTheDocument();
+    expect(screen.getByText("Last successful refresh")).toBeInTheDocument();
+    expect(screen.getByText("Automatic updates")).toBeInTheDocument();
+    expect(transport.calls).toHaveLength(1);
   });
 
   it("rejects an invalid scored fraudScore and recovers through the real workspace retry", async () => {
@@ -80,103 +83,23 @@ describe("transaction scoring read boundary with real provider, API client, hook
     expect(screen.queryByTestId("render-failure")).not.toBeInTheDocument();
   });
 
-  it("keeps the Transactions overview count global while the stream is filtered", async () => {
+  it("shows only the authoritative filtered total and does not request unrelated counters", async () => {
     const transport = installTransport({
       list: (call) => {
-        if (call.params.size === "1") return jsonResponse(listPage("a", call.params, 12400));
         return jsonResponse(listPage("a", call.params, call.params.query ? 72 : 12400));
       }
     });
-    render(<StatefulWorkspaceShell currentSession={counterSession("a")} frames={[]} />);
+    render(<StatefulWorkspaceShell currentSession={session("a")} frames={[]} />);
 
-    await waitFor(() => expectOverviewMetric("Transactions", 12400));
+    expect(await screen.findByText("Merchant a")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Search"), { target: { value: "narrowed" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
 
     expect(await screen.findByText("Page 1 of 3")).toBeInTheDocument();
-    await waitFor(() => expectOverviewMetric("Transactions", 12400));
-    expect(transport.calls.filter((call) => call.kind === "list" && call.params.size === "1")).toHaveLength(1);
-    expect(transport.calls.filter((call) => call.kind === "list" && call.params.size === "25" && call.params.query === "narrowed")).toHaveLength(1);
-  });
-
-  it.each(["filtered-first", "global-counter-first"])(
-    "keeps a failed global count unavailable when the filtered stream resolves %s",
-    async (completionOrder) => {
-      const globalCounter = deferred();
-      const filteredStream = deferred();
-      const transport = installTransport({
-        list: (call) => {
-          if (call.params.size === "1") return globalCounter.promise;
-          if (call.params.query === "narrowed") return filteredStream.promise;
-          return jsonResponse(listPage("a", call.params, 12400));
-        }
-      });
-      const frames = [];
-      render(<StatefulWorkspaceShell currentSession={counterSession("a")} frames={frames} />);
-
-      expect(await screen.findByText("Merchant a")).toBeInTheDocument();
-      fireEvent.change(screen.getByLabelText("Search"), { target: { value: "narrowed" } });
-      fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
-      await waitFor(() => expect(transport.calls.some((call) => call.kind === "list"
-        && call.params.size === "25" && call.params.query === "narrowed")).toBe(true));
-
-      const finishGlobalCounterFailure = async () => {
-        await act(async () => {
-          globalCounter.resolve(jsonResponse({ message: "private counter failure" }, 503));
-          await Promise.resolve();
-          await Promise.resolve();
-        });
-      };
-      const finishFilteredStream = async () => {
-        await act(async () => filteredStream.resolve(jsonResponse(
-          listPage("a", { page: "0", size: "25", query: "narrowed" }, 72, "txn-filtered")
-        )));
-      };
-
-      if (completionOrder === "global-counter-first") {
-        await finishGlobalCounterFailure();
-        await finishFilteredStream();
-      } else {
-        await finishFilteredStream();
-        await finishGlobalCounterFailure();
-      }
-
-      expect(await screen.findByText("Page 1 of 3")).toBeInTheDocument();
-      expect(screen.getAllByText("72", { selector: "strong" }).length).toBeGreaterThan(0);
-      expectOverviewMetric("Transactions", "Unavailable");
-      for (const frame of frames) expect(frame.text).not.toMatch(/Transactions\s*72/);
-    }
-  );
-
-  it("keeps the previous valid global count as last known after a filtered refresh fails", async () => {
-    let globalReads = 0;
-    const transport = installTransport({
-      list: (call) => {
-        if (call.params.size === "1") {
-          globalReads += 1;
-          return globalReads === 1
-            ? jsonResponse(listPage("a", call.params, 12400))
-            : jsonResponse({ message: "private counter failure" }, 503);
-        }
-        return jsonResponse(listPage("a", call.params, call.params.query ? 72 : 12400));
-      },
-      detail: (call) => call.path.endsWith("/alerts") && call.params.size === "1"
-        ? jsonResponse({ message: "private alert counter failure" }, 503)
-        : detailFor(call.owner, call.path.split("/").at(-1))
-    });
-    render(<StatefulWorkspaceShell currentSession={counterSession("a")} frames={[]} />);
-
-    await waitFor(() => expectOverviewMetric("Transactions", 12400));
-    fireEvent.change(screen.getByLabelText("Search"), { target: { value: "narrowed" } });
-    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
-    expect(await screen.findByText("Page 1 of 3")).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: "Retry counters" }));
-    await waitFor(() => expect(transport.calls.filter((call) => call.kind === "list" && call.params.size === "1")).toHaveLength(2));
-
-    expectOverviewMetric("Transactions", 12400);
-    expect(screen.getByRole("region", { name: "Workspace overview metrics" })).toHaveTextContent("Last known value");
-    expect(screen.getAllByText("72", { selector: "strong" }).length).toBeGreaterThan(0);
-    expect(transport.calls.filter((call) => call.kind === "list" && call.params.size === "1")).toHaveLength(2);
+    expect(screen.getByText("72")).toBeInTheDocument();
+    expect(screen.getByText("total filtered scored transactions")).toBeInTheDocument();
+    expect(transport.calls.every((call) => call.params.size === "25")).toBe(true);
+    expect(transport.calls.some((call) => call.path.includes("/summary"))).toBe(false);
   });
 
   it("does not let a saved runtime refresh call the next owner's transaction client", async () => {
@@ -199,10 +122,10 @@ describe("transaction scoring read boundary with real provider, API client, hook
     await waitFor(() => expect(transport.calls.filter((call) => call.owner === "b" && call.kind === "list")).toHaveLength(ownerBCallsBeforeStaleRefresh + 1));
   });
 
-  it("does not present the initial empty alert page as a confirmed zero counter", async () => {
+  it("shows an empty alert state only after the active alert page confirms zero", async () => {
     const pending = deferred();
-    installTransport({ detail: () => pending.promise });
     const frames = [];
+    const transport = installTransport({ detail: () => pending.promise });
     render(<StatefulWorkspaceShell
       currentSession={{ ...session("a"), authorities: [AUTHORITIES.ALERT_READ] }}
       frames={frames}
@@ -210,20 +133,22 @@ describe("transaction scoring read boundary with real provider, API client, hook
     />);
 
     expect(screen.queryByText("No alerts on this loaded page match the local filters.")).not.toBeInTheDocument();
-    expectOverviewMetric("Alerts", "Unavailable");
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
+    expect(transport.calls).toHaveLength(1);
 
     await act(async () => pending.resolve(jsonResponse({ content: [], page: 0, size: 10, totalElements: 0, totalPages: 0 })));
-    await waitFor(() => expectOverviewMetric("Alerts", 0));
+    expect(await screen.findByText("No alerts on this loaded page match the local filters.")).toBeInTheDocument();
+    expect(transport.calls).toHaveLength(1);
   });
 
-  it("does not publish contradictory alert rows or counters after a successful page", async () => {
+  it("does not publish contradictory alert rows after an invalid page response", async () => {
     let alertReads = 0;
-    const onCounterUpdate = vi.fn();
     const invalidRows = ["contradictory-1", "contradictory-2"].map((alertId) => ({
       ...alertPage("invalid").content[0],
       alertId,
       alertReason: alertId
     }));
+    const frames = [];
     installTransport({
       detail: (call) => {
         if (!call.path.endsWith("/alerts")) return jsonResponse({}, 404);
@@ -238,23 +163,19 @@ describe("transaction scoring read boundary with real provider, API client, hook
         });
       }
     });
-    render(<AlertCounterRuntimeShell
+    render(<AlertWorkspaceRuntime
       currentSession={{ ...session("a"), authorities: [AUTHORITIES.ALERT_READ] }}
-      frames={[]}
-      onCounterUpdate={onCounterUpdate}
+      frames={frames}
     />);
 
     expect(await screen.findByText("private-reason-known")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId("global-alerts")).toHaveTextContent("1"));
-    fireEvent.click(screen.getByRole("button", { name: "Refresh queue" }));
+    await act(async () => { await frames.at(-1).result.refreshWorkspace(); });
 
     expect(await screen.findByText("Alerts are temporarily unavailable. Please retry.")).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.queryByText("contradictory-1")).not.toBeInTheDocument();
     expect(screen.queryByText("contradictory-2")).not.toBeInTheDocument();
-    expect(screen.getByTestId("global-alerts")).toHaveTextContent("1");
-    expect(onCounterUpdate).toHaveBeenCalledTimes(1);
-    expect(onCounterUpdate).toHaveBeenCalledWith("alerts", 1);
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
   });
 
   it.each([
@@ -401,106 +322,6 @@ describe("transaction scoring read boundary with real provider, API client, hook
     expect(screen.getByLabelText("Search")).toHaveValue("");
   });
 
-  it("fences one A-to-B-to-A lifecycle across alerts, transactions, counters, details, and callbacks", async () => {
-    const pendingAAlerts = deferred();
-    const pendingBTransactions = deferred();
-    const calls = [];
-    let holdNextBTransactionRefresh = false;
-    const fetchTransport = vi.fn((url, options) => {
-      const parsed = new URL(url, "http://localhost");
-      const owner = options.headers["X-Test-Owner"];
-      const path = parsed.pathname;
-      const params = Object.fromEntries(parsed.searchParams);
-      calls.push({ owner, path, params, signal: options.signal });
-
-      if (path.endsWith("/alerts")) {
-        if (owner === "a" && params.size === "25") return pendingAAlerts.promise;
-        return Promise.resolve(jsonResponse(alertPage(owner)));
-      }
-      if (path.endsWith("/scored")) {
-        if (params.size === "1") {
-          return Promise.resolve(jsonResponse(listPage(owner, params, owner === "a" ? 12400 : 9800)));
-        }
-        if (owner === "b" && params.query === "txn-b-filter" && holdNextBTransactionRefresh) {
-          holdNextBTransactionRefresh = false;
-          return pendingBTransactions.promise;
-        }
-        return Promise.resolve(jsonResponse(listPage(owner, params, owner === "a" ? 731 : 72)));
-      }
-      if (path.includes("/transactions/scored/")) {
-        const transactionId = path.split("/").at(-1);
-        return Promise.resolve(jsonResponse(detailFor(owner, transactionId)));
-      }
-      if (path.endsWith("/feedback")) return Promise.resolve(jsonResponse({}, 404));
-      return Promise.resolve(jsonResponse({}, 404));
-    });
-    vi.stubGlobal("fetch", fetchTransport);
-    const frames = [];
-    const sessionA = counterSession("a");
-    const sessionB = counterSession("b");
-    const { rerender } = render(
-      <IntegratedWorkspaceHarness currentSession={sessionA} workspacePage="fraudTransaction" frames={frames} />
-    );
-
-    expect(await screen.findByText("private-reason-a")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId("global-transactions")).toHaveTextContent("12400"));
-    fireEvent.change(screen.getByLabelText("Search"), { target: { value: "private-a-filter" } });
-    fireEvent.change(screen.getByLabelText("Risk"), { target: { value: "HIGH" } });
-    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "OPEN" } });
-    fireEvent.change(screen.getByLabelText("Page size"), { target: { value: "25" } });
-    await waitFor(() => expect(calls.some((call) => call.owner === "a" && call.path.endsWith("/alerts") && call.params.size === "25")).toBe(true));
-    const pendingAAlertCall = calls.find((call) => call.owner === "a" && call.path.endsWith("/alerts") && call.params.size === "25");
-    expect(screen.getByLabelText("Search")).toHaveValue("private-a-filter");
-
-    frames.length = 0;
-    rerender(<IntegratedWorkspaceHarness currentSession={sessionB} workspacePage="fraudTransaction" frames={frames} />);
-    expectAlertFilterFrames(frames, { Search: "", Risk: "ALL", Status: "ALL" });
-    expect(frames.some((frame) => frame.text.includes("private-reason-a") || frame.text.includes("private-a-filter"))).toBe(false);
-    expect(pendingAAlertCall.signal.aborted).toBe(true);
-    expect(await screen.findByText("private-reason-b")).toBeInTheDocument();
-    await act(async () => pendingAAlerts.resolve(jsonResponse({ ...alertPage("a-late"), size: 25 })));
-    expect(screen.queryByText("private-reason-a-late")).not.toBeInTheDocument();
-
-    frames.length = 0;
-    rerender(<IntegratedWorkspaceHarness currentSession={sessionB} workspacePage="transactionScoring" frames={frames} />);
-    expect(await screen.findByText("Merchant b")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId("global-transactions")).toHaveTextContent("9800"));
-    fireEvent.change(screen.getByLabelText("Search"), { target: { value: "txn-b-filter" } });
-    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
-    expect(await screen.findByText("txn-b")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(await screen.findByRole("region", { name: "Merchant Investigation" })).toHaveTextContent("merchant-b");
-    const savedRefreshB = frames.at(-1).result.refreshWorkspace;
-    holdNextBTransactionRefresh = true;
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    await waitFor(() => expect(calls.some((call) => call.owner === "b" && call.path.endsWith("/scored") && call.params.query === "txn-b-filter" && call.signal && !call.signal.aborted)).toBe(true));
-    const pendingBTransactionCall = calls.filter((call) => call.owner === "b" && call.path.endsWith("/scored") && call.params.query === "txn-b-filter").at(-1);
-
-    frames.length = 0;
-    rerender(<IntegratedWorkspaceHarness currentSession={sessionA} workspacePage="transactionScoring" frames={frames} />);
-    expect(await screen.findByText("Merchant a")).toBeInTheDocument();
-    expect(pendingBTransactionCall.signal.aborted).toBe(true);
-    expect(frames.every((frame) => !frame.text.includes("Merchant b") && !frame.text.includes("txn-b-filter"))).toBe(true);
-    await act(async () => pendingBTransactions.resolve(jsonResponse(listPage("b-late", { page: "0", size: "25" }, 2, "txn-b-late"))));
-    expect(screen.queryByText("txn-b-late")).not.toBeInTheDocument();
-    const aTransactionCallsBeforeStaleRefresh = calls.filter((call) => call.owner === "a" && call.path.endsWith("/scored") && call.params.size === "25").length;
-    await act(async () => { await savedRefreshB(); });
-    expect(calls.filter((call) => call.owner === "a" && call.path.endsWith("/scored") && call.params.size === "25")).toHaveLength(aTransactionCallsBeforeStaleRefresh);
-    await waitFor(() => expect(screen.getByTestId("global-transactions")).toHaveTextContent("12400"));
-
-    const deniedA = { ...sessionA, authorities: [AUTHORITIES.ALERT_READ] };
-    rerender(<IntegratedWorkspaceHarness currentSession={deniedA} workspacePage="transactionScoring" frames={frames} />);
-    expect(screen.queryByRole("table")).not.toBeInTheDocument();
-    expect(screen.getByTestId("global-transactions")).toHaveTextContent("Unavailable");
-
-    rerender(<IntegratedWorkspaceHarness currentSession={sessionA} workspacePage="fraudTransaction" frames={frames} />);
-    expect(await screen.findByText("private-reason-a")).toBeInTheDocument();
-    expect(screen.getByLabelText("Search")).toHaveValue("");
-    expect(screen.getByLabelText("Risk")).toHaveValue("ALL");
-    expect(screen.getByLabelText("Status")).toHaveValue("ALL");
-    await waitFor(() => expect(screen.getByTestId("global-transactions")).toHaveTextContent("12400"));
-  });
-
   it("preserves Alert Queue filter drafts across a same-owner manual refresh", async () => {
     const pendingRefresh = deferred();
     let alertReads = 0;
@@ -566,7 +387,7 @@ describe("transaction scoring read boundary with real provider, API client, hook
         expect(screen.getByRole("alert")).toHaveTextContent("Alerts are temporarily unavailable. Please retry.");
       });
       expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
-      expectOverviewMetric("Alerts", "Unavailable");
+      expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
       expect(screen.queryByText("No alerts on this loaded page match the local filters.")).not.toBeInTheDocument();
       expect(screen.queryByText("private malformed backend detail")).not.toBeInTheDocument();
       expect(document.body.textContent).not.toContain("private malformed row detail");
@@ -732,9 +553,9 @@ describe("transaction scoring read boundary with real provider, API client, hook
     const frames = [];
     const { rerender } = render(workspace(session("a"), frames));
     expect(await screen.findByText("Merchant a")).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Details" })[0]);
-    expect(await screen.findByRole("region", { name: "Merchant Investigation" })).toHaveTextContent("merchant-a");
     fireEvent.change(screen.getByLabelText("Search"), { target: { value: "private-draft-a" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /^Details for transaction / })[0]);
+    expect(await screen.findByRole("region", { name: "Merchant Investigation" })).toHaveTextContent("merchant-a");
     const savedRefresh = frames.at(-1).result.refreshWorkspace;
     expect(transport.calls.filter((call) => call.kind === "detail")).toHaveLength(1);
 
@@ -744,7 +565,7 @@ describe("transaction scoring read boundary with real provider, API client, hook
     expectNoA(frames);
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Merchant Investigation" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Details for transaction / })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Search")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
     await act(async () => savedRefresh());
@@ -758,9 +579,9 @@ describe("transaction scoring read boundary with real provider, API client, hook
     const a = session("a");
     const { rerender } = render(workspace(a, frames));
     expect(await screen.findByText("Merchant a")).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Details" })[0]);
-    expect(await screen.findByRole("region", { name: "Merchant Investigation" })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Search"), { target: { value: "private-draft-a" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /^Details for transaction / })[0]);
+    expect(await screen.findByRole("region", { name: "Merchant Investigation" })).toBeInTheDocument();
 
     frames.length = 0;
     rerender(workspace({
@@ -775,7 +596,7 @@ describe("transaction scoring read boundary with real provider, API client, hook
     expect(await screen.findByText("Merchant b")).toBeInTheDocument();
     expect(screen.queryByText("Merchant a")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Merchant Investigation" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Details" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /^Details for transaction / })[0]);
     expect(await screen.findByRole("region", { name: "Merchant Investigation" })).toHaveTextContent("merchant-b");
     expect(transport.calls.filter((call) => call.kind === "list").map((call) => call.owner)).toEqual(["a", "b"]);
     expect(transport.calls.filter((call) => call.kind === "detail").map((call) => call.owner)).toEqual(["a", "b"]);
@@ -827,7 +648,7 @@ describe("transaction scoring read boundary with real provider, API client, hook
     const frames = [];
     const { rerender } = render(workspace(session("a"), frames));
     expect(await screen.findByText("Merchant a")).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Details" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /^Details for transaction / })[0]);
     await waitFor(() => expect(transport.calls.some((call) => call.kind === "detail")).toBe(true));
     await act(async () => { void frames.at(-1).result.refreshWorkspace(); });
     frames.length = 0;
@@ -888,7 +709,6 @@ describe("transaction scoring read boundary with real provider, API client, hook
     let filteredPageZeroReads = 0;
     const transport = installTransport({
       list: (call) => {
-        if (call.params.size === "1") return jsonResponse(listPage("a", call.params, 12400));
         scoredRequests.push({ ...call.params });
         const pageNumber = Number(call.params.page || 0);
         const size = Number(call.params.size || 25);
@@ -940,7 +760,7 @@ describe("transaction scoring read boundary with real provider, API client, hook
       { page: "3", size: "50", query: "merchant-recovery", riskLevel: "HIGH", classification: "SUSPICIOUS" },
       { page: "0", size: "50", query: "merchant-recovery", riskLevel: "HIGH", classification: "SUSPICIOUS" }
     ]);
-    expect(transport.calls.filter((call) => call.kind === "list" && call.params.size === "1")).toHaveLength(1);
+    expect(transport.calls.filter((call) => call.kind === "list" && call.params.size === "1")).toHaveLength(0);
   });
 
   it("preserves the expanded transaction and unsent feedback draft during same-owner refresh", async () => {
@@ -964,39 +784,33 @@ describe("transaction scoring read boundary with real provider, API client, hook
     }, frames));
 
     expect(await screen.findByRole("table")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Details for transaction / }));
     expect(await screen.findByLabelText("Notes")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Review in progress" } });
     fireEvent.click(screen.getByLabelText("Mark as confirmed legitimate"));
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await act(async () => { frames.at(-1).result.refreshWorkspace(); });
     await waitFor(() => expect(scoredReads).toBe(2));
     expect(screen.getByLabelText("Notes")).toHaveValue("Review in progress");
     expect(screen.getByLabelText("Mark as confirmed legitimate")).toBeChecked();
     expect(screen.getByRole("region", { name: "Analyst Feedback" })).toBeInTheDocument();
 
     await act(async () => pendingRefresh.resolve(jsonResponse(listPage("a", {}, 1, "txn-a", token))));
-    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Transaction scoring stream" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Merchant Investigation" })).toBeInTheDocument();
     expect(screen.getByLabelText("Notes")).toHaveValue("Review in progress");
     expect(screen.getByLabelText("Mark as confirmed legitimate")).toBeChecked();
     expect(transport.calls.filter((call) => call.method === "POST")).toHaveLength(0);
   });
 
-  it("clears an occurrence-bound draft and requires review when refresh returns a new score", async () => {
+  it("rejects a stale scoring occurrence before exposing feedback controls", async () => {
     const firstToken = "a".repeat(64);
     const nextToken = "b".repeat(64);
-    let scoredReads = 0;
-    let detailReads = 0;
     const transport = installTransport({
-      list: (call) => {
-        if (call.params.size === "1") return jsonResponse(listPage("a", call.params, 1));
-        scoredReads += 1;
-        return jsonResponse(listPage("a", call.params, 1, "txn-a", scoredReads === 1 ? firstToken : nextToken));
-      },
-      detail: () => {
-        detailReads += 1;
-        return jsonResponse(detailFor("a", "txn-a", detailReads === 1 ? firstToken : nextToken));
-      }
+      list: (call) => call.params.size === "1"
+        ? jsonResponse(listPage("a", call.params, 1))
+        : jsonResponse(listPage("a", call.params, 1, "txn-a", firstToken)),
+      detail: () => jsonResponse(detailFor("a", "txn-a", nextToken))
     });
     render(workspace({
       ...session("a"),
@@ -1004,23 +818,15 @@ describe("transaction scoring read boundary with real provider, API client, hook
     }, []));
 
     expect(await screen.findByRole("table")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(await screen.findByLabelText("Notes")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Do not transfer this draft" } });
-    fireEvent.click(screen.getByLabelText("Mark as confirmed legitimate"));
-
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-
-    expect(await screen.findByRole("status")).toHaveTextContent("Scoring changed while this transaction was expanded.");
+    fireEvent.click(screen.getByRole("button", { name: /^Details for transaction / }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The scored transaction changed after this row was loaded.");
     expect(screen.queryByLabelText("Notes")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Record feedback" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "I reviewed the current scoring" }));
-    expect(screen.getByLabelText("Notes")).toHaveValue("");
-    expect(screen.getByLabelText("Mark as confirmed fraud")).toBeChecked();
+    expect(transport.calls.filter((call) => call.kind === "detail")).toHaveLength(1);
     expect(transport.calls.filter((call) => call.method === "POST")).toHaveLength(0);
   });
 
-  it("closes the expanded detail when same-owner refresh removes its transaction", async () => {
+  it("shows the refreshed empty stream after returning from an expanded transaction", async () => {
     let scoredReads = 0;
     const transport = installTransport({
       list: (call) => {
@@ -1034,8 +840,9 @@ describe("transaction scoring read boundary with real provider, API client, hook
     render(workspace(session("a"), []));
 
     expect(await screen.findByRole("table")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Details for transaction / }));
     expect(await screen.findByRole("region", { name: "Merchant Investigation" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Back to transactions" }));
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 
     expect(await screen.findByText("No scored transactions match this view")).toBeInTheDocument();
@@ -1102,7 +909,7 @@ describe("transaction scoring read boundary with real provider, API client, hook
     } else {
       expect(screen.getByText("Unknown merchant")).toBeInTheDocument();
     }
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Details for transaction / }));
     const merchant = await screen.findByRole("region", { name: "Merchant Investigation" });
     if (mixed) {
       expect(merchant).toHaveTextContent("<img src=x onerror=merchant()>");
@@ -1129,11 +936,11 @@ describe("transaction scoring read boundary with real provider, API client, hook
     expectNoA(frames);
   });
 
-  it("does not retain the old transaction counter in the real dashboard shell's first new-session commit", async () => {
+  it("does not retain the previous transaction owner's data in the first new-session commit", async () => {
     const next = deferred();
     installTransport({
       list: (call) => call.owner === "a"
-        ? jsonResponse(listPage("a", call.params, call.params.size === "1" ? 9404 : 731))
+        ? jsonResponse(listPage("a", call.params, 731))
         : next.promise
     });
     const frames = [];
@@ -1148,7 +955,7 @@ describe("transaction scoring read boundary with real provider, API client, hook
     }
     const { rerender } = render(shell(session("a")));
     expect(await screen.findByText("Merchant a")).toBeInTheDocument();
-      await waitFor(() => expect(document.querySelector(".workspaceOverviewMetrics")).toHaveTextContent("9404"));
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
     frames.length = 0;
     rerender(shell(session("b")));
     expect(frames.length).toBeGreaterThan(0);
@@ -1158,71 +965,17 @@ describe("transaction scoring read boundary with real provider, API client, hook
     }
   });
 
-  it.each(["transactionScoring", "shadowPerformance"])(
-    "redacts all old shared counter families in the first %s commit after a same-user owner change",
-    async (workspacePage) => {
-      const transport = installCounterTransport();
-      const frames = [];
-      function shell(currentSession) {
-        return (
-          <WorkspaceRuntimeProvider session={currentSession} authProvider={provider}>
-            <ShellCommitProbe frames={frames}>
-              <WorkspaceDashboardShell
-                workspacePage={workspacePage}
-                clearSelection={noOp}
-                navigateWorkspace={noOp}
-                sessionState={{ status: "authenticated" }}
-              />
-            </ShellCommitProbe>
-          </WorkspaceRuntimeProvider>
-        );
-      }
-
-      const { rerender } = render(shell(counterSession("a")));
-      await waitFor(() => {
-        const navigation = document.querySelector(".workspaceOverviewMetrics");
-        expect(navigation?.textContent).toContain("9101");
-        expect(navigation?.textContent).toContain("9202");
-        expect(navigation?.textContent).toContain("9303");
-        expect(navigation?.textContent).toContain("9404");
-      });
-      if (workspacePage === "transactionScoring") {
-        expect(await screen.findByText("Merchant a")).toBeInTheDocument();
-      }
-
-      frames.length = 0;
-      rerender(shell(counterSession("b")));
-      expect(frames.length).toBeGreaterThan(0);
-      for (const text of frames) {
-        for (const ownerData of ["9101", "9202", "9303", "9404"]) {
-          expect(text).not.toContain(ownerData);
-        }
-      }
-      expect(transport.calls.some((call) => call.owner === "b")).toBe(true);
-    }
-  );
-
   it("isolates pending A transaction reads across shell navigation, B return, filters and permission revocation", async () => {
     const transport = installLifecycleTransport();
     const frames = [];
     const { rerender } = render(<StatefulWorkspaceShell currentSession={counterSession("a")} frames={frames} />);
 
     expect(await screen.findByText("Merchant a")).toBeInTheDocument();
-    await waitFor(() => {
-      const overview = screen.getByRole("region", { name: "Workspace overview metrics" });
-      expect(overview).toHaveTextContent("9101");
-      expect(overview).toHaveTextContent("9202");
-      expect(overview).toHaveTextContent("9303");
-      expect(overview).toHaveTextContent("9404");
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    await waitFor(() => expect(transport.calls.some((call) => call.owner === "a" && call.kind === "detail")).toBe(true));
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
+    expect(transport.calls.filter((call) => call.kind === "summary")).toHaveLength(0);
     fireEvent.change(screen.getByLabelText("Search"), { target: { value: "private-draft-a" } });
-    const aListCallsBeforeRefresh = transport.calls.filter((call) => call.owner === "a" && call.kind === "list" && call.params.size === "25").length;
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    await waitFor(() => expect(transport.calls.filter((call) => call.owner === "a" && call.kind === "list" && call.params.size === "25").length)
-      .toBeGreaterThan(aListCallsBeforeRefresh));
-    const pendingAListCall = transport.calls.filter((call) => call.owner === "a" && call.kind === "list" && call.params.size === "25").at(-1);
+    fireEvent.click(screen.getByRole("button", { name: /^Details for transaction / }));
+    await waitFor(() => expect(transport.calls.some((call) => call.owner === "a" && call.kind === "detail")).toBe(true));
     const pendingADetailCall = transport.calls.find((call) => call.owner === "a" && call.kind === "detail");
 
     fireEvent.click(screen.getByRole("link", { name: /Model evidence/ }));
@@ -1231,13 +984,11 @@ describe("transaction scoring read boundary with real provider, API client, hook
     rerender(<StatefulWorkspaceShell currentSession={counterSession("b")} frames={frames} />);
 
     expectCommittedFramesHaveNoOwnerA(frames);
-    expect(pendingAListCall.signal.aborted).toBe(true);
     expect(pendingADetailCall.signal.aborted).toBe(true);
     await waitFor(() => expect(transport.calls.some((call) => call.owner === "b")).toBe(true));
 
     await act(async () => transport.pendingADetail.resolve(jsonResponse(detailFor("a", "txn-a"))));
     expectCommittedFramesHaveNoOwnerA(frames);
-    await act(async () => transport.pendingAList.reject(new Error("private A transport failure")));
     expectCommittedFramesHaveNoOwnerA(frames);
 
     fireEvent.click(screen.getByRole("link", { name: /Transactions/ }));
@@ -1252,9 +1003,10 @@ describe("transaction scoring read boundary with real provider, API client, hook
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(await screen.findByText("Page 2 of 3")).toBeInTheDocument();
     expect(screen.getByText("txn-b-B-query-1")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Details for transaction / }));
     expect(await screen.findByRole("region", { name: "Merchant Investigation" })).toHaveTextContent("merchant-b");
     expect(transport.calls.filter((call) => call.owner === "b" && call.kind === "detail")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Back to transactions" }));
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(transport.calls.filter((call) => call.owner === "b" && call.kind === "list" && call.params.size === "25").length).toBeGreaterThanOrEqual(4));
     expect(transport.calls.filter((call) => call.owner === "b" && call.kind === "list" && call.params.query === "B-query").at(-1).params)
@@ -1279,17 +1031,54 @@ describe("transaction scoring read boundary with real provider, API client, hook
 });
 
 function workspace(currentSession, frames, props = {}) {
-  const Runtime = route.Runtime;
   return (
     <WorkspaceRuntimeProvider session={currentSession} authProvider={provider} {...props}>
-      <Runtime route={route} sharedWorkspaceReadsEnabled setCounterValue={noOp}>
-        {(result) => <ReadCommitProbe result={result} frames={frames} />}
-      </Runtime>
+      <TransactionScoringRuntimeHarness frames={frames} />
     </WorkspaceRuntimeProvider>
   );
 }
 
-function ReadCommitProbe({ result, frames }) {
+function TransactionScoringRuntimeHarness({ frames }) {
+  const Runtime = route.Runtime;
+  const { session: currentSession, apiClient, canReadTransactions, workspaceSessionResetKey } = useWorkspaceRuntime();
+  const [selection, setSelection] = useState(null);
+  const visibleSelection = selection?.ownerKey === workspaceSessionResetKey ? selection : null;
+
+  useEffect(() => {
+    setSelection(null);
+  }, [workspaceSessionResetKey]);
+
+  return (
+    <Runtime
+      route={route}
+      sharedWorkspaceReadsEnabled
+      onOpenScoredTransaction={(transactionId, scoringOccurrenceToken) => {
+        setSelection({ transactionId, scoringOccurrenceToken, ownerKey: workspaceSessionResetKey });
+      }}
+    >
+      {(result) => (
+        <ReadCommitProbe
+          result={result}
+          frames={frames}
+          content={visibleSelection ? (
+            <WorkspaceDetailRouter
+              selectedScoredTransactionId={visibleSelection.transactionId}
+              selectedScoringOccurrenceToken={visibleSelection.scoringOccurrenceToken}
+              session={currentSession}
+              apiClient={apiClient}
+              canReadTransactions={canReadTransactions}
+              workspacePage="transactionScoring"
+              onCloseSelection={() => setSelection(null)}
+              onRefreshDashboard={result.refreshWorkspace}
+            />
+          ) : result.workspaceContent}
+        />
+      )}
+    </Runtime>
+  );
+}
+
+function ReadCommitProbe({ result, frames, content = result.workspaceContent }) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     frames.push({
@@ -1298,7 +1087,7 @@ function ReadCommitProbe({ result, frames }) {
       page: result.navigationState.transactionPage, error: result.error, result
     });
   });
-  return <div ref={ref}>{result.workspaceContent}</div>;
+  return <div ref={ref}>{content}</div>;
 }
 
 function ShellCommitProbe({ frames, children }) {
@@ -1324,14 +1113,45 @@ function StatefulWorkspaceShell({ currentSession, frames, initialWorkspacePage =
   return (
     <WorkspaceRuntimeProvider session={currentSession} authProvider={provider}>
       <WorkspaceLifecycleCommitProbe frames={frames}>
-        <WorkspaceDashboardShell
+        <StatefulWorkspaceShellContent
           workspacePage={workspacePage}
-          navigateWorkspace={setWorkspacePage}
-          clearSelection={noOp}
-          sessionState={{ status: "authenticated" }}
+          setWorkspacePage={setWorkspacePage}
         />
       </WorkspaceLifecycleCommitProbe>
     </WorkspaceRuntimeProvider>
+  );
+}
+
+function StatefulWorkspaceShellContent({ workspacePage, setWorkspacePage }) {
+  const { workspaceSessionResetKey } = useWorkspaceRuntime();
+  const [selection, setSelection] = useState(null);
+  const visibleSelection = selection?.ownerKey === workspaceSessionResetKey ? selection : null;
+
+  useEffect(() => {
+    setSelection(null);
+  }, [workspaceSessionResetKey]);
+
+  return (
+    <WorkspaceDashboardShell
+      workspacePage={workspacePage}
+      selectedScoredTransactionId={visibleSelection?.transactionId ?? null}
+      selectedScoringOccurrenceToken={visibleSelection?.scoringOccurrenceToken ?? null}
+      selectedLinkedAlertContext={false}
+      clearSelection={() => setSelection(null)}
+      navigateWorkspace={(page) => {
+        setSelection(null);
+        setWorkspacePage(page);
+      }}
+      openAlert={noOp}
+      openSuspiciousLinkedAlertContext={noOp}
+      openFraudCase={noOp}
+      openSuspiciousTransaction={noOp}
+      openScoredTransaction={(transactionId, scoringOccurrenceToken) => {
+        setSelection({ transactionId, scoringOccurrenceToken, ownerKey: workspaceSessionResetKey });
+      }}
+      sessionState={{ status: "authenticated" }}
+      setSessionState={noOp}
+    />
   );
 }
 
@@ -1341,7 +1161,6 @@ function AlertWorkspaceRuntime({ currentSession, frames }) {
       <AlertRuntime
         route={alertRoute}
         sharedWorkspaceReadsEnabled
-        setCounterValue={noOp}
         onOpenAlert={noOp}
       >
         {(result) => <WorkspaceRuntimeCommitProbe result={result} frames={frames} />}
@@ -1350,75 +1169,12 @@ function AlertWorkspaceRuntime({ currentSession, frames }) {
   );
 }
 
-function AlertCounterRuntimeShell({ currentSession, frames, onCounterUpdate }) {
-  const [alertCount, setAlertCount] = useState(null);
-  const setCounterValue = useCallback((key, value) => {
-    if (key === "alerts") {
-      onCounterUpdate?.(key, value);
-      setAlertCount(value);
-    }
-  }, [onCounterUpdate]);
-
-  return (
-    <WorkspaceRuntimeProvider session={currentSession} authProvider={provider}>
-      <output data-testid="global-alerts">{alertCount ?? "Unavailable"}</output>
-      <AlertRuntime
-        route={alertRoute}
-        sharedWorkspaceReadsEnabled
-        setCounterValue={setCounterValue}
-        onOpenAlert={noOp}
-      >
-        {(result) => (
-          <>
-            <button type="button" onClick={() => { void result.refreshWorkspace(); }}>Refresh queue</button>
-            <WorkspaceRuntimeCommitProbe result={result} frames={frames} />
-          </>
-        )}
-      </AlertRuntime>
-    </WorkspaceRuntimeProvider>
-  );
-}
-
-function IntegratedWorkspaceHarness({ currentSession, workspacePage, frames }) {
-  return (
-    <WorkspaceRuntimeProvider session={currentSession} authProvider={provider}>
-      <IntegratedWorkspaceRuntime workspacePage={workspacePage} frames={frames} />
-    </WorkspaceRuntimeProvider>
-  );
-}
-
-function IntegratedWorkspaceRuntime({ workspacePage, frames }) {
-  const counters = useWorkspaceCounters({
-    enabled: true,
-    includeAlerts: false,
-    includeFraudCases: false,
-    includeSuspiciousTransactions: false,
-    includeTransactions: true
-  });
-  const routeForWorkspace = WORKSPACE_ROUTE_REGISTRY[workspacePage];
-  const Runtime = routeForWorkspace.Runtime;
-
-  return (
-    <>
-      <output data-testid="global-transactions">{counters.counters.transactions ?? "Unavailable"}</output>
-      <Runtime
-        route={routeForWorkspace}
-        sharedWorkspaceReadsEnabled
-        setCounterValue={counters.setCounterValue}
-        onOpenAlert={noOp}
-      >
-        {(result) => <WorkspaceRuntimeCommitProbe result={result} frames={frames} />}
-      </Runtime>
-    </>
-  );
-}
-
-function WorkspaceRuntimeCommitProbe({ result, frames }) {
+function WorkspaceRuntimeCommitProbe({ result, frames, content = result.workspaceContent }) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     frames.push({ ...workspaceFrame(ref.current), result });
   });
-  return <div ref={ref}>{result.workspaceContent}</div>;
+  return <div ref={ref}>{content}</div>;
 }
 
 function WorkspaceLifecycleCommitProbe({ frames, children }) {
@@ -1456,7 +1212,7 @@ function expectCommittedFramesHaveNoOwnerA(frames) {
   expect(frames.length).toBeGreaterThan(0);
   const oldOwnerValues = [
     "Merchant a", "merchant-a", "txn-a", "customer-a", "private-draft-a",
-    "private A transport failure", "9101", "9202", "9303", "731", "9404"
+      "private A transport failure", "731"
   ];
   for (const frame of frames) {
     for (const value of oldOwnerValues) {
@@ -1498,44 +1254,6 @@ function installTransport({ list = (call) => jsonResponse(listPage(call.owner, c
   });
   vi.stubGlobal("fetch", fetchTransport);
   return { calls };
-}
-
-function installCounterTransport() {
-  const calls = [];
-  const pendingForB = [];
-  const fetchTransport = vi.fn((url, options) => {
-    const parsed = new URL(url, "http://localhost");
-    const call = {
-      owner: options.headers["X-Test-Owner"],
-      path: parsed.pathname,
-      params: Object.fromEntries(parsed.searchParams),
-      signal: options.signal
-    };
-    calls.push(call);
-    if (call.owner === "b") {
-      const pending = deferred();
-      pendingForB.push(pending);
-      return pending.promise;
-    }
-    if (call.path.endsWith("/alerts")) {
-      return Promise.resolve(jsonResponse({ content: [], page: 0, size: 1, totalElements: 9101, totalPages: 0 }));
-    }
-    if (call.path.includes("work-queue/summary")) {
-      return Promise.resolve(jsonResponse({ totalFraudCases: 9202 }));
-    }
-    if (call.path.includes("suspicious-transactions/summary")) {
-      return Promise.resolve(jsonResponse({ totalSuspiciousTransactions: 9303 }));
-    }
-    if (call.path.endsWith("/scored")) {
-      return Promise.resolve(jsonResponse(listPage("a", call.params, 9404)));
-    }
-    if (call.path.includes("shadow-performance/summary/current")) {
-      return Promise.resolve(jsonResponse({ message: "No current summary." }, 404));
-    }
-    return Promise.resolve(jsonResponse({}, 404));
-  });
-  vi.stubGlobal("fetch", fetchTransport);
-  return { calls, pendingForB };
 }
 
 function installLifecycleTransport() {

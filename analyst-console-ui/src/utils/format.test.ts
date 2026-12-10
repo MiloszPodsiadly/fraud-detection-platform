@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDateTime } from "./format.js";
+import { formatDateTime, formatScore } from "./format.js";
 
 describe("formatDateTime", () => {
   it.each([
@@ -20,5 +20,17 @@ describe("formatDateTime", () => {
     }).format(new Date(timestamp));
 
     expect(formatDateTime(timestamp)).toBe(expected);
+  });
+});
+
+describe("formatScore", () => {
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, "NaN", "not-a-score", ""])(
+    "does not render a malformed score as a number (%s)", (value) => {
+      expect(formatScore(value)).toBe("Not available");
+    }
+  );
+
+  it("keeps valid recorded scores at two decimal places", () => {
+    expect(formatScore(0.9)).toBe("0.90");
   });
 });

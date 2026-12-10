@@ -3,6 +3,28 @@ import { describe, expect, it, vi } from "vitest";
 import { TransactionScoringWorkspacePage } from "./TransactionScoringWorkspacePage.tsx";
 
 describe("TransactionScoringWorkspacePage", () => {
+  it("shows the last successful refresh and a truthful paused update state", () => {
+    render(
+      <TransactionScoringWorkspacePage
+        canReadTransactions
+        transactionPage={{ content: [], page: 0, size: 25, totalPages: 0, totalElements: 0 }}
+        isLoading={false}
+        error={null}
+        lastSuccessfulAt="2026-12-08T10:00:00Z"
+        liveUpdateState={refreshState({ paused: true })}
+        onRetry={vi.fn()}
+        onTransactionPageChange={vi.fn()}
+        onTransactionPageSizeChange={vi.fn()}
+      />
+    );
+
+    const context = screen.getByLabelText("Transaction stream context");
+    expect(context).toHaveTextContent("Last successful refresh");
+    expect(context).toHaveTextContent("2026");
+    expect(context).toHaveTextContent("Automatic updates");
+    expect(context).toHaveTextContent("Paused by analyst");
+  });
+
   it("opens a full detail route using the row's exact scoring occurrence token", () => {
     const onOpenTransaction = vi.fn();
     const row = transaction("txn-1");
@@ -160,6 +182,21 @@ describe("TransactionScoringWorkspacePage", () => {
     expect(retry).not.toHaveBeenCalled();
   });
 });
+
+function refreshState(overrides = {}) {
+  return {
+    paused: false,
+    suspensionReason: null,
+    newDataAvailable: false,
+    halted: false,
+    consecutiveFailures: 0,
+    requestCount: 1,
+    lastLatencyMs: 120,
+    lastCompletedAt: Date.parse("2026-12-08T10:00:00Z"),
+    nextRefreshAt: Date.parse("2026-12-08T10:00:05Z"),
+    ...overrides
+  };
+}
 
 function transaction(transactionId) {
   return {

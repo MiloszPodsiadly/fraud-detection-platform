@@ -49,6 +49,7 @@ export interface WorkspaceRuntime {
   canWriteFraudFeedback: CapabilityState;
   canReadTransactions: CapabilityState;
   canReadSuspiciousTransactions: CapabilityState;
+  canReadOperationsOverview: CapabilityState;
   canReadModelGovernance: CapabilityState;
   canReadShadowPerformance: CapabilityState;
   canReadPromotionReadiness: CapabilityState;
@@ -118,6 +119,12 @@ export function WorkspaceRuntimeProvider({ session, authProvider, sessionState, 
       ? authorityState(session, AUTHORITIES.FRAUD_FEEDBACK_WRITE) : undefined,
     canReadTransactions: authorityState(session, AUTHORITIES.TRANSACTION_MONITOR_READ),
     canReadSuspiciousTransactions: authorityState(session, AUTHORITIES.SUSPICIOUS_TRANSACTION_READ),
+    canReadOperationsOverview: authorityGroupState(session, [
+      AUTHORITIES.TRANSACTION_MONITOR_READ,
+      AUTHORITIES.ALERT_READ,
+      AUTHORITIES.SUSPICIOUS_TRANSACTION_READ,
+      AUTHORITIES.FRAUD_CASE_READ
+    ]),
     canReadModelGovernance: modelGovernanceRead,
     canReadShadowPerformance: shadowPerformanceRead,
     canReadPromotionReadiness: promotionReadinessRead,

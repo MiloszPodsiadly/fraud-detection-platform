@@ -4,6 +4,7 @@ import type { WorkspaceKey } from "./WorkspaceRouteRegistry.jsx";
 import { isScoringOccurrenceToken } from "../transactions/transactionOccurrence.js";
 
 export const WORKSPACE_PAGES: Readonly<Record<WorkspaceKey, { label: string; path: string }>> = Object.freeze({
+  operationsOverview: { label: WORKSPACE_ROUTE_REGISTRY.operationsOverview.label, path: WORKSPACE_ROUTE_REGISTRY.operationsOverview.routeValue },
   transactionScoring: { label: WORKSPACE_ROUTE_REGISTRY.transactionScoring.label, path: WORKSPACE_ROUTE_REGISTRY.transactionScoring.routeValue },
   fraudTransaction: { label: WORKSPACE_ROUTE_REGISTRY.fraudTransaction.label, path: WORKSPACE_ROUTE_REGISTRY.fraudTransaction.routeValue },
   suspiciousTransactions: { label: WORKSPACE_ROUTE_REGISTRY.suspiciousTransactions.label, path: WORKSPACE_ROUTE_REGISTRY.suspiciousTransactions.routeValue },

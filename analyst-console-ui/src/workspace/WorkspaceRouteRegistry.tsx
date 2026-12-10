@@ -7,10 +7,21 @@ import { SuspiciousTransactionWorkspaceRuntime } from "./SuspiciousTransactionWo
 import { TransactionScoringWorkspaceRuntime } from "./TransactionScoringWorkspaceRuntime.jsx";
 import { PolicyGovernanceWorkspaceRuntime } from "./PolicyGovernanceWorkspaceRuntime.js";
 import { PolicySecurityWorkspaceRuntime } from "./PolicySecurityWorkspaceRuntime.jsx";
+import { OperationsOverviewWorkspaceRuntime } from "./OperationsOverviewWorkspaceRuntime.js";
 
 const DEFAULT_WORKSPACE_KEY: WorkspaceKey = "analyst";
 
 export const WORKSPACE_ROUTE_REGISTRY = Object.freeze({
+  operationsOverview: Object.freeze({
+    key: "operationsOverview",
+    label: "Operations Overview",
+    navigationLabel: "Operations overview",
+    routeValue: "operations-overview",
+    href: "?workspace=operations-overview",
+    capabilityKey: "canReadOperationsOverview",
+    heading: Object.freeze({ label: "Operations overview" }),
+    Runtime: OperationsOverviewWorkspaceRuntime
+  }),
   transactionScoring: Object.freeze({
     key: "transactionScoring",
     label: "Transaction Scoring",
@@ -79,7 +90,6 @@ export const WORKSPACE_ROUTE_REGISTRY = Object.freeze({
     href: "?workspace=policy-governance",
     capabilityKey: "canReadPolicyGovernance",
     heading: Object.freeze({ label: "Institutional policy governance" }),
-    showWorkspaceCounters: false,
     Runtime: PolicyGovernanceWorkspaceRuntime
   }),
   policySecurity: Object.freeze({
@@ -90,7 +100,6 @@ export const WORKSPACE_ROUTE_REGISTRY = Object.freeze({
     href: "?workspace=policy-security",
     capabilityKey: "canReadPolicySecurity",
     heading: Object.freeze({ label: "Institutional security administration" }),
-    showWorkspaceCounters: false,
     Runtime: PolicySecurityWorkspaceRuntime
   }),
   compliance: Object.freeze({
@@ -106,6 +115,7 @@ export const WORKSPACE_ROUTE_REGISTRY = Object.freeze({
 });
 
 export const WORKSPACE_ROUTE_ORDER = Object.freeze([
+  "operationsOverview",
   "transactionScoring",
   "fraudTransaction",
   "suspiciousTransactions",

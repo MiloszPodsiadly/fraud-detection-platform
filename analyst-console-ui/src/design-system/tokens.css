@@ -56,6 +56,8 @@
   --color-surface-deep: #070a12;
   --color-inverse-text: #f8fafc;
   --color-info-surface: #edf4fb;
+  --color-diagnostic-surface: #e8f4f2;
+  --color-diagnostic-border: #b7d9d4;
   --color-focus-ring: rgba(var(--rgb-accent), 0.55);
 
   --surface-overlay: rgba(var(--rgb-surface), 0.96);
@@ -121,6 +123,8 @@
   --color-surface-deep: #080f18;
   --color-inverse-text: #e8eef4;
   --color-info-surface: #172a3a;
+  --color-diagnostic-surface: #17383b;
+  --color-diagnostic-border: #2a5c5c;
   --surface-info: #172a3a;
   --surface-positive: #152d28;
   --surface-warning: #332a1b;

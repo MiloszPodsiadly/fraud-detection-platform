@@ -20,6 +20,9 @@ interface WorkQueueState {
 }
 
 interface SummaryState {
+  summary: AnalystPageProps["fraudCaseSummary"];
+  hasLoaded: AnalystPageProps["hasFraudCaseSummary"];
+  isLoading: AnalystPageProps["isFraudCaseSummaryLoading"];
   error: AnalystPageProps["fraudCaseSummaryError"];
   retry: AnalystPageProps["onFraudCaseSummaryRetry"];
 }
@@ -42,6 +45,9 @@ export function AnalystWorkspaceContainer({
   return (
     <AnalystWorkspacePage
       canReadFraudCases={canReadFraudCases}
+      fraudCaseSummary={summaryState.summary}
+      hasFraudCaseSummary={summaryState.hasLoaded}
+      isFraudCaseSummaryLoading={summaryState.isLoading}
       fraudCaseSummaryError={summaryState.error}
       fraudCaseWorkQueue={workQueueState.queue}
       fraudCaseWorkQueueRequest={workQueueState.committedFilters}

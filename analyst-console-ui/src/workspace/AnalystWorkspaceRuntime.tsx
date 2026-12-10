@@ -51,11 +51,6 @@ export function AnalystWorkspaceRuntime({
         onOpenFraudCase={onOpenFraudCase}
       />
     ),
-    navigationState: {
-      fraudCaseSummary: summaryState.summary,
-      fraudCaseSummaryError: summaryState.error,
-      isFraudCaseSummaryLoading: summaryState.isLoading
-    },
     error: workQueueState.error,
     refreshWorkspace
   }));

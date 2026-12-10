@@ -2,11 +2,15 @@ import { FraudCaseWorkQueuePanel } from "../components/FraudCaseWorkQueuePanel.j
 import type { HTMLAttributes } from "react";
 import type { WorkQueue } from "../fraudCases/workQueueState.js";
 import type { WorkQueueRequest } from "../fraudCases/workQueueState.js";
+import type { WorkQueueSummary } from "../fraudCases/workQueueContracts.js";
 
 type WorkQueueEditableField = Exclude<keyof WorkQueueRequest, "cursor">;
 
 interface AnalystWorkspacePageProps {
   canReadFraudCases?: boolean;
+  fraudCaseSummary: WorkQueueSummary;
+  hasFraudCaseSummary: boolean;
+  isFraudCaseSummaryLoading: boolean;
   fraudCaseSummaryError: unknown;
   fraudCaseWorkQueue: WorkQueue;
   fraudCaseWorkQueueRequest: WorkQueueRequest;
@@ -29,6 +33,9 @@ interface AnalystWorkspacePageProps {
 
 export function AnalystWorkspacePage({
   canReadFraudCases,
+  fraudCaseSummary,
+  hasFraudCaseSummary,
+  isFraudCaseSummaryLoading,
   fraudCaseSummaryError,
   fraudCaseWorkQueue,
   fraudCaseWorkQueueRequest,
@@ -60,6 +67,11 @@ export function AnalystWorkspacePage({
   return (
     <>
       <FraudCaseWorkQueuePanel
+        summary={fraudCaseSummary}
+        hasSummary={hasFraudCaseSummary}
+        summaryLoading={isFraudCaseSummaryLoading}
+        summaryError={fraudCaseSummaryError}
+        onRetrySummary={onFraudCaseSummaryRetry}
         queue={fraudCaseWorkQueue}
         request={fraudCaseWorkQueueRequest}
         draftRequest={fraudCaseWorkQueueDraftFilters}
@@ -78,15 +90,6 @@ export function AnalystWorkspacePage({
         headingProps={workspaceHeadingProps}
       />
 
-      {Boolean(fraudCaseSummaryError) && (
-        <div className="statePanel warningPanel" role="status">
-          <h3>Global fraud case count unavailable.</h3>
-          <p>The work queue can still load. Retry only the global point-in-time summary.</p>
-          <button className="secondaryButton" type="button" onClick={onFraudCaseSummaryRetry}>
-            Retry summary
-          </button>
-        </div>
-      )}
     </>
   );
 }

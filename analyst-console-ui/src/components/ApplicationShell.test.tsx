@@ -11,10 +11,11 @@ describe("ApplicationShell", () => {
   it("keeps breadcrumbs, page title, theme settings and session controls in the compact shell", () => {
     renderShell();
 
-    expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent("Transactions");
+    expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent("Fraud Detection Platform");
     expect(screen.getByRole("heading", { name: "Transaction Scoring" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
     expect(screen.getByLabelText("Session settings")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Fraud Detection Platform home" })).toHaveTextContent("Fraud DetectionPlatform");
   });
 
   it("uses an accessible collapsible sidebar without losing route labels", () => {
@@ -23,6 +24,7 @@ describe("ApplicationShell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
     expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.getAllByRole("link", { name: "Transactions" }).some((link) => link.getAttribute("aria-current") === "page")).toBe(true);
+    expect(document.querySelectorAll('.workspaceNavigationIcon[aria-hidden="true"]')).toHaveLength(3);
   });
 
   it("opens the keyboard-managed mobile drawer and closes it after route selection", () => {

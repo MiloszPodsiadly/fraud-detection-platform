@@ -24,6 +24,7 @@ export interface AuthProvider extends RequestAuthProvider<AnalystSession | null 
   refreshSession?: () => Promise<AnalystSession>;
   beginLogin?: () => Promise<void>;
   completeLoginCallback?: () => Promise<AnalystSession>;
+  consumeLoginReturnPath?: () => string | null;
   beginLogout?: () => Promise<void>;
   getLogoutError?: () => Error | null;
   hasLoginConfiguration?: () => boolean;
@@ -177,6 +178,7 @@ export function createOidcAuthProvider(
       replaceSourceFromOidcUser(source, await oidcClient.completeLoginCallback());
       return source.getSession();
     },
+    consumeLoginReturnPath: () => oidcClient.consumeLoginReturnPath(),
     async beginLogout() {
       source.clear?.();
       await oidcClient.beginLogout();

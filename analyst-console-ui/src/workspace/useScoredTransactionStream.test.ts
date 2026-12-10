@@ -150,6 +150,29 @@ describe("useScoredTransactionStream ownership", () => {
     expect(result.current.page.content).toEqual([]);
   });
 
+  it.each([429, 503])("retains only the same-owner validated page and refresh time after transient status %s", async (status) => {
+    const apiClient = {
+      listScoredTransactions: vi.fn()
+        .mockResolvedValueOnce(page("last-good"))
+        .mockRejectedValueOnce({ status, message: "private transport detail" })
+    };
+    const { result } = renderStream(readContext(apiClient));
+
+    await waitFor(() => expect(result.current.page.content[0]?.transactionId).toBe("txn-last-good"));
+    const lastSuccessfulAt = result.current.lastSuccessfulAt;
+    expect(lastSuccessfulAt).toEqual(expect.any(String));
+
+    await act(async () => {
+      await expect(result.current.refreshForPolling()).rejects.toMatchObject({ status });
+    });
+
+    expect(result.current.page.content[0]?.transactionId).toBe("txn-last-good");
+    expect(result.current.lastSuccessfulAt).toBe(lastSuccessfulAt);
+    expect(result.current.isStale).toBe(true);
+    expect(result.current.error?.status).toBe(status);
+    expect(result.current.error?.message).toBe("Scored transactions are temporarily unavailable.");
+  });
+
   it.each([
     ["canonical UTC timestamp", "2026-11-07T10:00:00Z", true],
     ["fractional Instant timestamp", "2026-11-07T10:00:00.123456789Z", true],

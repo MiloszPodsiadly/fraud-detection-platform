@@ -782,6 +782,33 @@ code {
   color: var(--color-text-muted);
 }
 
+.workQueueGlobalSummary {
+  display: grid;
+  max-width: 38rem;
+  grid-template-columns: auto 1fr;
+  gap: 0.15rem 0.5rem;
+  margin-top: 0.7rem;
+  border-left: 2px solid var(--border-accent);
+  padding-left: 0.65rem;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.workQueueGlobalSummary strong {
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.8rem;
+}
+
+.workQueueGlobalSummary small,
+.workQueueGlobalSummary .secondaryButton {
+  grid-column: 1 / -1;
+}
+
+.workQueueGlobalSummary small {
+  line-height: 1.4;
+}
+
 .workQueueHeaderActions {
   display: flex;
   gap: 0.75rem;
@@ -792,44 +819,80 @@ code {
   align-self: center;
 }
 
-.workQueueStageStats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.65rem;
+.workQueueStatusSummary {
   margin: 0 0 1rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid rgba(var(--rgb-border), 0.28);
 }
 
-.workQueueStageStat {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.65rem;
-  border: 1px solid rgba(var(--rgb-border), 0.28);
-  border-radius: 8px;
-  background: rgba(var(--rgb-surface-muted), 0.78);
+.workQueueStatusSummary h3 {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 0.86rem;
+}
+
+.workQueueStatusSummary > p {
+  margin: 0.25rem 0 0;
   color: var(--color-text-secondary);
-  padding: 0.8rem 0.9rem;
-  min-width: 0;
+  font-size: 0.78rem;
 }
 
-.workQueueStageStat strong {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+.workQueueStatusStats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workQueueStatusStat {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid rgba(var(--rgb-border), 0.3);
+  border-radius: 6px;
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+}
+
+.workQueueStatusStat strong {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 4px;
+  background: rgba(var(--rgb-accent), 0.12);
+  color: var(--color-accent);
+  font-weight: 700;
   font-size: 0.72rem;
 }
 
-.workQueueStageStat span {
-  display: inline-grid;
-  place-items: center;
-  min-width: 1.55rem;
-  height: 1.55rem;
-  border-radius: 999px;
-  background: rgba(var(--rgb-accent), 0.12);
-  color: var(--color-accent);
-  font-weight: 800;
+.workQueueLocalSearch {
+  display: grid;
+  grid-template-columns: minmax(16rem, 0.55fr) 1fr;
+  align-items: end;
+  gap: 0.75rem;
+  margin: 0 0 0.85rem;
+}
+
+.workQueueLocalSearch label {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--color-text-secondary);
   font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.workQueueLocalSearch input {
+  width: 100%;
+}
+
+.workQueueLocalSearch p {
+  margin: 0 0 0.55rem;
+  color: var(--color-text-muted);
+  font-size: 0.76rem;
 }
 
 .workQueueFilters {
@@ -943,6 +1006,34 @@ code {
   align-items: center;
   justify-content: flex-end;
   gap: 0.5rem;
+}
+
+.transactionStreamContext {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 1.4rem;
+  margin: 0 0 1rem;
+  padding: 0.65rem 0;
+  border-block: 1px solid var(--color-border);
+}
+
+.transactionStreamContext > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 0.55rem;
+}
+
+.transactionStreamContext dt {
+  color: var(--color-text-muted);
+  font-size: 0.76rem;
+}
+
+.transactionStreamContext dd {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .liveUpdateNotice {
@@ -1550,6 +1641,37 @@ code {
   margin-bottom: 1rem;
 }
 
+.detailHeader > div {
+  min-width: 0;
+}
+
+.detailHeaderMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1.15rem;
+  margin: 0.75rem 0 0;
+}
+
+.detailHeaderMeta > div {
+  min-width: 0;
+}
+
+.detailHeaderMeta dt {
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.detailHeaderMeta dd {
+  margin: 0.15rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.detailEntityId {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .filterBar {
   display: grid;
   grid-template-columns: minmax(16rem, 1fr) 12rem 12rem;
@@ -1880,56 +2002,150 @@ button:focus-visible,
   padding: 0.6rem 0.75rem;
 }
 
-.primaryButton,
-.secondaryButton,
-.rowButton,
-.backButton {
-  border: 0;
-  border-radius: 999px;
-  font-weight: 800;
-}
-
-.primaryButton {
-  width: 100%;
-  background: var(--color-text-strong);
-  color: var(--color-accent-contrast);
-  padding: 0.9rem 1rem;
-}
-
-.secondaryButton,
-.rowButton,
-.backButton {
-  background: rgba(var(--rgb-ink), 0.08);
-  color: var(--color-text-primary);
-  padding: 0.7rem 0.95rem;
-}
-
-.secondaryButton:hover,
-.rowButton:hover,
-.backButton:hover {
-  background: rgba(var(--rgb-accent), 0.12);
-  color: var(--color-text-strong);
-}
-
-.appHeader .secondaryButton {
-  background: rgba(var(--rgb-ink), 0.08);
-  color: var(--color-text-primary);
-}
-
-.appHeader .secondaryButton:hover {
-  background: rgba(var(--rgb-accent), 0.12);
-  color: var(--color-text-strong);
-}
-
 .detailsLayout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 24rem;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
+}
+
+.investigationLayout > * {
+  min-width: 0;
+}
+
+.investigationLayout[data-layout="decision-rail"],
+.investigationLayout[data-layout="context-rail"] {
+  grid-template-columns: minmax(0, 2fr) minmax(17rem, 1fr);
 }
 
 .detailsMain,
 .decisionRail {
   align-self: start;
+}
+
+.investigationRail {
+  overflow-wrap: anywhere;
+}
+
+.investigationSection {
+  min-width: 0;
+  margin-block: 1.5rem;
+  scroll-margin-top: 5rem;
+}
+
+.investigationSection .metricGrid + .evidenceFields {
+  margin-top: 0.9rem;
+}
+
+.investigationSectionHeader {
+  margin-bottom: 0.85rem;
+}
+
+.investigationSectionHeader > :last-child {
+  margin-bottom: 0;
+}
+
+.investigationSectionNavigation {
+  display: flex;
+  gap: 0.35rem;
+  max-width: 100%;
+  margin-block: 0.75rem 1rem;
+  overflow-x: auto;
+  padding: 0.15rem 0.1rem 0.4rem;
+  overscroll-behavior-inline: contain;
+}
+
+.investigationSectionNavigation a {
+  flex: 0 0 auto;
+  border-radius: 0.4rem;
+  color: var(--color-accent);
+  padding: 0.45rem 0.65rem;
+  text-decoration: none;
+}
+
+.investigationSectionNavigation a:hover {
+  background: var(--surface-accent);
+}
+
+.evidenceFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.8rem 1rem;
+  margin: 0;
+}
+
+.evidenceField {
+  min-width: 0;
+}
+
+.evidenceField dt {
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 650;
+  margin-bottom: 0.2rem;
+}
+
+.evidenceField dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.investigationIdentifier {
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.investigationTableViewport {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.investigationTableViewport > table {
+  min-width: 48rem;
+}
+
+.transactionTableIdentity strong {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.transactionOccurrenceSummary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.transactionOccurrenceSummary .metricCard {
+  min-width: 0;
+}
+
+.transactionOccurrenceSummary .metricCard strong {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.technicalEvidenceDisclosure {
+  border-top: 1px solid var(--color-border);
+  padding-top: 0.75rem;
+}
+
+.technicalEvidenceDisclosure summary {
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  font-weight: 650;
+  padding: 0.35rem 0;
+}
+
+.technicalEvidenceDisclosure summary:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 3px;
+}
+
+.investigationTableViewport:focus-visible,
+.investigationSectionNavigation a:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
 }
 
 .backButton {
@@ -2101,9 +2317,9 @@ button:focus-visible,
 }
 
 .diagnosticBoundaryBanner {
-  border: 1px solid rgba(var(--rgb-accent), 0.18);
-  border-radius: 0.5rem;
-  background: rgba(var(--rgb-accent), 0.78);
+  border: 1px solid var(--color-diagnostic-border);
+  border-radius: 0.65rem;
+  background: var(--color-diagnostic-surface);
   padding: 0.85rem;
 }
 
@@ -2113,13 +2329,13 @@ button:focus-visible,
 }
 
 .diagnosticBoundaryBanner h4 {
-  color: var(--color-accent);
+  color: var(--color-diagnostic);
   font-size: 0.82rem;
 }
 
 .diagnosticBoundaryBanner p {
   margin-top: 0.45rem;
-  color: var(--color-text-primary);
+  color: var(--color-diagnostic);
 }
 
 .transactionRiskStatus {
@@ -2177,6 +2393,133 @@ button:focus-visible,
   background: var(--color-text-primary);
   color: var(--color-surface-muted);
   padding: 1rem;
+}
+
+.alertScoringEvidence {
+  display: grid;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.scoringEvidenceGroupGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.75rem;
+  margin-top: 0.9rem;
+}
+
+.scoringEvidenceGroup,
+.transactionReferenceEvidence,
+.reasonCodeReferenceItem {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 0.65rem;
+  background: var(--surface-overlay);
+  padding: 0.85rem;
+}
+
+.scoringEvidenceGroup h4,
+.transactionReferenceEvidence h4 {
+  margin: 0 0 0.75rem;
+}
+
+.scoringEvidenceFields {
+  display: grid;
+  gap: 0.7rem;
+  margin: 0;
+}
+
+.scoringEvidenceField {
+  min-width: 0;
+}
+
+.scoringEvidenceField dt {
+  color: var(--color-text-muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.scoringEvidenceField dd {
+  margin: 0.15rem 0 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.scoringEvidenceField[data-state="invalid"] dd {
+  color: var(--color-danger);
+}
+
+.scoringEvidenceField small {
+  display: block;
+  margin-top: 0.2rem;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}
+
+.transactionReferenceEvidence {
+  margin-top: 0.9rem;
+}
+
+.transactionReferenceList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.45rem 0.85rem;
+  margin: 0.75rem 0 0;
+  padding-inline-start: 1.2rem;
+}
+
+.transactionReferenceList code,
+.reasonCodeReferenceItem code {
+  overflow-wrap: anywhere;
+}
+
+.reasonCodeReferenceList {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reasonCodeReferenceHeader {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.reasonCodeReferenceItem > code {
+  display: inline-block;
+  margin-top: 0.45rem;
+}
+
+.reasonCodeReferenceItem p {
+  margin: 0.45rem 0 0;
+}
+
+.rawEvidenceDisclosure {
+  margin-top: 0.9rem;
+  border-top: 1px solid var(--color-border);
+  padding-top: 0.75rem;
+}
+
+.rawEvidenceDisclosure summary {
+  width: fit-content;
+  color: var(--color-accent);
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.rawEvidenceDisclosure summary:focus-visible {
+  outline: 3px solid rgba(var(--rgb-accent), 0.38);
+  outline-offset: 3px;
+}
+
+.rawEvidencePayload {
+  max-width: 100%;
+  white-space: pre;
+  overflow-wrap: normal;
 }
 
 .assistantPanel {
@@ -2938,6 +3281,10 @@ button:focus-visible,
 }
 
 @media (max-width: 760px) {
+  .workQueueLocalSearch {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .workQueueTableWrap {
     display: none;
   }
@@ -3014,11 +3361,6 @@ button:focus-visible,
   .fraudCaseCardHeader,
   .fraudCaseTransaction {
     display: grid;
-  }
-
-  .workQueueStageStats {
-    overflow-x: auto;
-    grid-template-columns: repeat(3, minmax(10rem, 1fr));
   }
 
   .fraudCaseCounter,

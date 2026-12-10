@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { FraudTransactionWorkspaceContainer } from "./FraudTransactionWorkspaceContainer.jsx";
 import { useAlertQueue } from "./useAlertQueue.js";
@@ -11,7 +10,6 @@ import type { WorkspaceRuntimeResult } from "./workspaceRuntimeResult.js";
 interface FraudTransactionWorkspaceRuntimeProps {
   route: { heading: { label: string } };
   sharedWorkspaceReadsEnabled: boolean;
-  setCounterValue: (counter: "alerts", value: number) => void;
   onOpenAlert: (alertId: string) => void;
   children: (result: WorkspaceRuntimeResult) => ReactNode;
 }
@@ -19,7 +17,6 @@ interface FraudTransactionWorkspaceRuntimeProps {
 export function FraudTransactionWorkspaceRuntime({
   route,
   sharedWorkspaceReadsEnabled,
-  setCounterValue,
   onOpenAlert,
   children
 }: FraudTransactionWorkspaceRuntimeProps) {
@@ -34,12 +31,6 @@ export function FraudTransactionWorkspaceRuntime({
     intervalMs: LIVE_REFRESH_INTERVALS.alerts,
     refresh: alertQueueState.refreshForPolling
   });
-
-  useEffect(() => {
-    if (canReadAlerts === true && alertQueueState.hasLoaded && !alertQueueState.error) {
-      setCounterValue("alerts", alertQueueState.page.totalElements);
-    }
-  }, [alertQueueState.error, alertQueueState.hasLoaded, alertQueueState.page.totalElements, canReadAlerts, setCounterValue]);
 
   function changeAlertPage(page: number) {
     alertQueueState.setRequest((current) => ({ ...current, page }));

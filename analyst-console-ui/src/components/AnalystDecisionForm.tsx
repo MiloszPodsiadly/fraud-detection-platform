@@ -31,6 +31,7 @@ interface AnalystDecisionFormProps {
   apiClient: DecisionApiClient;
   canSubmit: boolean;
   disabled?: boolean;
+  disabledReason?: string;
   onSubmitted?: () => unknown;
 }
 
@@ -39,7 +40,7 @@ interface SubmitContext {
   apiClient: DecisionApiClient;
 }
 
-export function AnalystDecisionForm({ alertId, summary, session, apiClient, canSubmit, disabled, onSubmitted }: AnalystDecisionFormProps) {
+export function AnalystDecisionForm({ alertId, summary, session, apiClient, canSubmit, disabled, disabledReason, onSubmitted }: AnalystDecisionFormProps) {
   const [decision, setDecision] = useState<Decision>("REQUIRE_MORE_EVIDENCE");
   const [decisionReason, setDecisionReason] = useState("");
   const [tags, setTags] = useState("manual-review");
@@ -147,10 +148,11 @@ export function AnalystDecisionForm({ alertId, summary, session, apiClient, canS
   }
 
   return (
-    <form className="decisionForm" onSubmit={handleSubmit}>
+    <form className="decisionForm" onSubmit={handleSubmit} aria-busy={isSubmitting}>
       <div>
-        <p className="eyebrow">Decision</p>
-        <h2>Case action</h2>
+        <p className="eyebrow">Authorized review</p>
+        <h2>Analyst decision</h2>
+        <p className="sectionCopy">This records an analyst decision; it does not execute a payment action.</p>
       </div>
 
       {!canSubmit && (
@@ -167,6 +169,12 @@ export function AnalystDecisionForm({ alertId, summary, session, apiClient, canS
           <strong>{summary.transactionId}</strong>
           <span>{formatScore(summary.fraudScore)} fraud score</span>
         </div>
+      )}
+
+      {canSubmit && disabledReason && (
+        <p className="formWarning" id="decision-disabled-reason" role="status">
+          {disabledReason}
+        </p>
       )}
 
       <label>
@@ -206,11 +214,17 @@ export function AnalystDecisionForm({ alertId, summary, session, apiClient, canS
         />
       </label>
 
-      {error && <p className="formError">{error}</p>}
-      {Boolean(result) && <p className="formSuccess">Decision saved. Status: {resultingStatus(result)}</p>}
-      {postSubmitWarning && <p className="formWarning">{postSubmitWarning}</p>}
+      {error && <p className="formError" role="alert" aria-live="assertive">{error}</p>}
+      {Boolean(result) && <p className="formSuccess" role="status" aria-live="polite">Decision saved. Status: {resultingStatus(result)}</p>}
+      {postSubmitWarning && <p className="formWarning" role="status" aria-live="polite">{postSubmitWarning}</p>}
 
-      <button className="primaryButton" type="submit" disabled={actionDisabled}>
+      <button
+        className="primaryButton"
+        type="submit"
+        disabled={actionDisabled}
+        aria-describedby={canSubmit && disabledReason ? "decision-disabled-reason" : undefined}
+        aria-busy={isSubmitting}
+      >
         {isSubmitting ? "Submitting..." : "Submit decision"}
       </button>
     </form>

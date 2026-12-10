@@ -3,6 +3,7 @@ import { WorkQueueBadge } from "./WorkQueueBadge.jsx";
 import { WorkQueueEmptyState } from "./WorkQueueEmptyState.jsx";
 import { WorkQueueSkeletonCards } from "./WorkQueueSkeleton.jsx";
 import type { WorkQueueItem } from "../../fraudCases/workQueueContracts.js";
+import { formatCount } from "../../utils/intlFormatting.js";
 
 interface WorkQueueCardsProps {
   items: WorkQueueItem[];
@@ -37,7 +38,7 @@ function WorkQueueCard({ item, onOpenCase }: Pick<WorkQueueCardsProps, "onOpenCa
         <div><dt>Assignee</dt><dd>{item.assignedInvestigatorId || "Unassigned"}</dd></div>
         <div><dt>Age</dt><dd>{formatDurationFromSeconds(item.caseAgeSeconds)}</dd></div>
         <div><dt>Updated</dt><dd>{formatAgeAgo(item.lastUpdatedAgeSeconds)}</dd></div>
-        <div><dt>Alerts</dt><dd>{item.linkedAlertCount ?? 0}</dd></div>
+        <div><dt>Alerts</dt><dd>{item.linkedAlertCount == null ? "Not supplied" : formatCount(item.linkedAlertCount)}</dd></div>
       </dl>
       <button
         className="rowButton"
