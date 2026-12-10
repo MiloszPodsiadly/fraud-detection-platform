@@ -6,6 +6,96 @@ info:
 servers:
   - url: http://localhost:8085
 paths:
+  /api/v1/operations/analytics/transactions:
+    get:
+      operationId: getOperationsTransactionAnalytics
+      summary: Read bounded scored-transaction analytics
+      description: Requires TRANSACTION_MONITOR_READ. Counts the current scored transaction projection by scoredAt, not all scoring occurrences. Results include only records with a scoring timestamp. The UTC [from,to) window must use a supported bucket size (300, 3600, 21600 or 86400 seconds), contain at most 300 complete buckets, span no more than 30 days, and end no later than the latest closed bucket. Aggregation queries have a three-second MongoDB execution deadline. No transaction amounts are aggregated, so mixed currencies are never combined.
+      security:
+        - bearerAuth: []
+        - demoAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AnalyticsFrom"
+        - $ref: "#/components/parameters/AnalyticsTo"
+        - $ref: "#/components/parameters/AnalyticsBucketSeconds"
+      responses:
+        "200":
+          description: Timestamped scored-transaction aggregates with separate invalid-score and unknown-risk populations.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationsTransactionAnalytics"
+        "400":
+          description: Invalid or incomplete analytics window.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsError"
+  /api/v1/operations/analytics/alerts:
+    get:
+      operationId: getOperationsAlertAnalytics
+      summary: Read bounded alert analytics
+      description: Requires ALERT_READ. Counts persisted alert records by alertTimestamp. Records without alertTimestamp are outside this metric population. Alert counts are independent from suspicious-transaction counts. The UTC [from,to) window allows supported buckets of 300, 3600, 21600 or 86400 seconds, up to 300 buckets and 30 days, ending at the latest closed bucket. Aggregation queries have a three-second MongoDB execution deadline.
+      security:
+        - bearerAuth: []
+        - demoAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AnalyticsFrom"
+        - $ref: "#/components/parameters/AnalyticsTo"
+        - $ref: "#/components/parameters/AnalyticsBucketSeconds"
+      responses:
+        "200":
+          description: Timestamped persisted alert aggregates.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationsAlertAnalytics"
+        "400":
+          description: Invalid or incomplete analytics window.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsError"
+  /api/v1/operations/analytics/suspicious-signals:
+    get:
+      operationId: getOperationsSuspiciousSignalAnalytics
+      summary: Read bounded suspicious-signal analytics
+      description: Requires SUSPICIOUS_TRANSACTION_READ. Counts persisted suspicious-transaction records by detectedAt. Records without detectedAt are outside this metric population. This is separate from the alert population. The UTC [from,to) window allows supported buckets of 300, 3600, 21600 or 86400 seconds, up to 300 buckets and 30 days, ending at the latest closed bucket. Aggregation queries have a three-second MongoDB execution deadline.
+      security:
+        - bearerAuth: []
+        - demoAuth: []
+      parameters:
+        - $ref: "#/components/parameters/AnalyticsFrom"
+        - $ref: "#/components/parameters/AnalyticsTo"
+        - $ref: "#/components/parameters/AnalyticsBucketSeconds"
+      responses:
+        "200":
+          description: Timestamped persisted suspicious-signal aggregates.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationsSuspiciousSignalAnalytics"
+        "400":
+          description: Invalid or incomplete analytics window.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsError"
+  /api/v1/operations/analytics/fraud-cases:
+    get:
+      operationId: getOperationsFraudCaseLifecycleAnalytics
+      summary: Read the current fraud-case lifecycle snapshot
+      description: Requires FRAUD_CASE_READ. Returns current persisted case counts grouped by current status. This endpoint is a snapshot, not historical status-transition analytics.
+      security:
+        - bearerAuth: []
+        - demoAuth: []
+      responses:
+        "200":
+          description: Current persisted fraud-case status distribution.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationsFraudCaseLifecycleAnalytics"
   /api/v1/audit/events:
     get:
       summary: List durable platform audit events
@@ -1645,6 +1735,30 @@ components:
       name: X-Demo-User-Id
       description: Local/dev demo auth headers; roles are supplied through X-Demo-Roles.
   parameters:
+    AnalyticsFrom:
+      name: from
+      in: query
+      required: true
+      description: Inclusive UTC ISO-8601 timestamp. Must align to the requested bucket boundary.
+      schema:
+        type: string
+        format: date-time
+    AnalyticsTo:
+      name: to
+      in: query
+      required: true
+      description: Exclusive UTC ISO-8601 timestamp. Must align to a bucket boundary and must not include the current open or a future bucket.
+      schema:
+        type: string
+        format: date-time
+    AnalyticsBucketSeconds:
+      name: bucketSeconds
+      in: query
+      required: true
+      description: Bucket size in seconds. Windows are half-open [from,to), limited to 30 days and 300 buckets.
+      schema:
+        type: integer
+        enum: [300, 3600, 21600, 86400]
     EventId:
       name: event_id
       in: path
@@ -1655,6 +1769,120 @@ components:
         maxLength: 120
         pattern: "^[A-Za-z0-9._:-]+$"
   schemas:
+    AnalyticsError:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string, enum: [INVALID_ANALYTICS_WINDOW, INVALID_ANALYTICS_REQUEST] }
+        message: { type: string }
+    OperationsAnalyticsWindow:
+      type: object
+      additionalProperties: false
+      required: [from, to, bucketSeconds, intervalSemantics, timezone, completenessSemantics]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        bucketSeconds: { type: integer, enum: [300, 3600, 21600, 86400] }
+        intervalSemantics: { type: string, enum: [UTC_HALF_OPEN] }
+        timezone: { type: string, enum: [UTC] }
+        completenessSemantics: { type: string, enum: [COMPLETE_CLOSED_BUCKETS_ONLY] }
+    OperationsTimeBucket:
+      type: object
+      additionalProperties: false
+      required: [from, to, count]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        count: { type: integer, format: int64, minimum: 0 }
+    OperationsCategoryCount:
+      type: object
+      additionalProperties: false
+      required: [category, count]
+      properties:
+        category: { type: string }
+        count: { type: integer, format: int64, minimum: 0 }
+    OperationsScoreBin:
+      type: object
+      additionalProperties: false
+      required: [label, lowerInclusive, upperExclusive, includesOne, count]
+      properties:
+        label: { type: string }
+        lowerInclusive: { type: number, minimum: 0, maximum: 1 }
+        upperExclusive: { type: number, minimum: 0, maximum: 1 }
+        includesOne: { type: boolean, description: True only for the final bin, which includes the exact score 1.0. }
+        count: { type: integer, format: int64, minimum: 0 }
+    OperationsTransactionAnalytics:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, window, populationSemantics, coverageSemantics, scoreRecordsInWindow, validScoreRecords, unknownOrInvalidScoreRecords, unknownRiskRecords, activity, riskDistribution, scoreHistogram]
+      properties:
+        generatedAt: { type: string, format: date-time }
+        window: { $ref: "#/components/schemas/OperationsAnalyticsWindow" }
+        populationSemantics: { type: string }
+        coverageSemantics: { type: string }
+        scoreRecordsInWindow: { type: integer, format: int64, minimum: 0, description: Current timestamped scored-transaction projections in the half-open window; this is not a historical scoring-occurrence count. }
+        validScoreRecords: { type: integer, format: int64, minimum: 0, description: Records with a numeric fraud score in the inclusive range 0 through 1. }
+        unknownOrInvalidScoreRecords: { type: integer, format: int64, minimum: 0, description: Window records whose score is missing, non-numeric or outside 0 through 1. }
+        unknownRiskRecords: { type: integer, format: int64, minimum: 0, description: Window records with a missing or unrecognized risk category. }
+        activity:
+          type: array
+          description: Counts are scored transaction records per complete UTC bucket; a complete empty bucket has count zero.
+          items: { $ref: "#/components/schemas/OperationsTimeBucket" }
+        riskDistribution:
+          type: array
+          description: Risk category denominator is scoreRecordsInWindow, including records with invalid scores.
+          items: { $ref: "#/components/schemas/OperationsCategoryCount" }
+        scoreHistogram:
+          type: array
+          description: Five disjoint bins cover valid scores from 0 through 1; counts sum to validScoreRecords and the final bin includes exact 1.0.
+          items: { $ref: "#/components/schemas/OperationsScoreBin" }
+    OperationsAlertAnalytics:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, window, populationSemantics, coverageSemantics, alertRecords, activity, riskDistribution]
+      properties:
+        generatedAt: { type: string, format: date-time }
+        window: { $ref: "#/components/schemas/OperationsAnalyticsWindow" }
+        populationSemantics: { type: string }
+        coverageSemantics: { type: string }
+        alertRecords: { type: integer, format: int64, minimum: 0, description: Timestamped persisted alert records in the half-open window; the risk distribution has this denominator. }
+        activity:
+          type: array
+          description: Counts are alert records per complete UTC bucket; a complete empty bucket has count zero.
+          items: { $ref: "#/components/schemas/OperationsTimeBucket" }
+        riskDistribution:
+          type: array
+          items: { $ref: "#/components/schemas/OperationsCategoryCount" }
+    OperationsSuspiciousSignalAnalytics:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, window, populationSemantics, coverageSemantics, signalRecords, activity, riskDistribution]
+      properties:
+        generatedAt: { type: string, format: date-time }
+        window: { $ref: "#/components/schemas/OperationsAnalyticsWindow" }
+        populationSemantics: { type: string }
+        coverageSemantics: { type: string }
+        signalRecords: { type: integer, format: int64, minimum: 0, description: Timestamped persisted suspicious-transaction records in the half-open window; the risk distribution has this denominator. }
+        activity:
+          type: array
+          description: Counts are suspicious-transaction records per complete UTC bucket; a complete empty bucket has count zero.
+          items: { $ref: "#/components/schemas/OperationsTimeBucket" }
+        riskDistribution:
+          type: array
+          items: { $ref: "#/components/schemas/OperationsCategoryCount" }
+    OperationsFraudCaseLifecycleAnalytics:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, populationSemantics, coverageSemantics, currentCases, statusDistribution]
+      properties:
+        generatedAt: { type: string, format: date-time }
+        populationSemantics: { type: string }
+        coverageSemantics: { type: string }
+        currentCases: { type: integer, format: int64, minimum: 0, description: Current persisted case records; this is not a historical case-transition count. }
+        statusDistribution:
+          type: array
+          items: { $ref: "#/components/schemas/OperationsCategoryCount" }
     ExactModelShadowPerformanceResponse:
       type: object
       additionalProperties: false

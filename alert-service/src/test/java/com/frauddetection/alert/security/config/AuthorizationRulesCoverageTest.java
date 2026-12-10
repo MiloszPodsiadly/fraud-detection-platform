@@ -88,6 +88,31 @@ class AuthorizationRulesCoverageTest extends AbstractSecurityRouteBoundaryWebMvc
     }
 
     @Test
+    void operationsAnalyticsRequireTheAuthorityOfTheirUnderlyingResource() throws Exception {
+        String window = "?from=2026-01-01T00:00:00Z&to=2026-01-01T00:10:00Z&bucketSeconds=300";
+        expectSecurityLayerDoesNotReject(get("/api/v1/operations/analytics/transactions" + window)
+                .with(userWith(AnalystAuthority.TRANSACTION_MONITOR_READ)));
+        expectSecurityLayerDoesNotReject(get("/api/v1/operations/analytics/alerts" + window)
+                .with(userWith(AnalystAuthority.ALERT_READ)));
+        expectSecurityLayerDoesNotReject(get("/api/v1/operations/analytics/suspicious-signals" + window)
+                .with(userWith(AnalystAuthority.SUSPICIOUS_TRANSACTION_READ)));
+        expectSecurityLayerDoesNotReject(get("/api/v1/operations/analytics/fraud-cases")
+                .with(userWith(AnalystAuthority.FRAUD_CASE_READ)));
+
+        expectDenied(get("/api/v1/operations/analytics/transactions" + window)
+                .with(userWith(AnalystAuthority.ALERT_READ)));
+        expectDenied(get("/api/v1/operations/analytics/alerts" + window)
+                .with(userWith(AnalystAuthority.FRAUD_CASE_READ)));
+        expectDenied(get("/api/v1/operations/analytics/suspicious-signals" + window)
+                .with(userWith(AnalystAuthority.TRANSACTION_MONITOR_READ)));
+        expectDenied(get("/api/v1/operations/analytics/fraud-cases")
+                .with(userWith(AnalystAuthority.ALERT_READ)));
+        expectDenied(get("/api/v1/operations/analytics/transactions" + window));
+        expectDenied(post("/api/v1/operations/analytics/transactions" + window)
+                .with(userWith(AnalystAuthority.TRANSACTION_MONITOR_READ)).with(csrf()));
+    }
+
+    @Test
     void suspiciousTransactionRoutesRequireExplicitSuspiciousTransactionAuthority() throws Exception {
         expectSecurityLayerDoesNotReject(get("/internal/suspicious-transactions")
                 .with(userWith(AnalystAuthority.SUSPICIOUS_TRANSACTION_READ)));
