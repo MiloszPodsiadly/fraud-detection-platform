@@ -3,11 +3,14 @@ package com.frauddetection.alert.analytics;
 import com.frauddetection.alert.api.analytics.OperationsAnalyticsResponses;
 import com.frauddetection.alert.domain.FraudCaseStatus;
 import com.frauddetection.alert.persistence.OperationsAnalyticsReadStore;
+import com.frauddetection.common.events.model.SupportedCurrencyContract;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -15,6 +18,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static com.frauddetection.alert.api.analytics.OperationsAnalyticsResponses.CategoryCount;
+import static com.frauddetection.alert.api.analytics.OperationsAnalyticsResponses.CurrencyValueDistribution;
 import static com.frauddetection.alert.api.analytics.OperationsAnalyticsResponses.ScoreBin;
 import static com.frauddetection.alert.api.analytics.OperationsAnalyticsResponses.TimeBucket;
 import static com.frauddetection.alert.api.analytics.OperationsAnalyticsResponses.Window;
@@ -25,6 +29,16 @@ public class OperationsAnalyticsService {
     private static final List<String> RISK_LEVELS = List.of("LOW", "MEDIUM", "HIGH", "CRITICAL");
     private static final List<String> RISK_LEVELS_WITH_UNKNOWN = List.of("LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN");
     private static final List<Double> SCORE_BOUNDARIES = List.of(0d, 0.2d, 0.4d, 0.6d, 0.8d, 1d);
+    private static final List<String> REVIEW_RECOMMENDATION_STATES = List.of(
+            "REVIEW_RECOMMENDED", "NO_REVIEW_RECOMMENDATION", "UNKNOWN_OR_EXCLUDED");
+    private static final List<String> CHANNELS = List.of("ECOMMERCE", "POS", "OTHER", "UNKNOWN");
+    private static final List<String> CURRENCIES = SupportedCurrencyContract.SUPPORTED_CURRENCIES.stream()
+            .sorted().collect(Collectors.collectingAndThen(Collectors.toList(), values -> {
+                values.add("UNKNOWN");
+                return List.copyOf(values);
+            }));
+    private static final List<String> CASE_AGE_BANDS = List.of(
+            "LESS_THAN_24_HOURS", "1_TO_7_DAYS", "7_TO_30_DAYS", "MORE_THAN_30_DAYS", "UNKNOWN");
 
     private final OperationsAnalyticsReadStore readStore;
     private final Clock clock;
@@ -45,18 +59,28 @@ public class OperationsAnalyticsService {
                 .collect(Collectors.toMap(OperationsAnalyticsReadStore.BucketCount::from,
                         OperationsAnalyticsReadStore.BucketCount::count, Long::sum));
         long unknownRiskCount = unknownCount(result.riskDistribution());
+        List<CategoryCount> recommendationDistribution = categories(
+                REVIEW_RECOMMENDATION_STATES, result.reviewRecommendationDistribution());
+        long reviewRecommended = categoryCount(recommendationDistribution, "REVIEW_RECOMMENDED");
+        long notReviewRecommended = categoryCount(recommendationDistribution, "NO_REVIEW_RECOMMENDATION");
+        long recommendationEligible = reviewRecommended + notReviewRecommended;
         return new OperationsAnalyticsResponses.TransactionAnalytics(
                 clock.instant(),
                 responseWindow(window),
                 "CURRENT_LATEST_SCORE_RECORDS_BY_SCORED_AT_NOT_ALL_SCORING_OCCURRENCES",
-                "CURRENT_SCORE_PROJECTION_WITH_SCORED_AT_ONLY; RESCORING_HISTORY_AND_MISSING_TIMESTAMPS_NOT_INCLUDED",
+                "CURRENT_SCORE_PROJECTION_WITH_SCORED_AT_ONLY; RESCORING_HISTORY_AND_MISSING_TIMESTAMPS_NOT_INCLUDED; REVIEW_RATE_DENOMINATOR_REQUIRES_AVAILABLE_OR_DEGRADED_KNOWN_RECOMMENDATION",
                 result.scoreRecordsInWindow(),
                 result.validScoreCount(),
                 result.invalidOrUnknownScoreCount(),
                 unknownRiskCount,
+                recommendationEligible,
+                reviewRecommended,
+                Math.max(0L, result.scoreRecordsInWindow() - recommendationEligible),
                 buckets(window, activityCounts),
                 categories(RISK_LEVELS_WITH_UNKNOWN, result.riskDistribution()),
-                scoreBins(result.scoreHistogram())
+                scoreBins(result.scoreHistogram()),
+                categories(CHANNELS, result.channelDistribution()),
+                currencyValues(result.currencyValueDistribution())
         );
     }
 
@@ -89,7 +113,9 @@ public class OperationsAnalyticsService {
     }
 
     public OperationsAnalyticsResponses.FraudCaseLifecycleAnalytics fraudCaseLifecycle() {
-        List<OperationsAnalyticsReadStore.CategoryCount> stored = readStore.fraudCaseStatusDistribution();
+        Instant asOf = clock.instant().truncatedTo(ChronoUnit.MILLIS);
+        OperationsAnalyticsReadStore.FraudCaseAggregate aggregate = readStore.fraudCaseAnalytics(asOf);
+        List<OperationsAnalyticsReadStore.CategoryCount> stored = aggregate.statusDistribution();
         Map<String, Long> grouped = new HashMap<>();
         stored.forEach(item -> grouped.merge(
                 knownStatus(item.category()) ? item.category() : "UNKNOWN", item.count(), Long::sum));
@@ -100,8 +126,9 @@ public class OperationsAnalyticsService {
         statusCounts.add(new CategoryCount("UNKNOWN", grouped.getOrDefault("UNKNOWN", 0L)));
         long total = statusCounts.stream().mapToLong(CategoryCount::count).sum();
         return new OperationsAnalyticsResponses.FraudCaseLifecycleAnalytics(
-                clock.instant(), "CURRENT_PERSISTED_CASES_BY_CURRENT_LIFECYCLE_STATUS",
-                "CURRENT_STATUS_SNAPSHOT; NOT_STATUS_TRANSITION_HISTORY", total, statusCounts);
+                asOf, "CURRENT_PERSISTED_CASES_BY_CURRENT_LIFECYCLE_STATUS",
+                "CURRENT_STATUS_SNAPSHOT; NOT_STATUS_TRANSITION_HISTORY; AGE_USES_CREATED_AT_FOR_OPEN_IN_REVIEW_ESCALATED_AND_REOPENED_CASES",
+                total, statusCounts, asOf, categories(CASE_AGE_BANDS, aggregate.caseAgeDistribution()));
     }
 
     private static Window responseWindow(OperationsAnalyticsWindow window) {
@@ -136,6 +163,40 @@ public class OperationsAnalyticsService {
                 .filter(item -> !RISK_LEVELS.contains(item.category()))
                 .mapToLong(OperationsAnalyticsReadStore.CategoryCount::count)
                 .sum();
+    }
+
+    private static long categoryCount(List<CategoryCount> categories, String category) {
+        return categories.stream().filter(item -> item.category().equals(category))
+                .mapToLong(CategoryCount::count).findFirst().orElse(0L);
+    }
+
+    private static List<CurrencyValueDistribution> currencyValues(
+            List<OperationsAnalyticsReadStore.CurrencyValueCount> stored
+    ) {
+        Map<String, OperationsAnalyticsReadStore.CurrencyValueCount> values = stored.stream()
+                .collect(Collectors.toMap(
+                        item -> CURRENCIES.contains(item.currency()) ? item.currency() : "UNKNOWN",
+                        item -> item,
+                        (left, right) -> new OperationsAnalyticsReadStore.CurrencyValueCount(
+                                left.currency(), left.records() + right.records(),
+                                left.recordsWithKnownAmount() + right.recordsWithKnownAmount(),
+                                left.recordsWithUnknownAmount() + right.recordsWithUnknownAmount(),
+                                safeAmount(left.amountTotal()).add(safeAmount(right.amountTotal()))
+                        )
+                ));
+        return CURRENCIES.stream().map(currency -> {
+            OperationsAnalyticsReadStore.CurrencyValueCount value = values.get(currency);
+            BigDecimal amount = value == null ? BigDecimal.ZERO : safeAmount(value.amountTotal());
+            return new CurrencyValueDistribution(currency,
+                    value == null ? 0 : Math.max(0L, value.records()),
+                    value == null ? 0 : Math.max(0L, value.recordsWithKnownAmount()),
+                    value == null ? 0 : Math.max(0L, value.recordsWithUnknownAmount()),
+                    amount.toPlainString());
+        }).toList();
+    }
+
+    private static BigDecimal safeAmount(BigDecimal amount) {
+        return amount == null ? BigDecimal.ZERO : amount;
     }
 
     private static List<ScoreBin> scoreBins(List<OperationsAnalyticsReadStore.ScoreBinCount> stored) {

@@ -28,6 +28,15 @@ public final class OperationsAnalyticsResponses {
     public record CategoryCount(String category, long count) {
     }
 
+    public record CurrencyValueDistribution(
+            String currency,
+            long records,
+            long recordsWithKnownAmount,
+            long recordsWithUnknownAmount,
+            String totalAmount
+    ) {
+    }
+
     public record ScoreBin(
             String label,
             double lowerInclusive,
@@ -46,14 +55,21 @@ public final class OperationsAnalyticsResponses {
             long validScoreRecords,
             long unknownOrInvalidScoreRecords,
             long unknownRiskRecords,
+            long reviewRecommendationEligibleRecords,
+            long reviewRecommendedRecords,
+            long reviewRecommendationUnknownOrExcludedRecords,
             List<TimeBucket> activity,
             List<CategoryCount> riskDistribution,
-            List<ScoreBin> scoreHistogram
+            List<ScoreBin> scoreHistogram,
+            List<CategoryCount> channelDistribution,
+            List<CurrencyValueDistribution> currencyValueDistribution
     ) {
         public TransactionAnalytics {
             activity = List.copyOf(activity);
             riskDistribution = List.copyOf(riskDistribution);
             scoreHistogram = List.copyOf(scoreHistogram);
+            channelDistribution = List.copyOf(channelDistribution);
+            currencyValueDistribution = List.copyOf(currencyValueDistribution);
         }
     }
 
@@ -92,10 +108,13 @@ public final class OperationsAnalyticsResponses {
             String populationSemantics,
             String coverageSemantics,
             long currentCases,
-            List<CategoryCount> statusDistribution
+            List<CategoryCount> statusDistribution,
+            Instant caseAgingAsOf,
+            List<CategoryCount> caseAgingDistribution
     ) {
         public FraudCaseLifecycleAnalytics {
             statusDistribution = List.copyOf(statusDistribution);
+            caseAgingDistribution = List.copyOf(caseAgingDistribution);
         }
     }
 }

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.math.BigDecimal;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,6 +37,19 @@ class OperationsAnalyticsServiceTest {
                 List.of(
                         new OperationsAnalyticsReadStore.ScoreBinCount(0, 1),
                         new OperationsAnalyticsReadStore.ScoreBinCount(4, 2)
+                ),
+                List.of(
+                        new OperationsAnalyticsReadStore.CategoryCount("REVIEW_RECOMMENDED", 1),
+                        new OperationsAnalyticsReadStore.CategoryCount("NO_REVIEW_RECOMMENDATION", 1),
+                        new OperationsAnalyticsReadStore.CategoryCount("UNKNOWN_OR_EXCLUDED", 2)
+                ),
+                List.of(
+                        new OperationsAnalyticsReadStore.CategoryCount("ECOMMERCE", 2),
+                        new OperationsAnalyticsReadStore.CategoryCount("UNKNOWN", 2)
+                ),
+                List.of(
+                        new OperationsAnalyticsReadStore.CurrencyValueCount("PLN", 2, 1, 1, new BigDecimal("12.30")),
+                        new OperationsAnalyticsReadStore.CurrencyValueCount("UNKNOWN", 2, 0, 2, BigDecimal.ZERO)
                 )
         ));
 
@@ -61,6 +75,18 @@ class OperationsAnalyticsServiceTest {
         assertThat(result.scoreHistogram().getFirst().lowerInclusive()).isZero();
         assertThat(result.scoreHistogram().getLast().upperExclusive()).isEqualTo(1d);
         assertThat(result.scoreHistogram().getLast().includesOne()).isTrue();
+        assertThat(result.reviewRecommendationEligibleRecords()).isEqualTo(2);
+        assertThat(result.reviewRecommendedRecords()).isEqualTo(1);
+        assertThat(result.reviewRecommendationUnknownOrExcludedRecords()).isEqualTo(2);
+        assertThat(result.channelDistribution()).extracting(item -> item.count())
+                .containsExactly(2L, 0L, 0L, 2L);
+        assertThat(result.currencyValueDistribution()).filteredOn(item -> item.currency().equals("PLN"))
+                .singleElement().satisfies(item -> {
+                    assertThat(item.records()).isEqualTo(2);
+                    assertThat(item.recordsWithKnownAmount()).isEqualTo(1);
+                    assertThat(item.recordsWithUnknownAmount()).isEqualTo(1);
+                    assertThat(item.totalAmount()).isEqualTo("12.30");
+                });
         verify(store).transactionAnalytics(FROM, TO, 300);
     }
 
@@ -93,22 +119,31 @@ class OperationsAnalyticsServiceTest {
     @Test
     void lifecycleCountsDescribeCurrentCasesAndNormalizeUnexpectedStatuses() {
         OperationsAnalyticsReadStore store = mock(OperationsAnalyticsReadStore.class);
-        when(store.fraudCaseStatusDistribution()).thenReturn(List.of(
-                new OperationsAnalyticsReadStore.CategoryCount(FraudCaseStatus.OPEN.name(), 4),
-                new OperationsAnalyticsReadStore.CategoryCount("UNEXPECTED", 2)
+        when(store.fraudCaseAnalytics(NOW)).thenReturn(new OperationsAnalyticsReadStore.FraudCaseAggregate(
+                List.of(
+                        new OperationsAnalyticsReadStore.CategoryCount(FraudCaseStatus.OPEN.name(), 4),
+                        new OperationsAnalyticsReadStore.CategoryCount("UNEXPECTED", 2)
+                ),
+                List.of(
+                        new OperationsAnalyticsReadStore.CategoryCount("1_TO_7_DAYS", 4),
+                        new OperationsAnalyticsReadStore.CategoryCount("UNKNOWN", 2)
+                )
         ));
 
         var result = service(store).fraudCaseLifecycle();
 
         assertThat(result.generatedAt()).isEqualTo(NOW);
         assertThat(result.populationSemantics()).isEqualTo("CURRENT_PERSISTED_CASES_BY_CURRENT_LIFECYCLE_STATUS");
-        assertThat(result.coverageSemantics()).isEqualTo("CURRENT_STATUS_SNAPSHOT; NOT_STATUS_TRANSITION_HISTORY");
+        assertThat(result.coverageSemantics()).contains("NOT_STATUS_TRANSITION_HISTORY", "AGE_USES_CREATED_AT");
         assertThat(result.currentCases()).isEqualTo(6);
+        assertThat(result.caseAgingAsOf()).isEqualTo(NOW);
         assertThat(result.statusDistribution()).hasSize(FraudCaseStatus.values().length + 1);
         assertThat(result.statusDistribution()).filteredOn(item -> item.category().equals("OPEN"))
                 .singleElement().extracting(item -> item.count()).isEqualTo(4L);
         assertThat(result.statusDistribution()).filteredOn(item -> item.category().equals("UNKNOWN"))
                 .singleElement().extracting(item -> item.count()).isEqualTo(2L);
+        assertThat(result.caseAgingDistribution()).extracting(item -> item.count())
+                .containsExactly(0L, 4L, 0L, 0L, 2L);
     }
 
     private static OperationsAnalyticsService service(OperationsAnalyticsReadStore store) {

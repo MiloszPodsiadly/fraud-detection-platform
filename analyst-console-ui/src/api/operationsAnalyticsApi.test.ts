@@ -72,8 +72,15 @@ function transactionResponse() {
     validScoreRecords: 0,
     unknownOrInvalidScoreRecords: 0,
     unknownRiskRecords: 0,
+    reviewRecommendationEligibleRecords: 0,
+    reviewRecommendedRecords: 0,
+    reviewRecommendationUnknownOrExcludedRecords: 0,
     activity: activity([0, 0]),
     riskDistribution: riskCounts([0, 0, 0, 0, 0]),
+    channelDistribution: ["ECOMMERCE", "POS", "OTHER", "UNKNOWN"].map((category) => ({ category, count: 0 })),
+    currencyValueDistribution: ["EUR", "GBP", "PLN", "USD", "UNKNOWN"].map((currency) => ({
+      currency, records: 0, recordsWithKnownAmount: 0, recordsWithUnknownAmount: 0, totalAmount: "0"
+    })),
     scoreHistogram: [
       { label: "0.00–0.20", lowerInclusive: 0, upperExclusive: 0.2, includesOne: false, count: 0 },
       { label: "0.20–0.40", lowerInclusive: 0.2, upperExclusive: 0.4, includesOne: false, count: 0 },
@@ -115,7 +122,10 @@ function caseResponse() {
     populationSemantics: "CURRENT_PERSISTED_CASES_BY_CURRENT_LIFECYCLE_STATUS",
     coverageSemantics: "CURRENT_STATUS_SNAPSHOT; NOT_STATUS_TRANSITION_HISTORY",
     currentCases: 1,
-    statusDistribution: statuses.map((category, index) => ({ category, count: index === 0 ? 1 : 0 }))
+    statusDistribution: statuses.map((category, index) => ({ category, count: index === 0 ? 1 : 0 })),
+    caseAgingAsOf: generatedAt,
+    caseAgingDistribution: ["LESS_THAN_24_HOURS", "1_TO_7_DAYS", "7_TO_30_DAYS", "MORE_THAN_30_DAYS", "UNKNOWN"]
+      .map((category, index) => ({ category, count: index === 4 ? 1 : 0 }))
   };
 }
 

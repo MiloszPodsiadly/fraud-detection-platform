@@ -36,6 +36,14 @@ export interface OperationsAnalyticsScoreBin {
   count: number;
 }
 
+export interface OperationsAnalyticsCurrencyValueDistribution {
+  currency: "EUR" | "GBP" | "PLN" | "USD" | "UNKNOWN";
+  records: number;
+  recordsWithKnownAmount: number;
+  recordsWithUnknownAmount: number;
+  totalAmount: string;
+}
+
 export interface OperationsTransactionAnalytics {
   generatedAt: string;
   window: OperationsAnalyticsWindow;
@@ -45,9 +53,14 @@ export interface OperationsTransactionAnalytics {
   validScoreRecords: number;
   unknownOrInvalidScoreRecords: number;
   unknownRiskRecords: number;
+  reviewRecommendationEligibleRecords: number;
+  reviewRecommendedRecords: number;
+  reviewRecommendationUnknownOrExcludedRecords: number;
   activity: OperationsAnalyticsTimeBucket[];
   riskDistribution: OperationsAnalyticsCategoryCount[];
   scoreHistogram: OperationsAnalyticsScoreBin[];
+  channelDistribution: OperationsAnalyticsCategoryCount[];
+  currencyValueDistribution: OperationsAnalyticsCurrencyValueDistribution[];
 }
 
 export interface OperationsAlertAnalytics {
@@ -76,12 +89,17 @@ export interface OperationsFraudCaseLifecycleAnalytics {
   coverageSemantics: string;
   currentCases: number;
   statusDistribution: OperationsAnalyticsCategoryCount[];
+  caseAgingAsOf: string;
+  caseAgingDistribution: OperationsAnalyticsCategoryCount[];
 }
 
 const RISK_CATEGORIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"] as const;
 const FRAUD_CASE_STATUSES = [
   "OPEN", "IN_REVIEW", "ESCALATED", "RESOLVED", "REOPENED", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "CLOSED", "UNKNOWN"
 ] as const;
+const CHANNEL_CATEGORIES = ["ECOMMERCE", "POS", "OTHER", "UNKNOWN"] as const;
+const CURRENCY_CATEGORIES = ["EUR", "GBP", "PLN", "USD", "UNKNOWN"] as const;
+const CASE_AGE_CATEGORIES = ["LESS_THAN_24_HOURS", "1_TO_7_DAYS", "7_TO_30_DAYS", "MORE_THAN_30_DAYS", "UNKNOWN"] as const;
 const SCORE_BOUNDS = [0, 0.2, 0.4, 0.6, 0.8, 1] as const;
 const MAX_ANALYTICS_BUCKETS = 300;
 const MAX_ANALYTICS_RANGE_SECONDS = 30 * 24 * 60 * 60;
@@ -106,16 +124,24 @@ export function isValidOperationsTransactionAnalytics(value: unknown): value is 
       || !isBoundedText(value.coverageSemantics) || !isAnalyticsWindow(value.window, value.generatedAt)
       || !isSafeCount(value.scoreRecordsInWindow) || !isSafeCount(value.validScoreRecords)
       || !isSafeCount(value.unknownOrInvalidScoreRecords) || !isSafeCount(value.unknownRiskRecords)
+      || !isSafeCount(value.reviewRecommendationEligibleRecords) || !isSafeCount(value.reviewRecommendedRecords)
+      || !isSafeCount(value.reviewRecommendationUnknownOrExcludedRecords)
       || value.validScoreRecords + value.unknownOrInvalidScoreRecords !== value.scoreRecordsInWindow
+      || value.reviewRecommendationEligibleRecords + value.reviewRecommendationUnknownOrExcludedRecords !== value.scoreRecordsInWindow
+      || value.reviewRecommendedRecords > value.reviewRecommendationEligibleRecords
       || !isTimeBuckets(value.activity, value.window)
       || !isCategoryCounts(value.riskDistribution, RISK_CATEGORIES)
-      || !isScoreHistogram(value.scoreHistogram)) {
+      || !isScoreHistogram(value.scoreHistogram)
+      || !isCategoryCounts(value.channelDistribution, CHANNEL_CATEGORIES)
+      || !isCurrencyValueDistribution(value.currencyValueDistribution)) {
     return false;
   }
   return sumCounts(value.activity) === value.scoreRecordsInWindow
     && sumCounts(value.riskDistribution) === value.scoreRecordsInWindow
     && categoryCount(value.riskDistribution, "UNKNOWN") === value.unknownRiskRecords
-    && sumCounts(value.scoreHistogram) === value.validScoreRecords;
+    && sumCounts(value.scoreHistogram) === value.validScoreRecords
+    && sumCounts(value.channelDistribution) === value.scoreRecordsInWindow
+    && sumRecordCounts(value.currencyValueDistribution) === value.scoreRecordsInWindow;
 }
 
 export function isValidOperationsAlertAnalytics(value: unknown): value is OperationsAlertAnalytics {
@@ -137,10 +163,19 @@ export function isValidOperationsSuspiciousSignalAnalytics(value: unknown): valu
 }
 
 export function isValidOperationsFraudCaseLifecycleAnalytics(value: unknown): value is OperationsFraudCaseLifecycleAnalytics {
-  return isRecord(value) && isUtcInstant(value.generatedAt) && isBoundedText(value.populationSemantics)
-    && isBoundedText(value.coverageSemantics) && isSafeCount(value.currentCases)
-    && isCategoryCounts(value.statusDistribution, FRAUD_CASE_STATUSES)
-    && sumCounts(value.statusDistribution) === value.currentCases;
+  if (!isRecord(value) || !isUtcInstant(value.generatedAt) || !isBoundedText(value.populationSemantics)
+      || !isBoundedText(value.coverageSemantics) || !isSafeCount(value.currentCases)
+      || !isUtcInstant(value.caseAgingAsOf) || value.caseAgingAsOf !== value.generatedAt
+      || !isCategoryCounts(value.statusDistribution, FRAUD_CASE_STATUSES)
+      || !isCategoryCounts(value.caseAgingDistribution, CASE_AGE_CATEGORIES)) {
+    return false;
+  }
+  const statusDistribution = value.statusDistribution;
+  const caseAgingDistribution = value.caseAgingDistribution;
+  const activeCases = ["OPEN", "IN_REVIEW", "ESCALATED", "REOPENED"]
+    .reduce((sum, status) => sum + categoryCount(statusDistribution, status), 0);
+  return sumCounts(statusDistribution) === value.currentCases
+    && sumCounts(caseAgingDistribution) === activeCases;
 }
 
 export function createOperationsAnalyticsQuery(
@@ -209,6 +244,28 @@ function isScoreHistogram(value: unknown): value is OperationsAnalyticsScoreBin[
     });
 }
 
+function isCurrencyValueDistribution(value: unknown): value is OperationsAnalyticsCurrencyValueDistribution[] {
+  return Array.isArray(value) && value.length === CURRENCY_CATEGORIES.length
+    && value.every((item, index) => {
+      const expectedCurrency = CURRENCY_CATEGORIES[index];
+      if (!expectedCurrency || !isRecord(item) || item.currency !== expectedCurrency
+          || !isSafeCount(item.records) || !isSafeCount(item.recordsWithKnownAmount)
+          || !isSafeCount(item.recordsWithUnknownAmount)
+          || item.recordsWithKnownAmount + item.recordsWithUnknownAmount !== item.records
+          || typeof item.totalAmount !== "string" || !/^\d+(?:\.\d+)?$/.test(item.totalAmount)) {
+        return false;
+      }
+      if (item.currency === "UNKNOWN" && (item.recordsWithKnownAmount !== 0 || !isZeroDecimal(item.totalAmount))) {
+        return false;
+      }
+      return item.recordsWithKnownAmount > 0 || isZeroDecimal(item.totalAmount);
+    });
+}
+
+function isZeroDecimal(value: string): boolean {
+  return /^0+(?:\.0+)?$/.test(value);
+}
+
 function isBucketSize(value: unknown): value is OperationsAnalyticsBucketSeconds {
   return OPERATIONS_ANALYTICS_BUCKETS.some((candidate) => candidate === value);
 }
@@ -240,6 +297,11 @@ function sumCounts(items: readonly { count: number }[]): number {
 
 function categoryCount(items: readonly OperationsAnalyticsCategoryCount[], category: string): number {
   return items.find((item) => item.category === category)?.count ?? 0;
+}
+
+function sumRecordCounts(items: readonly { records: number }[]): number {
+  const total = items.reduce((sum, item) => sum + item.records, 0);
+  return Number.isSafeInteger(total) ? total : Number.NaN;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

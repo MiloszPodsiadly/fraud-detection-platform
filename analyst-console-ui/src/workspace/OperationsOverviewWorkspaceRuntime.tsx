@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { OperationsOverviewPage } from "../operationsAnalytics/OperationsOverviewPage.js";
 import { useOperationsAnalytics } from "../operationsAnalytics/useOperationsAnalytics.js";
@@ -37,7 +38,7 @@ export function OperationsOverviewWorkspaceRuntime({
   const alertRead = canReadAlerts === true;
   const suspiciousRead = canReadSuspiciousTransactions === true;
   const fraudCaseRead = canReadFraudCases === true;
-  const hasAnyOverviewRead = transactionRead || alertRead || suspiciousRead || fraudCaseRead;
+  const hasHistoricalAnalyticsRead = transactionRead || alertRead || suspiciousRead;
   const transactionStream = useScoredTransactionStream({
     enabled: sharedWorkspaceReadsEnabled && transactionRead,
     autoLoad: false
@@ -55,21 +56,43 @@ export function OperationsOverviewWorkspaceRuntime({
     canReadSuspiciousTransactions: suspiciousRead,
     canReadFraudCases: fraudCaseRead
   });
-  async function refreshOverview() {
+  async function refreshHistoricalOverview() {
     const reads: Promise<unknown>[] = [analytics.refresh()];
     if (sharedWorkspaceReadsEnabled && transactionRead) reads.push(transactionStream.refreshForPolling());
     if (sharedWorkspaceReadsEnabled && alertRead) reads.push(alertQueue.refreshForPolling());
     await Promise.all(reads);
   }
   const refreshState = useWorkspaceRefreshCoordinator({
-    enabled: sharedWorkspaceReadsEnabled && Boolean(apiClient) && hasAnyOverviewRead,
-    scopeKey: JSON.stringify([analytics.scopeKey, transactionStream.request, alertQueue.request]),
+    enabled: sharedWorkspaceReadsEnabled && Boolean(apiClient) && hasHistoricalAnalyticsRead,
+    scopeKey: JSON.stringify([analytics.refreshScopeKey, transactionStream.request, alertQueue.request]),
     intervalMs: LIVE_REFRESH_INTERVALS.charts,
-    refresh: refreshOverview
+    refresh: refreshHistoricalOverview,
+    deferStart: true
   });
+  const fraudCaseRefreshState = useWorkspaceRefreshCoordinator({
+    enabled: sharedWorkspaceReadsEnabled && Boolean(apiClient) && fraudCaseRead,
+    scopeKey: analytics.fraudCaseScopeKey,
+    intervalMs: LIVE_REFRESH_INTERVALS.fraudCaseSnapshot,
+    refresh: analytics.refreshFraudCases,
+    deferStart: true
+  });
+  const previousWindowKeyRef = useRef(analytics.windowKey);
+  useEffect(() => {
+    const previousWindowKey = previousWindowKeyRef.current;
+    previousWindowKeyRef.current = analytics.windowKey;
+    if (previousWindowKey !== analytics.windowKey && !refreshState.paused && !refreshState.suspensionReason) {
+      void refreshState.refreshNow();
+    }
+  }, [analytics.windowKey, refreshState.paused, refreshState.suspensionReason, refreshState.refreshNow]);
 
   function refreshWorkspace() {
-    void refreshState.refreshNow();
+    void Promise.all([refreshState.refreshNow(), fraudCaseRefreshState.refreshNow()]);
+  }
+
+  function setOverviewPaused(paused: boolean) {
+    refreshState.setPaused(paused);
+    fraudCaseRefreshState.setPaused(paused);
+    if (!paused) refreshWorkspace();
   }
 
   return children(createWorkspaceRuntimeResult({
@@ -108,7 +131,7 @@ export function OperationsOverviewWorkspaceRuntime({
         onOpenAlert={onOpenAlert}
         onOpenScoredTransaction={onOpenScoredTransaction}
         refreshState={refreshState}
-        onPauseChange={refreshState.setPaused}
+        onPauseChange={setOverviewPaused}
         onRefresh={refreshWorkspace}
       />
     ),

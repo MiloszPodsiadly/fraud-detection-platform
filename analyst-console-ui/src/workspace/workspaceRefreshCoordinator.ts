@@ -39,7 +39,8 @@ export const LIVE_REFRESH_INTERVALS = Object.freeze({
   transactions: 5_000,
   alerts: 10_000,
   overview: 15_000,
-  charts: 30_000
+  charts: 30_000,
+  fraudCaseSnapshot: 60_000
 });
 
 export function retryAfterDelayMs(value: unknown, now = Date.now()): number | null {

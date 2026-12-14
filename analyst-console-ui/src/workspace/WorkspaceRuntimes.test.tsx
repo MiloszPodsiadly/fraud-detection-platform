@@ -4,6 +4,10 @@ import { WORKSPACE_ROUTE_REGISTRY } from "./WorkspaceRouteRegistry.tsx";
 import { WorkspaceRuntimeContext } from "./useWorkspaceRuntime.js";
 import { modelCard } from "../test-utils/modelCardFixtures.js";
 
+vi.mock("../operationsAnalytics/OperationsEChart.js", () => ({
+  OperationsEChart: ({ label }: { label: string }) => <div role="img" aria-label={label} />
+}));
+
 const apiClient = {
   getFraudCaseWorkQueueSummary: vi.fn(),
   listFraudCaseWorkQueue: vi.fn(),
@@ -75,8 +79,10 @@ describe("workspace runtime ownership", () => {
 
     rerender(runtimeElement("fraudTransaction"));
     await waitFor(() => expect(apiClient.listAlerts).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiClient.getOperationsAlertAnalytics).toHaveBeenCalledTimes(1));
     expect(apiClient.listFraudCaseWorkQueue).toHaveBeenCalledTimes(1);
     expect(apiClient.listScoredTransactions).not.toHaveBeenCalled();
+    expect(apiClient.getOperationsSuspiciousSignalAnalytics).not.toHaveBeenCalled();
 
     rerender(runtimeElement("transactionScoring"));
     await waitFor(() => expect(apiClient.listScoredTransactions).toHaveBeenCalledTimes(1));
@@ -84,6 +90,7 @@ describe("workspace runtime ownership", () => {
 
     rerender(runtimeElement("suspiciousTransactions"));
     await waitFor(() => expect(apiClient.listSuspiciousTransactions).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiClient.getOperationsSuspiciousSignalAnalytics).toHaveBeenCalledTimes(1));
     expect(apiClient.getSuspiciousTransaction).not.toHaveBeenCalled();
 
     rerender(runtimeElement("shadowPerformance"));
@@ -438,6 +445,14 @@ function transactionOperationsAnalytics(query) {
     unknownOrInvalidScoreRecords: 0,
     unknownRiskRecords: 0,
     riskDistribution: ["LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"].map((category) => ({ category, count: 0 })),
+    channelDistribution: ["ECOMMERCE", "POS", "OTHER", "UNKNOWN"].map((category) => ({ category, count: 0 })),
+    currencyValueDistribution: ["EUR", "GBP", "PLN", "USD", "UNKNOWN"].map((currency) => ({
+      currency,
+      records: 0,
+      recordsWithKnownAmount: 0,
+      recordsWithUnknownAmount: 0,
+      totalAmount: "0"
+    })),
     scoreHistogram: [
       { label: "0.00–0.20", lowerInclusive: 0, upperExclusive: 0.2, includesOne: false, count: 0 },
       { label: "0.20–0.40", lowerInclusive: 0.2, upperExclusive: 0.4, includesOne: false, count: 0 },
@@ -469,12 +484,16 @@ function suspiciousOperationsAnalytics(query) {
 }
 
 function fraudCaseOperationsAnalytics() {
+  const generatedAt = new Date().toISOString();
   return {
-    generatedAt: new Date().toISOString(),
+    generatedAt,
     populationSemantics: "TEST_CURRENT_CASE_POPULATION",
     coverageSemantics: "COMPLETE_TEST_FIXTURE",
     currentCases: 0,
     statusDistribution: ["OPEN", "IN_REVIEW", "ESCALATED", "RESOLVED", "REOPENED", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "CLOSED", "UNKNOWN"]
+      .map((category) => ({ category, count: 0 })),
+    caseAgingAsOf: generatedAt,
+    caseAgingDistribution: ["LESS_THAN_24_HOURS", "1_TO_7_DAYS", "7_TO_30_DAYS", "MORE_THAN_30_DAYS", "UNKNOWN"]
       .map((category) => ({ category, count: 0 }))
   };
 }

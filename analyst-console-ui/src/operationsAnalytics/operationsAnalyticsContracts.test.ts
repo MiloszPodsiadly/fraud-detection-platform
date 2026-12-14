@@ -77,10 +77,18 @@ describe("operations analytics response contracts", () => {
       populationSemantics: "CURRENT_PERSISTED_CASES_BY_CURRENT_LIFECYCLE_STATUS",
       coverageSemantics: "CURRENT_STATUS_SNAPSHOT; NOT_STATUS_TRANSITION_HISTORY",
       currentCases: 2,
-      statusDistribution: statuses.map((category, index) => ({ category, count: index === 0 ? 1 : index === 8 ? 1 : 0 }))
+      statusDistribution: statuses.map((category, index) => ({ category, count: index === 0 ? 1 : index === 8 ? 1 : 0 })),
+      caseAgingAsOf: GENERATED_AT,
+      caseAgingDistribution: ["LESS_THAN_24_HOURS", "1_TO_7_DAYS", "7_TO_30_DAYS", "MORE_THAN_30_DAYS", "UNKNOWN"]
+        .map((category, index) => ({ category, count: index === 4 ? 1 : 0 }))
     };
     expect(isValidOperationsFraudCaseLifecycleAnalytics(response)).toBe(true);
     expect(isValidOperationsFraudCaseLifecycleAnalytics({ ...response, currentCases: 1 })).toBe(false);
+    expect(isValidOperationsFraudCaseLifecycleAnalytics({ ...response, caseAgingAsOf: "2026-01-02T00:00:01.000Z" })).toBe(false);
+    expect(isValidOperationsFraudCaseLifecycleAnalytics({
+      ...response,
+      caseAgingDistribution: response.caseAgingDistribution.map((item, index) => ({ ...item, count: index === 4 ? 0 : item.count }))
+    })).toBe(false);
   });
 });
 
@@ -94,8 +102,22 @@ function transactionAnalytics() {
     validScoreRecords: 4,
     unknownOrInvalidScoreRecords: 0,
     unknownRiskRecords: 0,
+    reviewRecommendationEligibleRecords: 3,
+    reviewRecommendedRecords: 2,
+    reviewRecommendationUnknownOrExcludedRecords: 1,
     activity: [bucket(FROM, "2026-01-01T00:05:00.000Z", 2), bucket("2026-01-01T00:05:00.000Z", TO, 2)],
     riskDistribution: riskCounts([1, 1, 1, 1, 0]),
+    channelDistribution: ["ECOMMERCE", "POS", "OTHER", "UNKNOWN"].map((category, index) => ({
+      category,
+      count: [2, 1, 1, 0][index] ?? 0
+    })),
+    currencyValueDistribution: [
+      { currency: "EUR", records: 2, recordsWithKnownAmount: 2, recordsWithUnknownAmount: 0, totalAmount: "12.30" },
+      { currency: "GBP", records: 1, recordsWithKnownAmount: 0, recordsWithUnknownAmount: 1, totalAmount: "0" },
+      { currency: "PLN", records: 0, recordsWithKnownAmount: 0, recordsWithUnknownAmount: 0, totalAmount: "0" },
+      { currency: "USD", records: 0, recordsWithKnownAmount: 0, recordsWithUnknownAmount: 0, totalAmount: "0" },
+      { currency: "UNKNOWN", records: 1, recordsWithKnownAmount: 0, recordsWithUnknownAmount: 1, totalAmount: "0" }
+    ],
     scoreHistogram: [
       scoreBin("0.00–0.20", 0, 0.2, false, 1),
       scoreBin("0.20–0.40", 0.2, 0.4, false, 1),

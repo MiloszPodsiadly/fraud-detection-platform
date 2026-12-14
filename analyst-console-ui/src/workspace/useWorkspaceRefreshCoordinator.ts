@@ -9,6 +9,7 @@ interface UseWorkspaceRefreshCoordinatorOptions {
   scopeKey: string;
   intervalMs: number;
   refresh: () => Promise<unknown> | unknown;
+  deferStart?: boolean;
 }
 
 const INITIAL_STATE: WorkspaceRefreshCoordinatorState = {
@@ -23,7 +24,9 @@ const INITIAL_STATE: WorkspaceRefreshCoordinatorState = {
   nextRefreshAt: null
 };
 
-export function useWorkspaceRefreshCoordinator({ enabled, scopeKey, intervalMs, refresh }: UseWorkspaceRefreshCoordinatorOptions) {
+export function useWorkspaceRefreshCoordinator({
+  enabled, scopeKey, intervalMs, refresh, deferStart = false
+}: UseWorkspaceRefreshCoordinatorOptions) {
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   const scopeIdentity = useMemo(() => ({ enabled, scopeKey, intervalMs }), [enabled, intervalMs, scopeKey]);
@@ -44,14 +47,23 @@ export function useWorkspaceRefreshCoordinator({ enabled, scopeKey, intervalMs, 
       onStateChange: setState
     });
     coordinatorRef.current = coordinator;
-    coordinator.start();
+    let startTimer: number | null = null;
+    if (deferStart) {
+      startTimer = window.setTimeout(() => {
+        startTimer = null;
+        coordinator.start();
+      }, 0);
+    } else {
+      coordinator.start();
+    }
     return () => {
+      if (startTimer !== null) window.clearTimeout(startTimer);
       if (coordinatorRef.current === coordinator) {
         coordinatorRef.current = null;
       }
       coordinator.stop();
     };
-  }, [enabled, intervalMs, scopeKey]);
+  }, [enabled, intervalMs, scopeKey, deferStart]);
 
   const refreshNow = useCallback(() => {
     if (currentScopeRef.current !== scopeIdentity) {

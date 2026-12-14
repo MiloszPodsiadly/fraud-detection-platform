@@ -209,16 +209,36 @@ app:
       allow-unbound-jwks-for-local: ${APP_SECURITY_JWT_ALLOW_UNBOUND_JWKS_FOR_LOCAL:false}
       user-id-claim: ${APP_SECURITY_JWT_USER_ID_CLAIM:sub}
       access-claim: ${APP_SECURITY_JWT_ACCESS_CLAIM:groups}
-      production-promotion-access-values: ${APP_SECURITY_JWT_PRODUCTION_PROMOTION_ACCESS_VALUES:}
+      production-promotion-access-values: ${APP_SECURITY_JWT_PRODUCTION_PROMOTION_ACCESS_VALUES:fraud-ops-admin}
       role-mapping:
         fraud-readonly-analyst: READ_ONLY_ANALYST
         fraud-analyst: ANALYST
         fraud-reviewer: REVIEWER
         fraud-ops-admin: FRAUD_OPS_ADMIN
     model-policy:
-      # Policy mandates are independent of REVIEWER and FRAUD_OPS_ADMIN.
-      # Bind these group names only to trusted IdP groups in the deployment.
+      # Policy mandates are granted only through trusted IdP groups; fraud-ops-admin is the full-access group.
       group-mapping:
+        fraud-ops-admin:
+          - "model-policy:read"
+          - "model-policy:create"
+          - "model-policy:submit"
+          - "model-policy:approve"
+          - "model-policy:reject"
+          - "model-policy:publish:request"
+          - "model-policy:publication:recover"
+          - "model-policy:directory:read"
+          - "model-policy:trust:read"
+          - "model-policy:trust:request"
+          - "model-policy:trust:approve"
+          - "model-policy:audit:read"
+          - "model-policy:audit:recover"
+          - "model-policy:scope:production"
+          - "model-policy:credential:enroll"
+          - "model-policy:credential:admin"
+          - "model-policy:credential:incident-revoke"
+          - "model-promotion:retire"
+          - "model-promotion:emergency:request"
+          - "model-promotion:emergency:authorize"
         model-policy-reader: ["model-policy:read", "model-policy:audit:read"]
         model-policy-author: ["model-policy:read", "model-policy:directory:read", "model-policy:create", "model-policy:submit", "model-policy:credential:enroll"]
         model-policy-approver: ["model-policy:read", "model-policy:approve", "model-policy:reject", "model-policy:credential:enroll"]

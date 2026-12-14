@@ -1,11 +1,14 @@
 package com.frauddetection.alert.persistence;
 
+import com.frauddetection.common.events.model.SupportedCurrencyContract;
 import com.mongodb.client.AggregateIterable;
 import org.bson.Document;
+import org.bson.types.Decimal128;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -20,6 +23,14 @@ public class MongoOperationsAnalyticsReadStore implements OperationsAnalyticsRea
     private static final Document SUSPICIOUS_DETECTED_AT_INDEX = new Document("detectedAt", -1).append("_id", -1);
     private static final Document FRAUD_CASE_STATUS_INDEX = new Document("status", 1)
             .append("createdAt", -1).append("_id", 1);
+    private static final List<String> REVIEW_STATUSES = List.of("AVAILABLE", "DEGRADED");
+    private static final List<String> REVIEW_RECOMMENDATIONS = List.of(
+            "RECOMMEND_REVIEW", "RECOMMEND_CASE_CREATION", "RECOMMEND_STEP_UP_REVIEW",
+            "RECOMMEND_MONITOR", "RECOMMEND_NO_ACTION");
+    private static final List<String> REVIEW_REQUIRED_RECOMMENDATIONS = List.of(
+            "RECOMMEND_REVIEW", "RECOMMEND_CASE_CREATION", "RECOMMEND_STEP_UP_REVIEW");
+    private static final List<String> ACTIVE_CASE_STATUSES = List.of("OPEN", "IN_REVIEW", "ESCALATED", "REOPENED");
+    private static final Decimal128 ZERO_AMOUNT = new Decimal128(BigDecimal.ZERO);
     private final MongoTemplate mongoTemplate;
 
     public MongoOperationsAnalyticsReadStore(MongoTemplate mongoTemplate) {
@@ -33,7 +44,10 @@ public class MongoOperationsAnalyticsReadStore implements OperationsAnalyticsRea
                 new Document("$facet", new Document("activity", activityFacet("scoredAt", bucketSeconds))
                         .append("risks", categoryFacet("riskLevel"))
                         .append("scores", scoreFacet())
-                        .append("scoreSummary", scoreSummaryFacet()))
+                        .append("scoreSummary", scoreSummaryFacet())
+                        .append("reviewRecommendations", reviewRecommendationFacet())
+                        .append("channels", channelFacet())
+                        .append("currencies", currencyValueFacet()))
         ), SCORED_AT_INDEX);
 
         Document scoreSummary = firstDocument(result, "scoreSummary");
@@ -46,7 +60,10 @@ public class MongoOperationsAnalyticsReadStore implements OperationsAnalyticsRea
                 invalidOrUnknownScoreCount,
                 bucketCounts(result, "activity"),
                 categoryCounts(result, "risks"),
-                scoreBinCounts(result, "scores")
+                scoreBinCounts(result, "scores"),
+                categoryCounts(result, "reviewRecommendations"),
+                categoryCounts(result, "channels"),
+                currencyValueCounts(result, "currencies")
         );
     }
 
@@ -71,16 +88,12 @@ public class MongoOperationsAnalyticsReadStore implements OperationsAnalyticsRea
     }
 
     @Override
-    public List<CategoryCount> fraudCaseStatusDistribution() {
-        List<Document> result = aggregateDocuments("fraud_cases", List.of(
-                new Document("$project", new Document("_id", 0).append("status", 1)),
-                new Document("$group", new Document("_id", new Document("$ifNull", List.of("$status", "UNKNOWN")))
-                        .append("count", new Document("$sum", 1))),
-                new Document("$sort", new Document("_id", 1))
+    public FraudCaseAggregate fraudCaseAnalytics(Instant asOf) {
+        Document result = aggregate("fraud_cases", List.of(
+                new Document("$facet", new Document("statuses", fraudCaseStatusFacet())
+                        .append("aging", fraudCaseAgingFacet(Date.from(asOf))))
         ), FRAUD_CASE_STATUS_INDEX);
-        return result.stream()
-                .map(item -> new CategoryCount(category(item.get("_id")), count(item, "count")))
-                .toList();
+        return new FraudCaseAggregate(categoryCounts(result, "statuses"), categoryCounts(result, "aging"));
     }
 
     private Document aggregate(String collection, List<Document> pipeline) {
@@ -96,14 +109,6 @@ public class MongoOperationsAnalyticsReadStore implements OperationsAnalyticsRea
         }
         Document result = results.first();
         return result == null ? new Document() : result;
-    }
-
-    private List<Document> aggregateDocuments(String collection, List<Document> pipeline, Document indexHint) {
-        AggregateIterable<Document> results = mongoTemplate.getCollection(collection)
-                .aggregate(pipeline, Document.class)
-                .maxTime(QUERY_DEADLINE_MILLIS, TimeUnit.MILLISECONDS)
-                .hint(indexHint);
-        return results.into(new ArrayList<>());
     }
 
     private static Document timestampMatch(String field, Instant from, Instant to) {
@@ -154,6 +159,96 @@ public class MongoOperationsAnalyticsReadStore implements OperationsAnalyticsRea
                 .append("invalidOrUnknownScoreCount", sumWhen(new Document("$not", List.of(validScore))))));
     }
 
+    private static List<Document> reviewRecommendationFacet() {
+        Object eligible = new Document("$and", List.of(
+                new Document("$in", List.of("$analystRecommendation.status", REVIEW_STATUSES)),
+                new Document("$in", List.of("$analystRecommendation.recommendation", REVIEW_RECOMMENDATIONS))
+        ));
+        Object requiresReview = new Document("$in", List.of(
+                "$analystRecommendation.recommendation", REVIEW_REQUIRED_RECOMMENDATIONS));
+        Object category = new Document("$cond", List.of(eligible,
+                new Document("$cond", List.of(requiresReview, "REVIEW_RECOMMENDED", "NO_REVIEW_RECOMMENDATION")),
+                "UNKNOWN_OR_EXCLUDED"));
+        return List.of(
+                new Document("$project", new Document("category", category)),
+                new Document("$group", new Document("_id", "$category").append("count", new Document("$sum", 1))),
+                new Document("$sort", new Document("_id", 1))
+        );
+    }
+
+    private static List<Document> channelFacet() {
+        Object channel = "$merchantInfo.channel";
+        Object isString = new Document("$eq", List.of(new Document("$type", channel), "string"));
+        Object category = new Document("$cond", List.of(
+                new Document("$eq", List.of(channel, "ECOMMERCE")), "ECOMMERCE",
+                new Document("$cond", List.of(
+                        new Document("$eq", List.of(channel, "POS")), "POS",
+                        new Document("$cond", List.of(isString,
+                                new Document("$cond", List.of(new Document("$ne", List.of(channel, "")), "OTHER", "UNKNOWN")),
+                                "UNKNOWN"))
+                ))
+        ));
+        return List.of(
+                new Document("$project", new Document("category", category)),
+                new Document("$group", new Document("_id", "$category").append("count", new Document("$sum", 1))),
+                new Document("$sort", new Document("_id", 1))
+        );
+    }
+
+    private static List<Document> currencyValueFacet() {
+        List<String> supportedCurrencies = SupportedCurrencyContract.SUPPORTED_CURRENCIES.stream().sorted().toList();
+        Object currencyKnown = new Document("$in", List.of("$transactionAmount.currency", supportedCurrencies));
+        Object amount = "$transactionAmount.amount";
+        Object validAmount = new Document("$and", List.of(
+                currencyKnown,
+                new Document("$eq", List.of(new Document("$type", amount), "decimal")),
+                new Document("$gt", List.of(amount, ZERO_AMOUNT))
+        ));
+        Object currency = new Document("$cond", List.of(currencyKnown, "$transactionAmount.currency", "UNKNOWN"));
+        return List.of(
+                new Document("$project", new Document("currency", currency)
+                        .append("knownAmount", new Document("$cond", List.of(validAmount, 1, 0)))
+                        .append("unknownAmount", new Document("$cond", List.of(validAmount, 0, 1)))
+                        .append("amountValue", new Document("$cond", List.of(validAmount, amount, ZERO_AMOUNT)))),
+                new Document("$group", new Document("_id", "$currency")
+                        .append("records", new Document("$sum", 1))
+                        .append("recordsWithKnownAmount", new Document("$sum", "$knownAmount"))
+                        .append("recordsWithUnknownAmount", new Document("$sum", "$unknownAmount"))
+                        .append("amountTotal", new Document("$sum", "$amountValue"))),
+                new Document("$sort", new Document("_id", 1))
+        );
+    }
+
+    private static List<Document> fraudCaseStatusFacet() {
+        return List.of(
+                new Document("$group", new Document("_id", new Document("$ifNull", List.of("$status", "UNKNOWN")))
+                        .append("count", new Document("$sum", 1))),
+                new Document("$sort", new Document("_id", 1))
+        );
+    }
+
+    private static List<Document> fraudCaseAgingFacet(Date asOf) {
+        Object validCreatedAt = new Document("$and", List.of(
+                new Document("$eq", List.of(new Document("$type", "$createdAt"), "date")),
+                new Document("$lte", List.of("$createdAt", asOf))
+        ));
+        Object ageMillis = new Document("$cond", List.of(validCreatedAt,
+                new Document("$subtract", List.of(asOf, "$createdAt")), -1L));
+        Object ageBand = new Document("$switch", new Document("branches", List.of(
+                new Document("case", new Document("$eq", List.of("$ageMillis", -1L))).append("then", "UNKNOWN"),
+                new Document("case", new Document("$lt", List.of("$ageMillis", 86_400_000L))).append("then", "LESS_THAN_24_HOURS"),
+                new Document("case", new Document("$lt", List.of("$ageMillis", 604_800_000L))).append("then", "1_TO_7_DAYS"),
+                new Document("case", new Document("$lt", List.of("$ageMillis", 2_592_000_000L))).append("then", "7_TO_30_DAYS")
+        )).append("default", "MORE_THAN_30_DAYS"));
+        return List.of(
+                new Document("$match", new Document("status", new Document("$in", ACTIVE_CASE_STATUSES))),
+                new Document("$project", new Document("ageMillis", ageMillis)),
+                new Document("$project", new Document("ageBand", ageBand)),
+                new Document("$group", new Document("_id", "$ageBand").append("count", new Document("$sum", 1))),
+                new Document("$sort", new Document("_id", 1))
+        );
+    }
+
     private static Object validScoreExpression() {
         return new Document("$and", List.of(
                 new Document("$isNumber", "$fraudScore"),
@@ -186,6 +281,27 @@ public class MongoOperationsAnalyticsReadStore implements OperationsAnalyticsRea
         return documents(facet.get(field)).stream()
                 .map(item -> new CategoryCount(category(item.get("_id")), count(item, "count")))
                 .toList();
+    }
+
+    private static List<CurrencyValueCount> currencyValueCounts(Document facet, String field) {
+        return documents(facet.get(field)).stream()
+                .map(item -> new CurrencyValueCount(
+                        category(item.get("_id")),
+                        count(item, "records"),
+                        count(item, "recordsWithKnownAmount"),
+                        count(item, "recordsWithUnknownAmount"),
+                        decimal(item.get("amountTotal"))))
+                .toList();
+    }
+
+    private static BigDecimal decimal(Object value) {
+        if (value instanceof Decimal128 decimal) {
+            return decimal.bigDecimalValue();
+        }
+        if (value instanceof BigDecimal decimal) {
+            return decimal;
+        }
+        throw new IllegalStateException("Operations analytics returned a non-decimal currency total");
     }
 
     private static List<ScoreBinCount> scoreBinCounts(Document facet, String field) {

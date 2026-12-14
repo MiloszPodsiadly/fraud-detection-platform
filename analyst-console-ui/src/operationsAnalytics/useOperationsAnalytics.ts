@@ -65,13 +65,20 @@ export function useOperationsAnalytics({
 }: UseOperationsAnalyticsOptions) {
   const [range, setRange] = useState<OperationsOverviewRange>(INITIAL_RANGE);
   const rangeSpec = OPERATIONS_OVERVIEW_RANGES[range];
+  const [clock, setClock] = useState(() => ({ range: INITIAL_RANGE, now: Date.now() }));
+  const effectiveNow = clock.range === range ? clock.now : Date.now();
   const query = useMemo(() => createOperationsAnalyticsQuery(
-    new Date(), rangeSpec.bucketSeconds, rangeSpec.buckets
-  ), [range, rangeSpec.bucketSeconds, rangeSpec.buckets]);
+    new Date(effectiveNow), rangeSpec.bucketSeconds, rangeSpec.buckets
+  ), [effectiveNow, rangeSpec.bucketSeconds, rangeSpec.buckets]);
+  const windowKey = JSON.stringify([range, query.from, query.to, query.bucketSeconds]);
   const scopeKey = JSON.stringify([
-    sessionKey, range, query.from, query.to,
-    canReadTransactions, canReadAlerts, canReadSuspiciousTransactions, canReadFraudCases
+    sessionKey, enabled, range, query.from, query.to,
+    canReadTransactions, canReadAlerts, canReadSuspiciousTransactions
   ]);
+  const refreshScopeKey = JSON.stringify([
+    sessionKey, enabled, canReadTransactions, canReadAlerts, canReadSuspiciousTransactions, canReadFraudCases
+  ]);
+  const fraudCaseScopeKey = JSON.stringify([sessionKey, enabled, canReadFraudCases]);
   const initialSnapshot = useMemo(() => createInitialSnapshot({
     scopeKey, enabled, canReadTransactions, canReadAlerts, canReadSuspiciousTransactions, canReadFraudCases
   }), [scopeKey, enabled, canReadTransactions, canReadAlerts, canReadSuspiciousTransactions, canReadFraudCases]);
@@ -80,8 +87,53 @@ export function useOperationsAnalytics({
   snapshotRef.current = storedSnapshot;
   const activeRequestRef = useRef<{ scopeKey: string; controller: AbortController; sequence: number } | null>(null);
   const requestSequenceRef = useRef(0);
+  const initialFraudCases = useMemo(() => ({
+    scopeKey: fraudCaseScopeKey,
+    panel: initialPanel<OperationsFraudCaseLifecycleAnalytics>(enabled, canReadFraudCases)
+  }), [fraudCaseScopeKey, enabled, canReadFraudCases]);
+  const [storedFraudCases, setStoredFraudCases] = useState(initialFraudCases);
+  const fraudCasesRef = useRef(storedFraudCases);
+  fraudCasesRef.current = storedFraudCases;
+  const activeFraudCaseRequestRef = useRef<{ scopeKey: string; controller: AbortController; sequence: number } | null>(null);
+  const fraudCaseSequenceRef = useRef(0);
 
-  const visibleSnapshot = storedSnapshot.scopeKey === scopeKey ? storedSnapshot : initialSnapshot;
+  const visibleRangeSnapshot = storedSnapshot.scopeKey === scopeKey ? storedSnapshot : initialSnapshot;
+  const visibleFraudCases = storedFraudCases.scopeKey === fraudCaseScopeKey
+    ? storedFraudCases.panel : initialFraudCases.panel;
+  const visibleSnapshot = { ...visibleRangeSnapshot, fraudCases: visibleFraudCases };
+
+  useEffect(() => {
+    let timer: number | null = null;
+    const synchronizeWindow = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      if (document.visibilityState === "hidden" || navigator.onLine === false) {
+        return;
+      }
+
+      const now = Date.now();
+      const bucketMillis = rangeSpec.bucketSeconds * 1_000;
+      const currentBucket = Math.floor(now / bucketMillis);
+      setClock((current) => current.range === range && Math.floor(current.now / bucketMillis) === currentBucket
+        ? current
+        : { range, now });
+      const nextBoundary = (currentBucket + 1) * bucketMillis;
+      timer = window.setTimeout(synchronizeWindow, Math.max(1, nextBoundary - now + 25));
+    };
+
+    document.addEventListener("visibilitychange", synchronizeWindow);
+    window.addEventListener("online", synchronizeWindow);
+    window.addEventListener("offline", synchronizeWindow);
+    synchronizeWindow();
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", synchronizeWindow);
+      window.removeEventListener("online", synchronizeWindow);
+      window.removeEventListener("offline", synchronizeWindow);
+    };
+  }, [range, rangeSpec.bucketSeconds]);
 
   useEffect(() => {
     return () => {
@@ -91,8 +143,22 @@ export function useOperationsAnalytics({
     };
   }, [scopeKey]);
 
+  useEffect(() => {
+    return () => {
+      fraudCaseSequenceRef.current += 1;
+      activeFraudCaseRequestRef.current?.controller.abort();
+      activeFraudCaseRequestRef.current = null;
+    };
+  }, [fraudCaseScopeKey]);
+
   const refresh = useCallback(async () => {
     if (!enabled || !apiClient) {
+      return;
+    }
+    const now = Date.now();
+    const currentQuery = createOperationsAnalyticsQuery(new Date(now), rangeSpec.bucketSeconds, rangeSpec.buckets);
+    if (currentQuery.from !== query.from || currentQuery.to !== query.to) {
+      setClock({ range, now });
       return;
     }
     activeRequestRef.current?.controller.abort();
@@ -112,12 +178,11 @@ export function useOperationsAnalytics({
     snapshotRef.current = loadingSnapshot;
     setStoredSnapshot(loadingSnapshot);
 
-    const [transactions, alerts, suspiciousSignals, fraudCases] = await Promise.all([
+    const [transactions, alerts, suspiciousSignals] = await Promise.all([
       settleRead(canReadTransactions ? apiClient.getOperationsTransactionAnalytics(query, { signal: controller.signal }) : null),
       settleRead(canReadAlerts ? apiClient.getOperationsAlertAnalytics(query, { signal: controller.signal }) : null),
       settleRead(canReadSuspiciousTransactions
-        ? apiClient.getOperationsSuspiciousSignalAnalytics(query, { signal: controller.signal }) : null),
-      settleRead(canReadFraudCases ? apiClient.getOperationsFraudCaseLifecycleAnalytics({ signal: controller.signal }) : null)
+        ? apiClient.getOperationsSuspiciousSignalAnalytics(query, { signal: controller.signal }) : null)
     ]);
 
     if (!isCurrent()) {
@@ -128,28 +193,57 @@ export function useOperationsAnalytics({
       transactions: resolvedPanel(canReadTransactions, transactions, previous.transactions),
       alerts: resolvedPanel(canReadAlerts, alerts, previous.alerts),
       suspiciousSignals: resolvedPanel(canReadSuspiciousTransactions, suspiciousSignals, previous.suspiciousSignals),
-      fraudCases: resolvedPanel(canReadFraudCases, fraudCases, previous.fraudCases)
+      fraudCases: previous.fraudCases
     };
     snapshotRef.current = nextSnapshot;
     setStoredSnapshot(nextSnapshot);
 
-    const failure = [transactions, alerts, suspiciousSignals, fraudCases]
+    const failure = [transactions, alerts, suspiciousSignals]
       .find((outcome): outcome is Extract<ReadOutcome<unknown>, { kind: "failure" }> => outcome.kind === "failure");
     if (failure) {
       throw failure.error;
     }
   }, [
-    enabled, apiClient, scopeKey, query, initialSnapshot,
-    canReadTransactions, canReadAlerts, canReadSuspiciousTransactions, canReadFraudCases
+    enabled, apiClient, scopeKey, query, initialSnapshot, range, rangeSpec.bucketSeconds, rangeSpec.buckets,
+    canReadTransactions, canReadAlerts, canReadSuspiciousTransactions
   ]);
+
+  const refreshFraudCases = useCallback(async () => {
+    if (!enabled || !apiClient) return;
+    activeFraudCaseRequestRef.current?.controller.abort();
+    const controller = new AbortController();
+    const sequence = ++fraudCaseSequenceRef.current;
+    activeFraudCaseRequestRef.current = { scopeKey: fraudCaseScopeKey, controller, sequence };
+    const isCurrent = () => activeFraudCaseRequestRef.current?.scopeKey === fraudCaseScopeKey
+      && activeFraudCaseRequestRef.current.sequence === sequence && !controller.signal.aborted;
+    const previous = fraudCasesRef.current.scopeKey === fraudCaseScopeKey
+      ? fraudCasesRef.current.panel : initialFraudCases.panel;
+    const loading = loadingPanel(canReadFraudCases, previous);
+    const loadingState = { scopeKey: fraudCaseScopeKey, panel: loading };
+    fraudCasesRef.current = loadingState;
+    setStoredFraudCases(loadingState);
+
+    const outcome = await settleRead(canReadFraudCases
+      ? apiClient.getOperationsFraudCaseLifecycleAnalytics({ signal: controller.signal }) : null);
+    if (!isCurrent()) return;
+    const panel = resolvedPanel(canReadFraudCases, outcome, previous);
+    const nextState = { scopeKey: fraudCaseScopeKey, panel };
+    fraudCasesRef.current = nextState;
+    setStoredFraudCases(nextState);
+    if (outcome.kind === "failure") throw outcome.error;
+  }, [enabled, apiClient, fraudCaseScopeKey, initialFraudCases, canReadFraudCases]);
 
   return {
     range,
     setRange,
     query,
+    windowKey,
     scopeKey,
+    refreshScopeKey,
+    fraudCaseScopeKey,
     snapshot: visibleSnapshot,
-    refresh
+    refresh,
+    refreshFraudCases
   };
 }
 
@@ -183,7 +277,16 @@ function loadingPanel<T>(allowed: boolean, previous: OperationsAnalyticsPanel<T>
 function resolvedPanel<T>(allowed: boolean, outcome: ReadOutcome<T>, previous: OperationsAnalyticsPanel<T>): OperationsAnalyticsPanel<T> {
   if (!allowed || outcome.kind === "restricted") return { status: "restricted", data: null };
   if (outcome.kind === "success") return { status: "ready", data: outcome.data };
+  const status = readFailureStatus(outcome.error);
+  if (status === 401) return { status: "unavailable", data: null };
+  if (status === 403) return { status: "restricted", data: null };
   return { status: "error", data: previous.data };
+}
+
+function readFailureStatus(error: unknown): number | null {
+  if (typeof error !== "object" || error === null || !("status" in error)) return null;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" ? status : null;
 }
 
 async function settleRead<T>(promise: Promise<T> | null): Promise<ReadOutcome<T>> {

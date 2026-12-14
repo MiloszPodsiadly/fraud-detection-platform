@@ -50,6 +50,43 @@
   color: var(--color-border-strong);
 }
 
+.operationsSourceFreshness {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.35rem 1rem;
+  margin: 0;
+  border-block: 1px solid var(--color-border);
+  padding: 0.55rem 0;
+  color: var(--color-text-muted);
+  font-size: 0.76rem;
+}
+
+.operationsSourceFreshness > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.45rem;
+  min-width: 0;
+}
+
+.operationsSourceFreshness dt {
+  color: var(--color-text-strong);
+  font-weight: 650;
+}
+
+.operationsSourceFreshness dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.operationsChartContext .operationsSourceFreshness {
+  grid-template-columns: minmax(0, 1fr);
+  border: 0;
+  padding: 0;
+}
+
 .operationsMetricGrid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -238,6 +275,32 @@
   gap: 0.9rem;
 }
 
+.operationsAnalyticsSection {
+  display: grid;
+  min-width: 0;
+  gap: 0.7rem;
+}
+
+.operationsAnalyticsSectionHeader {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.operationsAnalyticsSectionHeader h2 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: 1.08rem;
+  letter-spacing: -0.02em;
+}
+
+.operationsAnalyticsSectionHeader p {
+  max-width: 72ch;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
 .operationsChartPanel {
   min-width: 0;
   grid-column: span 6;
@@ -247,12 +310,135 @@
   padding: 1.05rem 1.1rem 0.95rem;
 }
 
-.operationsChartWide {
+.operationsThreatAnalytics {
+  width: 100%;
+  margin-bottom: 0.9rem;
+}
+
+.operationsThreatControls {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 0.8rem;
+  margin-top: 0.85rem;
+}
+
+.operationsThreatControls .liveUpdateControl {
+  margin: 0;
+}
+
+.operationsThreatContext,
+.operationsThreatSourceDetails {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1.25rem;
+  margin: 0.85rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
+}
+
+.operationsThreatContext > div,
+.operationsThreatSourceDetails > div {
+  min-width: 0;
+}
+
+.operationsThreatContext dt,
+.operationsThreatSourceDetails dt {
+  font-size: 0.65rem;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.operationsThreatContext dd,
+.operationsThreatSourceDetails dd {
+  overflow-wrap: anywhere;
+  margin: 0.15rem 0 0;
+}
+
+.operationsThreatContext > div:first-child dd {
+  color: var(--color-text-strong);
+  font-size: 1rem;
+  font-weight: 760;
+  font-variant-numeric: tabular-nums;
+}
+
+.operationsThreatContext .operationsSourceFreshness {
+  display: block;
+  margin: 0;
+}
+
+.operationsThreatContext .operationsSourceFreshness > div {
+  display: block;
+}
+
+.operationsThreatContext .operationsSourceFreshness dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+}
+
+.operationsThreatContext .operationsSourceFreshness dd {
+  margin: 0;
+}
+
+.operationsThreatSourceDetails {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.operationsThreatChartGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 1rem;
+  margin-top: 0.65rem;
+}
+
+.operationsThreatChart {
+  min-width: 0;
+  border-top: 1px solid var(--color-border);
+  padding-top: 0.75rem;
+}
+
+.operationsThreatChartHeading h3 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: 0.9rem;
+}
+
+.operationsThreatChartHeading p {
+  margin: 0.3rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.73rem;
+  line-height: 1.4;
+}
+
+.operationsChartPrimaryWide {
   grid-column: span 8;
 }
 
-.operationsChartWide + .operationsChartPanel {
+.operationsChartPrimaryCompact {
   grid-column: span 4;
+}
+
+.operationsChartThreatWide {
+  grid-column: span 7;
+}
+
+.operationsChartThreatCompact {
+  grid-column: span 5;
+}
+
+.operationsChartBusiness {
+  grid-column: span 4;
+}
+
+.operationsChartCase {
+  grid-column: span 6;
 }
 
 .operationsChartHeader {
@@ -333,6 +519,27 @@
   margin: 0;
 }
 
+.operationsChartSemantics {
+  margin: 0.4rem 0 0.6rem;
+  color: var(--color-text-secondary);
+  font-size: 0.72rem;
+}
+
+.operationsChartSemantics summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.operationsChartSemantics summary:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 3px;
+}
+
+.operationsChartSemantics .operationsChartContext {
+  margin: 0.55rem 0 0;
+}
+
 .operationsChartPanel .ds-chart {
   margin: 0.25rem 0 0;
   border: 0;
@@ -367,8 +574,11 @@
 .operationsEChartStatus {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
   padding: 1rem;
   color: var(--color-text-muted);
   font-size: 0.8rem;
@@ -451,9 +661,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .operationsChartWide,
-  .operationsChartWide + .operationsChartPanel,
-  .operationsChartPanel {
+  .operationsChartGrid .operationsChartPanel {
     grid-column: span 6;
   }
 }
@@ -517,9 +725,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .operationsChartWide,
-  .operationsChartWide + .operationsChartPanel,
-  .operationsChartPanel {
+  .operationsChartGrid .operationsChartPanel {
     grid-column: 1;
   }
 
@@ -529,6 +735,15 @@
 
   .operationsChartHeader {
     flex-direction: column;
+  }
+
+  .operationsThreatControls {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .operationsThreatChartGrid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .operationsEChart {

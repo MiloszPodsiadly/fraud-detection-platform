@@ -7,6 +7,7 @@ import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.model.IndexOptions;
 import org.bson.Document;
+import org.bson.types.Decimal128;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.Instant;
+import java.math.BigDecimal;
 import java.util.Date;
 import java.util.List;
 
@@ -127,6 +129,69 @@ class OperationsAnalyticsReadStoreMongoIntegrationTest {
         assertThat(result.activity()).extracting(bucket -> bucket.count()).containsExactly(0L, 0L);
         assertThat(result.riskDistribution()).allSatisfy(item -> assertThat(item.count()).isZero());
         assertThat(result.scoreHistogram()).allSatisfy(item -> assertThat(item.count()).isZero());
+        assertThat(result.reviewRecommendationEligibleRecords()).isZero();
+        assertThat(result.reviewRecommendationUnknownOrExcludedRecords()).isZero();
+        assertThat(result.channelDistribution()).allSatisfy(item -> assertThat(item.count()).isZero());
+        assertThat(result.currencyValueDistribution()).allSatisfy(item -> {
+            assertThat(item.records()).isZero();
+            assertThat(item.totalAmount()).isEqualTo("0");
+        });
+    }
+
+    @Test
+    void businessInsightsUseBoundedCategoriesKeepCurrenciesSeparateAndAgeOnlyActiveCases() {
+        Instant now = Instant.now();
+        mongoTemplate.getCollection("scored_transactions").insertMany(List.of(
+                scoredBusiness("business-eur", FROM, 0.1d, "EUR", "12.34", "POS", "AVAILABLE", "RECOMMEND_REVIEW"),
+                scoredBusiness("business-usd", FROM.plusSeconds(1), 0.2d, "USD", "99.00", "ECOMMERCE", "AVAILABLE", "RECOMMEND_MONITOR"),
+                scoredBusiness("business-gbp", FROM.plusSeconds(2), 0.3d, "GBP", null, "ATM", "DEGRADED", "RECOMMEND_CASE_CREATION"),
+                scoredBusiness("business-pln", FROM.plusSeconds(3), 0.4d, "PLN", "3.50", null, "UNAVAILABLE", null),
+                scoredBusiness("business-unsupported-currency", FROM.plusSeconds(4), 0.5d, "JPY", "77.00", "", "AVAILABLE", "RECOMMEND_NO_ACTION"),
+                scoredBusiness("business-missing-fields", FROM.plusSeconds(5), 0.6d, null, null, null, null, null)
+        ));
+        mongoTemplate.getCollection("fraud_cases").insertMany(List.of(
+                activeCase("age-under-day", "OPEN", now.minusSeconds(23 * 60 * 60L)),
+                activeCase("age-week", "IN_REVIEW", now.minusSeconds(4 * 24 * 60 * 60L)),
+                activeCase("age-month", "ESCALATED", now.minusSeconds(12 * 24 * 60 * 60L)),
+                activeCase("age-over-month", "REOPENED", now.minusSeconds(31 * 24 * 60 * 60L)),
+                new Document("_id", "age-missing").append("status", "OPEN"),
+                activeCase("age-future", "OPEN", now.plusSeconds(24 * 60 * 60L)),
+                activeCase("resolved-not-aged", "RESOLVED", now.minusSeconds(24 * 60 * 60L))
+        ));
+
+        var transactions = service.transactions(new OperationsAnalyticsWindow(FROM, TO, 300));
+        var cases = service.fraudCaseLifecycle();
+
+        assertThat(transactions.scoreRecordsInWindow()).isEqualTo(6);
+        assertThat(transactions.reviewRecommendationEligibleRecords()).isEqualTo(4);
+        assertThat(transactions.reviewRecommendedRecords()).isEqualTo(2);
+        assertThat(transactions.reviewRecommendationUnknownOrExcludedRecords()).isEqualTo(2);
+        assertThat(transactions.channelDistribution()).extracting(item -> item.count())
+                .containsExactly(1L, 1L, 1L, 3L);
+        assertThat(transactions.currencyValueDistribution()).filteredOn(item -> item.currency().equals("EUR"))
+                .singleElement().satisfies(item -> {
+                    assertThat(item.records()).isEqualTo(1);
+                    assertThat(item.recordsWithKnownAmount()).isEqualTo(1);
+                    assertThat(item.recordsWithUnknownAmount()).isZero();
+                    assertThat(item.totalAmount()).isEqualTo("12.34");
+                });
+        assertThat(transactions.currencyValueDistribution()).filteredOn(item -> item.currency().equals("UNKNOWN"))
+                .singleElement().satisfies(item -> {
+                    assertThat(item.records()).isEqualTo(2);
+                    assertThat(item.recordsWithKnownAmount()).isZero();
+                    assertThat(item.recordsWithUnknownAmount()).isEqualTo(2);
+                    assertThat(item.totalAmount()).isEqualTo("0");
+                });
+        assertThat(transactions.currencyValueDistribution()).filteredOn(item -> item.currency().equals("GBP"))
+                .singleElement().satisfies(item -> {
+                    assertThat(item.records()).isEqualTo(1);
+                    assertThat(item.recordsWithKnownAmount()).isZero();
+                    assertThat(item.recordsWithUnknownAmount()).isEqualTo(1);
+                });
+        assertThat(cases.currentCases()).isEqualTo(7);
+        assertThat(cases.caseAgingAsOf()).isEqualTo(cases.generatedAt());
+        assertThat(cases.caseAgingDistribution()).extracting(item -> item.count())
+                .containsExactly(1L, 1L, 1L, 1L, 2L);
     }
 
     private void createIndex(String collection, Document keys, String name) {
@@ -165,5 +230,31 @@ class OperationsAnalyticsReadStoreMongoIntegrationTest {
         return new Document("_id", id)
                 .append(timestampField, Date.from(timestamp))
                 .append("riskLevel", risk);
+    }
+
+    private static Document scoredBusiness(
+            String id, Instant timestamp, double score, String currency, String amount, String channel,
+            String recommendationStatus, String recommendation
+    ) {
+        Document document = scored(id, timestamp, score, "LOW");
+        if (currency != null || amount != null) {
+            Document money = new Document();
+            if (currency != null) money.append("currency", currency);
+            if (amount != null) money.append("amount", new Decimal128(new BigDecimal(amount)));
+            document.append("transactionAmount", money);
+        }
+        if (channel != null) {
+            document.append("merchantInfo", new Document("channel", channel));
+        }
+        if (recommendationStatus != null) {
+            Document evidence = new Document("status", recommendationStatus);
+            if (recommendation != null) evidence.append("recommendation", recommendation);
+            document.append("analystRecommendation", evidence);
+        }
+        return document;
+    }
+
+    private static Document activeCase(String id, String status, Instant createdAt) {
+        return new Document("_id", id).append("status", status).append("createdAt", Date.from(createdAt));
     }
 }

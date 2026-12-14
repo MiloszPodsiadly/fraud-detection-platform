@@ -11,6 +11,7 @@ export interface OperationsChartPalette {
   high: string;
   critical: string;
   neutral: string;
+  secondaryBlue: string;
 }
 
 export type OperationsChartOptionFactory = (palette: OperationsChartPalette) => EChartsOption;
@@ -20,6 +21,7 @@ let chartRuntimePromise: Promise<typeof import("echarts/core")> | null = null;
 export function OperationsEChart(props: { label: string; optionFactory: OperationsChartOptionFactory }) {
   const { label, optionFactory } = props;
   const [runtimeState, setRuntimeState] = useState<"loading" | "ready" | "unavailable">("loading");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const elementRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<ECharts | null>(null);
   const optionFactoryRef = useRef(optionFactory);
@@ -29,6 +31,7 @@ export function OperationsEChart(props: { label: string; optionFactory: Operatio
     let disposed = false;
     let resizeObserver: ResizeObserver | null = null;
     let themeObserver: MutationObserver | null = null;
+    const motionPreference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     let chart: ECharts | null = null;
     const element = elementRef.current;
     if (!element) return;
@@ -51,23 +54,37 @@ export function OperationsEChart(props: { label: string; optionFactory: Operatio
         });
         themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
       }
+      motionPreference?.addEventListener?.("change", updateMotionPreference);
     }).catch(() => {
-      if (!disposed) setRuntimeState("unavailable");
+      if (disposed) return;
+      resizeObserver?.disconnect();
+      themeObserver?.disconnect();
+      motionPreference?.removeEventListener?.("change", updateMotionPreference);
+      window.removeEventListener("resize", resizeChart);
+      if (chartRef.current === chart) chartRef.current = null;
+      chart?.dispose();
+      chart = null;
+      setRuntimeState("unavailable");
     });
 
     function resizeChart() {
       chart?.resize({ silent: true });
     }
 
+    function updateMotionPreference() {
+      if (chart) applyChartOption(chart, optionFactoryRef.current);
+    }
+
     return () => {
       disposed = true;
       resizeObserver?.disconnect();
       themeObserver?.disconnect();
+      motionPreference?.removeEventListener?.("change", updateMotionPreference);
       window.removeEventListener("resize", resizeChart);
       if (chartRef.current === chart) chartRef.current = null;
       chart?.dispose();
     };
-  }, []);
+  }, [loadAttempt]);
 
   useEffect(() => {
     if (chartRef.current) applyChartOption(chartRef.current, optionFactory);
@@ -82,11 +99,23 @@ export function OperationsEChart(props: { label: string; optionFactory: Operatio
         aria-label={runtimeState === "ready" ? label : undefined}
       />
       {runtimeState !== "ready" && (
-        <span className="operationsEChartStatus" role="status" aria-live="polite">
-          {runtimeState === "loading"
+        <div className="operationsEChartStatus" role="status" aria-live="polite">
+          <span>{runtimeState === "loading"
             ? "Preparing accessible chart…"
-            : "Chart renderer unavailable. Use the structured data table below."}
-        </span>
+            : "Chart renderer unavailable. Use the structured data table below."}</span>
+          {runtimeState === "unavailable" && (
+            <button
+              type="button"
+              className="ds-button ds-button-secondary"
+              onClick={() => {
+                setRuntimeState("loading");
+                setLoadAttempt((attempt) => attempt + 1);
+              }}
+            >
+              Retry chart
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -94,12 +123,16 @@ export function OperationsEChart(props: { label: string; optionFactory: Operatio
 
 function applyChartOption(chart: ECharts, optionFactory: OperationsChartOptionFactory) {
   if (chart.isDisposed()) return;
-  chart.setOption(optionFactory(readOperationsChartPalette()), { notMerge: true, lazyUpdate: false });
+  chart.setOption(optionFactory(readOperationsChartPalette()), {
+    notMerge: false,
+    replaceMerge: ["series"],
+    lazyUpdate: false
+  });
 }
 
 function loadChartRuntime(): Promise<typeof import("echarts/core")> {
   if (!chartRuntimePromise) {
-    chartRuntimePromise = Promise.all([
+    const loading = Promise.all([
       import("echarts/core"),
       import("echarts/charts"),
       import("echarts/components"),
@@ -117,6 +150,12 @@ function loadChartRuntime(): Promise<typeof import("echarts/core")> {
       ]);
       return core;
     });
+    let retryable: Promise<typeof import("echarts/core")>;
+    retryable = loading.catch((error: unknown) => {
+      if (chartRuntimePromise === retryable) chartRuntimePromise = null;
+      throw error;
+    });
+    chartRuntimePromise = retryable;
   }
   return chartRuntimePromise;
 }
@@ -133,6 +172,7 @@ function readOperationsChartPalette(): OperationsChartPalette {
     medium: read("--chart-medium", "#d9a441"),
     high: read("--chart-high", "#b75f3b"),
     critical: read("--chart-critical", "#b42330"),
-    neutral: read("--color-neutral", "#59625e")
+    neutral: read("--color-neutral", "#59625e"),
+    secondaryBlue: read("--chart-secondary-blue", "#5276e8")
   };
 }

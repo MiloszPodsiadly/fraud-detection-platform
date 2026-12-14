@@ -1,4 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useWorkspaceRefreshCoordinator } from "./useWorkspaceRefreshCoordinator.js";
 
@@ -41,5 +42,22 @@ describe("useWorkspaceRefreshCoordinator", () => {
 
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("starts one initial read after Strict Mode effect cleanup settles", async () => {
+    vi.useFakeTimers();
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const wrapper = ({ children }) => <StrictMode>{children}</StrictMode>;
+    renderHook(() => useWorkspaceRefreshCoordinator({
+      enabled: true,
+      scopeKey: "overview",
+      intervalMs: 1_000,
+      refresh,
+      deferStart: true
+    }), { wrapper });
+
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });

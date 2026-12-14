@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OperationsEChart } from "./OperationsEChart.js";
 import type { OperationsChartPalette } from "./OperationsEChart.js";
@@ -85,6 +85,7 @@ describe("OperationsEChart lifecycle", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     document.documentElement.style.removeProperty("--color-accent");
     delete document.documentElement.dataset.theme;
   });
@@ -143,6 +144,53 @@ describe("OperationsEChart lifecycle", () => {
 
     expect(await screen.findByText("Chart renderer unavailable. Use the structured data table below.")).toBeInTheDocument();
     expect(screen.getByRole("status")).toBeInTheDocument();
+  });
+
+  it("retries chart initialization after a failure and preserves merged chart state", async () => {
+    echarts.init.mockImplementationOnce(() => { throw new Error("renderer unavailable"); });
+
+    render(<OperationsEChart label="Risk series" optionFactory={() => ({ series: [] })} />);
+
+    expect(await screen.findByText("Chart renderer unavailable. Use the structured data table below.")).toBeInTheDocument();
+    await screen.findByRole("button", { name: "Retry chart" });
+    const retryButton = screen.getByRole("button", { name: "Retry chart" });
+    fireEvent.click(retryButton);
+
+    await waitFor(() => expect(screen.getByRole("img", { name: "Risk series" })).toBeInTheDocument());
+    expect(echarts.init).toHaveBeenCalledTimes(2);
+    expect(echarts.setOption).toHaveBeenCalledWith({ series: [] }, {
+      notMerge: false,
+      replaceMerge: ["series"],
+      lazyUpdate: false
+    });
+  });
+
+  it("updates chart animation when the system reduced-motion preference changes", async () => {
+    let reducedMotion = false;
+    let updatePreference: ((event: MediaQueryListEvent) => void) | undefined;
+    const preference = {
+      get matches() { return reducedMotion; },
+      addEventListener: vi.fn((_type: string, listener: (event: MediaQueryListEvent) => void) => {
+        updatePreference = listener;
+      }),
+      removeEventListener: vi.fn()
+    } as unknown as MediaQueryList;
+    vi.spyOn(window, "matchMedia").mockReturnValue(preference);
+    const optionFactory = () => ({ animation: !preference.matches, series: [] });
+    const { unmount } = render(<OperationsEChart label="Risk series" optionFactory={optionFactory} />);
+
+    await waitFor(() => expect(echarts.setOption).toHaveBeenCalledTimes(1));
+    expect(echarts.setOption.mock.calls[0]?.[0]).toEqual({ animation: true, series: [] });
+
+    act(() => {
+      reducedMotion = true;
+      updatePreference?.({ matches: true } as MediaQueryListEvent);
+    });
+
+    expect(echarts.setOption).toHaveBeenCalledTimes(2);
+    expect(echarts.setOption.mock.calls[1]?.[0]).toEqual({ animation: false, series: [] });
+    unmount();
+    expect(preference.removeEventListener).toHaveBeenCalledWith("change", updatePreference);
   });
 
   it("keeps React status content outside the DOM owned by ECharts", async () => {
