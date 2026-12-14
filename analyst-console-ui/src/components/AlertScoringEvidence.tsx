@@ -4,6 +4,7 @@ import {
   presentReasonCodes,
   presentScoreDetails
 } from "../evidence/scoringEvidenceAdapters.js";
+import type { RulesMlComparisonPresentation } from "../evidence/scoringEvidenceAdapters.js";
 
 export function AlertScoringEvidence({
   featureSnapshot,
@@ -45,6 +46,7 @@ export function AlertScoringEvidence({
         <p className="eyebrow">Recorded scoring output</p>
         <h3 id="score-details-heading">Score details</h3>
         <p className="sectionCopy">{score.note}</p>
+        <RulesMlComparison comparison={score.comparison} />
         {score.groups.length > 0 ? (
           <div className="scoringEvidenceGroupGrid">
             {score.groups.map((group) => (
@@ -56,6 +58,153 @@ export function AlertScoringEvidence({
       </section>
     </div>
   );
+}
+
+export function RulesMlComparison({ comparison }: { comparison: RulesMlComparisonPresentation }) {
+  if (comparison.state === "missing") {
+    return (
+      <section className="rulesMlComparison" aria-labelledby="rules-ml-comparison-heading" data-state="missing">
+        <p className="eyebrow">Recorded model comparison</p>
+        <h4 id="rules-ml-comparison-heading">Rules vs ML</h4>
+        <p className="muted">{comparison.note} No Rules or ML comparison values or bars are available for this view.</p>
+      </section>
+    );
+  }
+
+  if (comparison.state === "invalid") {
+    return (
+      <section className="rulesMlComparison" aria-labelledby="rules-ml-comparison-heading" data-state="invalid">
+        <p className="eyebrow">Recorded model comparison</p>
+        <h4 id="rules-ml-comparison-heading">Rules vs ML</h4>
+        <p className="muted" role="status">{comparison.note} The values are not visualized as scores.</p>
+      </section>
+    );
+  }
+
+  const unavailable = comparison.state === "unavailable";
+  return (
+    <section className="rulesMlComparison" aria-labelledby="rules-ml-comparison-heading" data-state={comparison.state}>
+      <div className="rulesMlComparisonHeader">
+        <div>
+          <p className="eyebrow">{comparison.mode === "SHADOW" ? "Shadow diagnostics" : "Recorded model comparison"}</p>
+          <h4 id="rules-ml-comparison-heading">Rules vs ML</h4>
+        </div>
+        <span className={`rulesMlAvailability ${unavailable ? "is-unavailable" : "is-available"}`}>
+          {unavailable ? "ML unavailable" : "Both results available"}
+        </span>
+      </div>
+
+      <div className="rulesMlScoreGrid">
+        <ScoreEvidenceCard
+          title="Rules engine"
+          score={comparison.rulesScore}
+          risk={comparison.rulesRiskLevel}
+          unavailable={false}
+        />
+        <ScoreEvidenceCard
+          title={comparison.modelName ? `ML model: ${comparison.modelName}` : "ML model"}
+          score={comparison.mlScore}
+          risk={comparison.mlRiskLevel}
+          unavailable={unavailable}
+        />
+      </div>
+
+      <dl className="rulesMlMetadata">
+        <EvidenceValue label="Model mode" value={modelModeLabel(comparison.mode)} />
+        <EvidenceValue label="Model availability" value={unavailable ? "Unavailable" : "Available"} />
+        {comparison.modelName && <EvidenceValue label="Model name" value={comparison.modelName} />}
+        {comparison.modelVersion && <EvidenceValue label="Model version" value={comparison.modelVersion} />}
+        <EvidenceValue label="Final recorded decision source" value={decisionSourceLabel(comparison.finalDecisionSource)} />
+        <EvidenceValue
+          label="Recorded score difference (Rules minus ML)"
+          value={unavailable ? "Not available" : formatSignedScore(comparison.scoreDelta)}
+        />
+        <EvidenceValue
+          label="Recorded decision disagreement"
+          value={unavailable ? "Not comparable — ML result unavailable" : comparison.decisionDisagreement ? "Yes" : "No"}
+        />
+        <EvidenceValue
+          label="Recorded risk-level mismatch"
+          value={unavailable ? "Not comparable — ML result unavailable" : comparison.riskLevelMismatch ? "Yes" : "No"}
+        />
+      </dl>
+      <p className="sectionCopy">{comparison.note}</p>
+    </section>
+  );
+}
+
+function ScoreEvidenceCard({ title, score, risk, unavailable }: {
+  title: string;
+  score: number | null;
+  risk: string | null;
+  unavailable: boolean;
+}) {
+  const scoreText = score === null ? null : formatExactScore(score);
+  return (
+    <article className="rulesMlScoreCard">
+      <div className="rulesMlScoreCardHeader">
+        <h5>{title}</h5>
+        <span>{humanizeRisk(risk)}</span>
+      </div>
+      {score !== null ? (
+        <>
+          <div className="rulesMlScoreReading">
+            <strong>{scoreText}</strong>
+            <span>recorded score / 1</span>
+          </div>
+          <div
+            className="rulesMlScoreMeter"
+            role="meter"
+            aria-label={`${title} recorded score`}
+            aria-valuemin={0}
+            aria-valuemax={1}
+            aria-valuenow={score}
+            aria-valuetext={`${scoreText} out of 1`}
+          >
+            <span style={{ width: `${score * 100}%` }} />
+          </div>
+        </>
+      ) : (
+        <p className="muted">{unavailable ? "No ML score was recorded for this occurrence." : "Score not supplied."}</p>
+      )}
+    </article>
+  );
+}
+
+function EvidenceValue({ label, value }: { label: string; value: string }) {
+  return <div><dt>{label}</dt><dd>{value}</dd></div>;
+}
+
+function modelModeLabel(mode: string | null): string {
+  switch (mode) {
+    case "RULE_BASED": return "Rules only";
+    case "ML": return "Machine learning";
+    case "SHADOW": return "Shadow comparison";
+    case "COMPARE": return "Rules and ML comparison";
+    default: return `Unmapped recorded mode: ${mode || "unknown"}`;
+  }
+}
+
+function decisionSourceLabel(source: string | null): string {
+  switch (source) {
+    case "RULE_BASED": return "Rules engine";
+    case "ML": return "ML model";
+    default: return `Unmapped recorded source: ${source || "unknown"}`;
+  }
+}
+
+function humanizeRisk(risk: string | null): string {
+  return risk ? risk.charAt(0) + risk.slice(1).toLowerCase() : "Classification not supplied";
+}
+
+function formatExactScore(score: number): string {
+  return new Intl.NumberFormat(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 8 }).format(score);
+}
+
+function formatSignedScore(score: number | null): string {
+  if (score === null) return "Not supplied";
+  const sign = score > 0 ? "+" : score < 0 ? "−" : "";
+  return `${sign}${formatExactScore(Math.abs(score))}`;
 }
 
 export function ReasonCodeReference({ reasonCodes }: { reasonCodes: readonly string[] }) {

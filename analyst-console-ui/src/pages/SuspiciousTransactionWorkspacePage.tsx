@@ -24,6 +24,7 @@ interface SuspiciousTransactionWorkspacePageProps {
   onOpenSuspiciousTransaction: (suspiciousTransactionId: string) => void;
   onOpenSuspiciousLinkedAlertContext?: (suspiciousTransactionId: string) => void;
   onCloseSuspiciousTransaction: () => void;
+  onRefresh?: () => void;
   workspaceHeadingProps?: HTMLAttributes<HTMLHeadingElement>;
 }
 
@@ -35,6 +36,7 @@ export function SuspiciousTransactionWorkspacePage({
   onOpenSuspiciousTransaction,
   onOpenSuspiciousLinkedAlertContext,
   onCloseSuspiciousTransaction,
+  onRefresh,
   workspaceHeadingProps = {}
 }: SuspiciousTransactionWorkspacePageProps) {
   if (canReadSuspiciousTransactions === false) {
@@ -56,6 +58,7 @@ export function SuspiciousTransactionWorkspacePage({
     <SuspiciousTransactionListView
       readViewState={readViewState}
       onOpenSuspiciousTransaction={onOpenSuspiciousTransaction}
+        onRefresh={onRefresh}
       workspaceHeadingProps={workspaceHeadingProps}
     />
   );
@@ -64,12 +67,14 @@ export function SuspiciousTransactionWorkspacePage({
 interface SuspiciousTransactionListViewProps {
   readViewState: SuspiciousTransactionReadView;
   onOpenSuspiciousTransaction: (suspiciousTransactionId: string) => void;
+  onRefresh?: () => void;
   workspaceHeadingProps: HTMLAttributes<HTMLHeadingElement>;
 }
 
 function SuspiciousTransactionListView({
   readViewState,
   onOpenSuspiciousTransaction,
+  onRefresh,
   workspaceHeadingProps
 }: SuspiciousTransactionListViewProps) {
   const {
@@ -115,7 +120,7 @@ function SuspiciousTransactionListView({
             System-detected suspicious signal. Not confirmed fraud. Not an analyst decision. Not a final outcome.
           </p>
         </div>
-        <button className="secondaryButton" type="button" onClick={refreshList}>
+        <button className="secondaryButton" type="button" onClick={onRefresh ?? refreshList}>
           Refresh
         </button>
       </div>
@@ -160,15 +165,15 @@ function SuspiciousTransactionListView({
       </form>
 
       <div className="workQueueToolbar suspiciousTransactionToolbar" aria-label="Suspicious transaction read semantics">
-        <div className="workQueueChips">
-          <span className="tag">Read-only</span>
-          <span className="tag">Server-filtered cursor pagination</span>
-          <span className="tag">Evidence metadata only</span>
-          <span className="tag">Backend authorization authoritative</span>
-          {filters.status && <span className="tag">Status: {filters.status}</span>}
-          {filters.riskLevel && <span className="tag">Risk: {filters.riskLevel}</span>}
-          {filters.customerId && <span className="tag">Customer filter active</span>}
-          {filters.linkedAlertId && <span className="tag">Linked alert filter active</span>}
+        <details className="suspiciousTransactionReadScope">
+          <summary>Read and pagination scope</summary>
+          <p>This surface is read-only and shows evidence metadata. Filters and cursor pagination are applied by the server; access is enforced by backend authorization.</p>
+        </details>
+        <div className="workQueueChips" aria-label="Applied suspicious-signal filters">
+          {filters.status && <span className="tag">Status: {suspiciousStatusLabel(filters.status)}</span>}
+          {filters.riskLevel && <span className="tag">Risk: {riskLabel(filters.riskLevel)}</span>}
+          {filters.customerId && <span className="tag">Customer: {filters.customerId}</span>}
+          {filters.linkedAlertId && <span className="tag">Linked alert: {filters.linkedAlertId}</span>}
         </div>
       </div>
 
@@ -214,25 +219,38 @@ function SuspiciousTransactionTable({ items, onOpenSuspiciousTransaction }: Susp
   return (
     <div className="tableWrap">
       <table className="alertTable suspiciousTransactionTable">
+        <caption>System-detected suspicious signals</caption>
         <thead>
           <tr>
-            <th>Risk</th>
-            <th>Suspicious signal</th>
-            <th>Customer</th>
-            <th>Evidence metadata</th>
-            <th>Status</th>
-            <th>Detected</th>
-            <th className="numericCell">Score</th>
-            <th>Action</th>
+            <th scope="col">Risk</th>
+            <th scope="col">Suspicious signal</th>
+            <th scope="col">Customer</th>
+            <th scope="col">Evidence metadata</th>
+            <th scope="col">Status</th>
+            <th scope="col">Detected</th>
+            <th scope="col" className="numericCell">Score (0–1)</th>
+            <th scope="col">Action</th>
           </tr>
         </thead>
         <tbody>
           {items.map((item) => (
             <tr key={item.suspiciousTransactionId}>
               <td><RiskBadge riskLevel={item.riskLevel} /></td>
-              <td>
-                <strong>{item.suspiciousTransactionId}</strong>
-                <span>{item.transactionId || "Transaction not supplied"}</span>
+              <td className="suspiciousTransactionIdentity">
+                <details className="transactionIdDisclosure">
+                  <summary aria-label={`Reveal full suspicious signal ID ${item.suspiciousTransactionId}`}>
+                    {shortIdentifier(item.suspiciousTransactionId)}
+                  </summary>
+                  <code>{item.suspiciousTransactionId}</code>
+                </details>
+                {item.transactionId ? (
+                  <details className="transactionIdDisclosure">
+                    <summary aria-label={`Reveal full transaction ID ${item.transactionId}`}>
+                      Transaction {shortIdentifier(item.transactionId)}
+                    </summary>
+                    <code>{item.transactionId}</code>
+                  </details>
+                ) : <span>Transaction not supplied</span>}
               </td>
               <td>
                 <strong>{item.customerId || "Not supplied"}</strong>
@@ -243,15 +261,18 @@ function SuspiciousTransactionTable({ items, onOpenSuspiciousTransaction }: Susp
                 <span>{evidenceMetadataSummary(item)}</span>
               </td>
               <td><span className="statusPill">{item.status || "UNKNOWN"}</span></td>
-              <td>{formatDateTime(item.detectedAt)}</td>
+              <td>{item.detectedAt
+                ? <time dateTime={item.detectedAt} title={item.detectedAt}>{formatDateTime(item.detectedAt)}</time>
+                : "Not available"}</td>
               <td className="numericCell">{formatScore(item.riskScore)}</td>
               <td>
                 <button
                   className="secondaryButton compactButton"
                   type="button"
+                  aria-label={`View suspicious signal ${item.suspiciousTransactionId}`}
                   onClick={() => onOpenSuspiciousTransaction(item.suspiciousTransactionId)}
                 >
-                  View
+                  Details
                 </button>
               </td>
             </tr>
@@ -260,6 +281,18 @@ function SuspiciousTransactionTable({ items, onOpenSuspiciousTransaction }: Susp
       </table>
     </div>
   );
+}
+
+function shortIdentifier(value: string): string {
+  return value.length <= 24 ? value : `${value.slice(0, 10)}…${value.slice(-8)}`;
+}
+
+function suspiciousStatusLabel(status: string): string {
+  return SUSPICIOUS_STATUSES.find(([value]) => value === status)?.[1] ?? `Unknown (${status})`;
+}
+
+function riskLabel(riskLevel: string): string {
+  return riskLevel.charAt(0) + riskLevel.slice(1).toLowerCase();
 }
 
 interface SuspiciousTransactionDetailViewProps {

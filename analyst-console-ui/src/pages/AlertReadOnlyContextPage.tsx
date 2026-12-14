@@ -6,6 +6,8 @@ import { EmptyState } from "../components/EmptyState.jsx";
 import { ErrorState } from "../components/ErrorState.jsx";
 import { InvestigationLayout } from "../components/InvestigationLayout.jsx";
 import { EvidenceFields, InvestigationSection, InvestigationSectionNavigation } from "../components/InvestigationPresentation.jsx";
+import { presentRulesMlComparison } from "../evidence/scoringEvidenceAdapters.js";
+import { RulesMlComparison } from "../components/AlertScoringEvidence.jsx";
 import { LoadingPanel } from "../components/LoadingPanel.jsx";
 import { formatDateTime, formatScore } from "../utils/format.js";
 
@@ -233,6 +235,7 @@ export function AlertReadOnlyContextPage({
             <InvestigationSectionNavigation label="Read-only alert context sections" items={[
               { id: "linked-alert-overview", label: "Overview" },
               { id: "linked-alert-risk", label: "Risk explanation" },
+              { id: "linked-alert-scoring", label: "Scoring comparison" },
               { id: "linked-alert-records", label: "Linked records" }
             ]} />
             <InvestigationSection
@@ -270,6 +273,15 @@ export function AlertReadOnlyContextPage({
                   )}
                 </div>
               </section>
+            </InvestigationSection>
+            <InvestigationSection
+              id="linked-alert-scoring"
+              title="Scoring comparison"
+              eyebrow="Bounded linked context"
+              description="This route preserves the read-only linked-context contract and does not fetch the full alert record."
+            >
+              <RulesMlComparison comparison={presentRulesMlComparison(null,
+                "The linked-context response does not include per-occurrence Rules / ML comparison values.")} />
             </InvestigationSection>
             <InvestigationSection
               id="linked-alert-records"

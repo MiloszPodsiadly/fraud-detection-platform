@@ -88,6 +88,20 @@ describe("TransactionRiskIntelligencePanel", () => {
     expect(screen.getByText("The score is a normalized risk-severity signal, not a calibrated fraud probability. The alert recommendation is a scored transaction field, not a final payment decision.")).toBeInTheDocument();
   });
 
+  it("states when the transaction detail contract has no exact Rules / ML comparison", () => {
+    renderPanel();
+
+    const navigation = screen.getByRole("navigation", { name: "Transaction investigation sections" });
+    expect(within(navigation).getByRole("link", { name: "Scoring comparison" })).toHaveAttribute(
+      "href",
+      "#transaction-risk-intelligence-txn-available-1-scoring-comparison"
+    );
+    const comparison = screen.getByRole("region", { name: "Rules vs ML" });
+    expect(comparison).toHaveAttribute("data-state", "missing");
+    expect(comparison).toHaveTextContent("does not expose per-occurrence Rules / ML comparison values");
+    expect(within(comparison).queryByRole("meter")).not.toBeInTheDocument();
+  });
+
   it("renders missing transaction timestamps as unavailable", () => {
     useScoredTransactionDetail.mockReturnValue({
       detail: availableDetail({ transactionTimestamp: null, scoredAt: null }),

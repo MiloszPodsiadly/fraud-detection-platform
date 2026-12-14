@@ -57,6 +57,8 @@ const exportWorkflowPattern = /\bexport\s+(workflow|button|action|csv|download|f
 const governanceFiles = new Set([
   "scripts/check-doc-overclaims.mjs",
   "scripts/check-scope-guard-helpers-smoke.mjs",
+  // This guard owns endpoint allowlists and literal route patterns that the feature-scope guard scans for.
+  "scripts/check-api-client-scope.mjs",
   "scripts/compare-ci-jobs.mjs",
   "scripts/scope-guards/scopeGuardHelpers.mjs"
 ]);

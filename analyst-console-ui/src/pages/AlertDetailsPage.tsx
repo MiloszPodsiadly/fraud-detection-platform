@@ -245,7 +245,7 @@ export function AlertDetailsPage({
         : undefined;
 
   return (
-    <InvestigationLayout className="pageEnter" variant="decision-rail">
+    <InvestigationLayout className="pageEnter" variant={canSubmitDecision ? "decision-rail" : "full-width"}>
       <div className="panel detailsMain">
         {isLoading && <LoadingPanel label="Loading alert details..." />}
         {!isLoading && canReadAlert !== true && (
@@ -383,10 +383,20 @@ export function AlertDetailsPage({
             </InvestigationSection>
           </>
         )}
+        {!isLoading && canReadAlert === true && alert && !canSubmitDecision && (
+          <section id="alert-review" className="alertReviewAccessNotice" aria-labelledby="alert-review-access-heading">
+            <h3 id="alert-review-access-heading">Review access</h3>
+            <PermissionNotice
+              session={session}
+              authority={AUTHORITIES.ALERT_DECISION_SUBMIT}
+              action="submitting an analyst decision"
+            />
+          </section>
+        )}
       </div>
 
-      <aside className="panel decisionRail" id="alert-review" aria-label="Alert decision actions">
-        {canSubmitDecision ? (
+      {canSubmitDecision && (
+        <aside className="panel decisionRail" id="alert-review" aria-label="Alert decision actions">
           <AnalystDecisionForm
             alertId={alertId}
             session={session}
@@ -397,14 +407,8 @@ export function AlertDetailsPage({
             summary={alert || alertSummary}
             onSubmitted={handleDecisionSubmitted}
           />
-        ) : (
-          <PermissionNotice
-            session={session}
-            authority={AUTHORITIES.ALERT_DECISION_SUBMIT}
-            action="submitting an analyst decision"
-          />
-        )}
-      </aside>
+        </aside>
+      )}
     </InvestigationLayout>
   );
 }

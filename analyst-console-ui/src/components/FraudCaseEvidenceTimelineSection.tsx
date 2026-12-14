@@ -87,7 +87,7 @@ export function FraudCaseEvidenceTimelineSection({
 
 function EvidenceTimelineContent({ timeline }: { timeline: unknown }) {
   const record = asRecord(timeline);
-  const provenance = <p className="sectionCopy">Timeline snapshot generated: {formatDateTime(record.generatedAt)}</p>;
+  const provenance = <p className="sectionCopy">Timeline snapshot generated at: {formatDateTime(record.generatedAt)}</p>;
   const events = safeTimelineArray(record.events).map(toTimelineEvent);
   const displayedEvents = events.slice(0, MAX_TIMELINE_EVENTS_RENDERED);
   const isCapped = events.length > MAX_TIMELINE_EVENTS_RENDERED;
@@ -124,7 +124,7 @@ function EvidenceTimelineContent({ timeline }: { timeline: unknown }) {
             <article>
               <div className="evidenceTimelineItemHeader">
                 <strong>{event.title}</strong>
-                <span>{event.time.label}</span>
+                <span>Event time: {event.time.label}</span>
               </div>
               {event.time.qualifier && <p className="evidenceTimelineQualifier">{event.time.qualifier}</p>}
               <p>{event.description}</p>

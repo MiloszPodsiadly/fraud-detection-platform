@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -23,6 +23,11 @@ describe("AlertReadOnlyContextPage", () => {
     expect(screen.getByText("Alert score")).toBeInTheDocument();
     expect(screen.getByText("0.91")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Linked records" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Scoring comparison" })).toBeInTheDocument();
+    const comparison = screen.getByRole("region", { name: "Rules vs ML" });
+    expect(comparison).toHaveAttribute("data-state", "missing");
+    expect(comparison).toHaveTextContent("does not include per-occurrence Rules / ML comparison values");
+    expect(within(comparison).queryByRole("meter")).not.toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Read-only alert context sections" })).toBeInTheDocument();
     expect(screen.getByText("Source suspicious transaction")).toBeInTheDocument();
     expect(screen.getByText("suspicious-1")).toBeInTheDocument();

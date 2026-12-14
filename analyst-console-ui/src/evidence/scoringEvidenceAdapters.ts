@@ -25,6 +25,25 @@ export interface ScoreDetailsPresentation {
   state: "rules-v2" | "unmapped-version" | "empty" | "missing" | "invalid";
   version: string | null;
   groups: PresentedEvidenceGroup[];
+  comparison: RulesMlComparisonPresentation;
+  note: string;
+}
+
+export interface RulesMlComparisonPresentation {
+  state: "available" | "unavailable" | "missing" | "invalid";
+  mode: string | null;
+  modelAvailable: boolean | null;
+  modelName: string | null;
+  modelVersion: string | null;
+  finalDecisionSource: string | null;
+  rulesScore: number | null;
+  rulesRiskLevel: string | null;
+  mlScore: number | null;
+  mlRiskLevel: string | null;
+  scoreDelta: number | null;
+  absoluteScoreDelta: number | null;
+  decisionDisagreement: boolean | null;
+  riskLevelMismatch: boolean | null;
   note: string;
 }
 
@@ -115,15 +134,16 @@ export function presentFeatureSnapshot(value: unknown): FeatureSnapshotPresentat
 
 export function presentScoreDetails(value: unknown): ScoreDetailsPresentation {
   if (value === null || value === undefined) {
-    return { state: "missing", version: null, groups: [], note: "No score details were supplied." };
+    return { state: "missing", version: null, groups: [], comparison: missingRulesMlComparison(), note: "No score details were supplied." };
   }
   if (!isRecord(value)) {
-    return { state: "invalid", version: null, groups: [], note: "Score details are not a JSON object." };
+    return { state: "invalid", version: null, groups: [], comparison: invalidRulesMlComparison("Score details are not a JSON object."), note: "Score details are not a JSON object." };
   }
   if (Object.keys(value).length === 0) {
-    return { state: "empty", version: null, groups: [], note: "Score details contain no fields." };
+    return { state: "empty", version: null, groups: [], comparison: missingRulesMlComparison(), note: "Score details contain no fields." };
   }
 
+  const comparison = presentRulesMlComparison(value);
   const versionSupplied = hasOwn(value, "rulesInputVersion");
   const version = safeString(value.rulesInputVersion);
   if (version !== "v2") {
@@ -131,6 +151,7 @@ export function presentScoreDetails(value: unknown): ScoreDetailsPresentation {
       state: versionSupplied && version === null ? "invalid" : "unmapped-version",
       version,
       groups: [],
+      comparison,
       note: version
         ? `Score details version \"${version}\" has no structured display adapter. No Rules V2 meanings are applied.`
         : versionSupplied
@@ -174,7 +195,69 @@ export function presentScoreDetails(value: unknown): ScoreDetailsPresentation {
     state: "rules-v2",
     version,
     groups: groups.map((group) => ({ ...group, fields: group.fields.filter((field) => field.state !== "not-supplied") })),
+    comparison,
     note: "Values are shown as recorded. This view does not recalculate the score or present an individual rule weight as an isolated score contribution."
+  };
+}
+
+/** Reads only the explicit modelMonitoring projection from the recorded scoring diagnostics. */
+export function presentRulesMlComparison(scoreDetails: unknown, missingNote?: string): RulesMlComparisonPresentation {
+  if (!isRecord(scoreDetails)) return missingRulesMlComparison(missingNote);
+  const diagnostics = scoreDetails.mlDiagnostics;
+  if (!isRecord(diagnostics) || !hasOwn(diagnostics, "modelMonitoring")) return missingRulesMlComparison(missingNote);
+  const monitoring = diagnostics.modelMonitoring;
+  if (!isRecord(monitoring)) return invalidRulesMlComparison("Recorded model monitoring evidence is not an object.");
+
+  const mode = safeString(monitoring.mode);
+  const modelAvailable = typeof monitoring.modelAvailable === "boolean" ? monitoring.modelAvailable : null;
+  const modelName = optionalSafeString(monitoring.modelName);
+  const modelVersion = optionalSafeString(monitoring.modelVersion);
+  const finalDecisionSource = safeString(monitoring.finalDecisionSource);
+  const rulesScore = normalizedScore(monitoring.ruleBasedScore);
+  const rulesRiskLevel = allowedRiskLevel(monitoring.ruleBasedRiskLevel);
+  const mlScore = normalizedScore(monitoring.mlScore);
+  const mlRiskLevel = allowedRiskLevel(monitoring.mlRiskLevel);
+  const scoreDelta = signedScore(monitoring.scoreDelta);
+  const absoluteScoreDelta = normalizedScore(monitoring.absoluteScoreDelta);
+  const decisionDisagreement = typeof monitoring.decisionDisagreement === "boolean" ? monitoring.decisionDisagreement : null;
+  const riskLevelMismatch = typeof monitoring.riskLevelMismatch === "boolean" ? monitoring.riskLevelMismatch : null;
+
+  if (!mode || modelAvailable === null || !finalDecisionSource || rulesScore === null || !rulesRiskLevel
+      || decisionDisagreement === null || riskLevelMismatch === null
+      || !isOptionalSafeString(monitoring.modelName) || !isOptionalSafeString(monitoring.modelVersion)) {
+    return invalidRulesMlComparison("Required recorded comparison fields are missing or malformed.");
+  }
+  if (modelAvailable) {
+    if (mlScore === null || !mlRiskLevel || scoreDelta === null || absoluteScoreDelta === null) {
+      return invalidRulesMlComparison("Available ML evidence is missing a valid score, classification or recorded difference.");
+    }
+    if (!isClose(scoreDelta, rulesScore - mlScore) || !isClose(absoluteScoreDelta, Math.abs(scoreDelta))) {
+      return invalidRulesMlComparison("Recorded Rules / ML differences do not match the recorded scores.");
+    }
+  } else if (monitoring.mlScore !== null || monitoring.mlRiskLevel !== null
+      || monitoring.scoreDelta !== null || monitoring.absoluteScoreDelta !== null) {
+    return invalidRulesMlComparison("Unavailable ML evidence contains score or difference values.");
+  }
+
+  const knownMode = new Set(["RULE_BASED", "ML", "SHADOW", "COMPARE"]).has(mode);
+  return {
+    state: modelAvailable ? "available" : "unavailable",
+    mode,
+    modelAvailable,
+    modelName,
+    modelVersion,
+    finalDecisionSource,
+    rulesScore,
+    rulesRiskLevel,
+    mlScore: modelAvailable ? mlScore : null,
+    mlRiskLevel: modelAvailable ? mlRiskLevel : null,
+    scoreDelta: modelAvailable ? scoreDelta : null,
+    absoluteScoreDelta: modelAvailable ? absoluteScoreDelta : null,
+    decisionDisagreement,
+    riskLevelMismatch,
+    note: knownMode
+      ? "Recorded shadow and comparison results are diagnostic evidence. They do not determine payment authorization or represent calibrated fraud probabilities."
+      : `Unrecognized recorded model mode “${mode}”. The recorded values are shown without assigning mode-specific behavior.`
   };
 }
 
@@ -382,6 +465,54 @@ function formatNumber(value: number, maximumFractionDigits: number): string {
 
 function safeString(value: unknown): string | null {
   return typeof value === "string" && isSafeText(value, MAX_PRESENTED_STRING_LENGTH) ? value : null;
+}
+
+function optionalSafeString(value: unknown): string | null {
+  return value === null || value === undefined ? null : safeString(value);
+}
+
+function isOptionalSafeString(value: unknown): boolean {
+  return value === null || value === undefined || safeString(value) !== null;
+}
+
+function normalizedScore(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null;
+}
+
+function signedScore(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= -1 && value <= 1 ? value : null;
+}
+
+function allowedRiskLevel(value: unknown): string | null {
+  return typeof value === "string" && RISK_LEVELS.has(value) ? value : null;
+}
+
+function isClose(left: number, right: number): boolean {
+  return Math.abs(left - right) <= 1e-12;
+}
+
+function missingRulesMlComparison(note?: string): RulesMlComparisonPresentation {
+  return {
+    state: "missing",
+    mode: null,
+    modelAvailable: null,
+    modelName: null,
+    modelVersion: null,
+    finalDecisionSource: null,
+    rulesScore: null,
+    rulesRiskLevel: null,
+    mlScore: null,
+    mlRiskLevel: null,
+    scoreDelta: null,
+    absoluteScoreDelta: null,
+    decisionDisagreement: null,
+    riskLevelMismatch: null,
+    note: note || "No structured Rules / ML comparison was supplied with this score payload."
+  };
+}
+
+function invalidRulesMlComparison(note: string): RulesMlComparisonPresentation {
+  return { ...missingRulesMlComparison(), state: "invalid", note };
 }
 
 function isSafeText(value: string, maxLength: number): boolean {

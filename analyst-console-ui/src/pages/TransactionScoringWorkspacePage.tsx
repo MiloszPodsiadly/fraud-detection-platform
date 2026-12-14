@@ -6,9 +6,11 @@ import { ErrorState } from "../components/ErrorState.jsx";
 import { LoadingPanel } from "../components/LoadingPanel.jsx";
 import { PaginationControls } from "../components/PaginationControls.jsx";
 import { TransactionMonitorTable } from "../components/TransactionMonitorTable.jsx";
+import type { ScoredTransactionRow } from "../transactions/transactionDetailContract.js";
 import type { ScoredTransactionPage, TransactionRequest } from "../workspace/useScoredTransactionStream.jsx";
 import type { WorkspaceRefreshCoordinatorState } from "../workspace/workspaceRefreshCoordinator.js";
-import { formatTimestamp } from "../utils/intlFormatting.js";
+import { merchantDisplayValue } from "../transactions/merchantDisplay.js";
+import { formatCount, formatTimestamp } from "../utils/intlFormatting.js";
 
 const INITIAL_FILTER_REQUEST: TransactionRequest = {
   page: 0, size: 25, query: "", riskLevel: "ALL", status: "ALL"
@@ -75,10 +77,10 @@ export function TransactionScoringWorkspacePage({
     <section className="panel" id="transaction-stream" aria-labelledby="transaction-stream-title">
       <div className="panelHeader">
         <div>
-          <p className="eyebrow">Monitor</p>
+          <p className="eyebrow">Transaction monitoring</p>
           <h2 id="transaction-stream-title" tabIndex={-1} {...workspaceHeadingProps}>Transaction scoring stream</h2>
           <p className="sectionCopy">
-            Recent scored transactions include both legitimate traffic and suspicious cases.
+            Review recent scored occurrences. Details open the exact scoring event selected from this list.
           </p>
         </div>
         <div className="liveUpdateActions">
@@ -114,6 +116,7 @@ export function TransactionScoringWorkspacePage({
             viewIdentity={viewIdentity}
             onApply={onTransactionFiltersChange}
           />
+          <TransactionPageSummary transactions={transactions} />
           {isLoading && <LoadingPanel label={isStale ? "Refreshing scored transactions; showing the last loaded results." : "Loading scored transactions..."} />}
           {!isLoading && error && transactions.length === 0 && <ErrorState error={error} onRetry={onRetry} />}
           {!isLoading && error && transactions.length > 0 && (
@@ -153,6 +156,54 @@ export function TransactionScoringWorkspacePage({
         </>
       )}
     </section>
+  );
+}
+
+function TransactionPageSummary({ transactions }: { transactions: readonly ScoredTransactionRow[] }) {
+  const eligibleRecommendations = transactions.filter((item) => typeof item.alertRecommended === "boolean");
+  const recommended = eligibleRecommendations.filter((item) => item.alertRecommended === true).length;
+  const riskCounts = ["LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"].map((riskLevel) => ({
+    riskLevel,
+    count: transactions.filter((item) => (item.riskLevel || "UNKNOWN") === riskLevel).length
+  }));
+  const channelCounts = transactions.reduce<Map<string, number>>((counts, item) => {
+    const channel = merchantDisplayValue(item.merchantInfo, "channel") || "UNKNOWN";
+    counts.set(channel, (counts.get(channel) ?? 0) + 1);
+    return counts;
+  }, new Map());
+  const topChannels = [...channelCounts.entries()].sort((left, right) => right[1] - left[1]).slice(0, 3);
+
+  return (
+    <details className="transactionPageSummary">
+      <summary>Loaded-page analysis <span>{formatCount(transactions.length)} {transactions.length === 1 ? "record" : "records"}</span></summary>
+      <div className="transactionPageAnalysisGrid">
+        <section className="transactionRiskDistribution" aria-label="Loaded-page risk distribution">
+          <h3>Recorded risk</h3>
+          <ul>
+            {riskCounts.map(({ riskLevel, count }) => (
+              <li key={riskLevel}>
+                <span>{riskLevel === "UNKNOWN" ? "Unknown" : riskLevel}</span>
+                <progress
+                  max={Math.max(transactions.length, 1)}
+                  value={count}
+                  aria-label={`${riskLevel === "UNKNOWN" ? "Unknown" : riskLevel} risk: ${formatCount(count)} of ${formatCount(transactions.length)} loaded records`}
+                />
+                <strong>{formatCount(count)}</strong>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <dl>
+          <div><dt>Review recommendation</dt><dd>{eligibleRecommendations.length > 0
+            ? `${formatCount(recommended)} of ${formatCount(eligibleRecommendations.length)} eligible records (${((recommended / eligibleRecommendations.length) * 100).toFixed(1)}%)`
+            : "Unavailable for this page"}</dd></div>
+          <div><dt>Channels</dt><dd>{topChannels.length > 0
+            ? topChannels.map(([channel, count]) => `${channel} ${formatCount(count)}`).join(" · ")
+            : "No loaded records"}</dd></div>
+        </dl>
+      </div>
+      <p>These figures describe only the currently loaded page, not the full filtered result set.</p>
+    </details>
   );
 }
 
@@ -216,9 +267,15 @@ function TransactionMonitorFilters({ request, viewIdentity, onApply }: Transacti
     });
   }
 
+  function removeAppliedFilter(field: keyof EditableTransactionRequest) {
+    const nextDraft = { ...editableTransactionRequest(request), [field]: field === "query" ? "" : "ALL" };
+    setDraftState({ request, viewIdentity, draft: nextDraft, error: null });
+    onApply({ ...request, ...nextDraft, page: 0 });
+  }
+
   return (
     <>
-      <div className="filterBar">
+      <div className="filterBar transactionMonitorFilterBar">
         <label>
           Search
           <input
@@ -245,14 +302,40 @@ function TransactionMonitorFilters({ request, viewIdentity, onApply }: Transacti
           </select>
         </label>
       </div>
-      {validationError && <p className="formError">{validationError}</p>}
+      {validationError && <p className="formError" role="alert">{validationError}</p>}
       <div className="workQueueToolbar transactionFilterToolbar" aria-label="Transaction scoring stream filter actions">
-        <div className="workQueueChips">
-          <span className="tag">Backend-filtered stream</span>
-          {request.query ? <span className="tag">Search filter set</span> : <span className="tag">No search query</span>}
-          {request.riskLevel && request.riskLevel !== "ALL" && <span className="tag">Risk: {request.riskLevel}</span>}
+        <div className="workQueueChips" aria-label="Applied filters">
+          {!hasAppliedTransactionFilters(request) && <span className="transactionFilterSummary">Showing all scored records</span>}
+          {request.query && (
+            <button
+              className="transactionFilterChip"
+              type="button"
+              title={`Remove search filter: ${request.query}`}
+              aria-label={`Remove search filter: ${request.query}`}
+              onClick={() => removeAppliedFilter("query")}
+            >
+              <span>Search: {request.query}</span><span aria-hidden="true">×</span>
+            </button>
+          )}
+          {request.riskLevel && request.riskLevel !== "ALL" && (
+            <button
+              className="transactionFilterChip"
+              type="button"
+              aria-label={`Remove risk filter: ${request.riskLevel}`}
+              onClick={() => removeAppliedFilter("riskLevel")}
+            >
+              <span>Risk: {request.riskLevel}</span><span aria-hidden="true">×</span>
+            </button>
+          )}
           {request.status && request.status !== "ALL" && (
-            <span className="tag">Alert recommendation: {alertRecommendationFilterLabel(request.status)}</span>
+            <button
+              className="transactionFilterChip"
+              type="button"
+              aria-label={`Remove alert recommendation filter: ${alertRecommendationFilterLabel(request.status)}`}
+              onClick={() => removeAppliedFilter("status")}
+            >
+              <span>Recommendation: {alertRecommendationFilterLabel(request.status)}</span><span aria-hidden="true">×</span>
+            </button>
           )}
         </div>
         <div className="workQueueToolbarActions">
@@ -264,6 +347,10 @@ function TransactionMonitorFilters({ request, viewIdentity, onApply }: Transacti
           </button>
         </div>
       </div>
+      <details className="transactionFilterScope">
+        <summary>Filter scope</summary>
+        <p>Search and filters are applied by the server to scored transaction records. Results and page analysis describe the current loaded page only.</p>
+      </details>
     </>
   );
 }

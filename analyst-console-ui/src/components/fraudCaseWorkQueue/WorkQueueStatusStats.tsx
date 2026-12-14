@@ -1,15 +1,5 @@
 import type { WorkQueueItem } from "../../fraudCases/workQueueContracts.js";
-
-const CASE_STATUSES = [
-  "OPEN",
-  "IN_REVIEW",
-  "ESCALATED",
-  "RESOLVED",
-  "REOPENED",
-  "CONFIRMED_FRAUD",
-  "FALSE_POSITIVE",
-  "CLOSED"
-] as const;
+import { WORK_QUEUE_CASE_STATUSES } from "../../fraudCases/workQueueContracts.js";
 
 interface WorkQueueStatusStatsProps {
   items: WorkQueueItem[];
@@ -20,11 +10,11 @@ export function WorkQueueStatusStats({ items }: WorkQueueStatusStatsProps) {
 
   for (const item of items) {
     const rawStatus = item.status?.trim().toUpperCase();
-    const status = CASE_STATUSES.find((candidate) => candidate === rawStatus) ?? "UNKNOWN";
+    const status = WORK_QUEUE_CASE_STATUSES.find((candidate) => candidate === rawStatus) ?? "UNKNOWN";
     counts.set(status, (counts.get(status) ?? 0) + 1);
   }
 
-  const statuses = [...CASE_STATUSES, "UNKNOWN"]
+  const statuses = [...WORK_QUEUE_CASE_STATUSES, "UNKNOWN"]
     .filter((status) => counts.has(status))
     .map((status) => ({ status, count: counts.get(status) ?? 0 }));
 

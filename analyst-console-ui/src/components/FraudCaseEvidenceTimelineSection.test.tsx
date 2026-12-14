@@ -77,7 +77,7 @@ describe("FraudCaseEvidenceTimelineSection", () => {
 
     const section = await findSection();
     const eventList = within(section).getByRole("list");
-    expect(within(section).getByText(/Timeline snapshot generated:/)).toHaveTextContent(formatDateTime(generatedAt));
+    expect(within(section).getByText(/Timeline snapshot generated at:/)).toHaveTextContent(formatDateTime(generatedAt));
     expect(eventList).not.toHaveTextContent(formatDateTime(generatedAt));
   });
 
@@ -145,6 +145,7 @@ describe("FraudCaseEvidenceTimelineSection", () => {
     const section = await findSection();
 
     expect(within(section).getByText("Approximate time")).toBeInTheDocument();
+    expect(within(section).getAllByText(/Event time:/)).toHaveLength(3);
     expect(section.textContent).not.toContain("Invalid Date");
     expect(section.textContent).not.toContain("undefined");
     expect(section.textContent).not.toContain("NaN");
@@ -155,7 +156,7 @@ describe("FraudCaseEvidenceTimelineSection", () => {
 
     const section = await findSection();
 
-    expect(within(section).getByText("Time unavailable")).toBeInTheDocument();
+    expect(within(section).getByText(/Event time: Time unavailable/)).toBeInTheDocument();
     expect(within(section).getByText("Approximate time")).toBeInTheDocument();
   });
 
@@ -164,7 +165,7 @@ describe("FraudCaseEvidenceTimelineSection", () => {
 
     const section = await findSection();
 
-    expect(within(section).getByText("Time unavailable")).toBeInTheDocument();
+    expect(within(section).getByText(/Event time: Time unavailable/)).toBeInTheDocument();
     expect(section.textContent).not.toContain("10:00:00Z");
   });
 
@@ -359,7 +360,7 @@ describe("FraudCaseEvidenceTimelineSection", () => {
     const section = await findSection();
 
     expect(within(section).getByText("Timeline event")).toBeInTheDocument();
-    expect(within(section).getByText("Time unavailable")).toBeInTheDocument();
+    expect(within(section).getByText(/Event time: Time unavailable/)).toBeInTheDocument();
     expect(within(section).getByText("Bounded timeline window reached")).toBeInTheDocument();
     expectNoRawTimelineIdentifiers(section);
   });

@@ -16,7 +16,7 @@ describe("SuspiciousTransactionWorkspacePage", () => {
       />
     );
 
-    expect(screen.getByText(/System-detected suspicious signal/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/System-detected suspicious signal/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/Not confirmed fraud/i)).toBeInTheDocument();
     expect(screen.getByText(/Not an analyst decision/i)).toBeInTheDocument();
     expect(screen.getByText(/Not a final outcome/i)).toBeInTheDocument();
@@ -26,9 +26,31 @@ describe("SuspiciousTransactionWorkspacePage", () => {
     expect(screen.queryByText(/total suspicious transactions/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/showing .* of/i)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("button", { name: "View suspicious signal suspicious-1" }));
 
     expect(onOpenSuspiciousTransaction).toHaveBeenCalledWith("suspicious-1");
+  });
+
+  it("keeps long signal and transaction identifiers compact while exposing the exact values", () => {
+    const item = suspiciousTransaction({
+      suspiciousTransactionId: "1234567890abcdefghijklmnopqrstuvWXYZ12345678",
+      transactionId: "abcdefghij-12345678901234567890-ABCDEFGH"
+    });
+    render(
+      <SuspiciousTransactionWorkspacePage
+        readViewState={readViewState({ items: [item] })}
+        canReadSuspiciousTransactions
+        onOpenSuspiciousTransaction={vi.fn()}
+      />
+    );
+
+    const signalDisclosure = screen.getByText("1234567890…12345678");
+    expect(signalDisclosure).toHaveAttribute("aria-label", `Reveal full suspicious signal ID ${item.suspiciousTransactionId}`);
+    fireEvent.click(signalDisclosure);
+    expect(screen.getByText(item.suspiciousTransactionId)).toBeInTheDocument();
+    const transactionDisclosure = screen.getByText("Transaction abcdefghij…ABCDEFGH");
+    fireEvent.click(transactionDisclosure);
+    expect(screen.getByText(item.transactionId)).toBeInTheDocument();
   });
 
   it("applies validated server filters and makes the active filter mode explicit", () => {
@@ -53,7 +75,25 @@ describe("SuspiciousTransactionWorkspacePage", () => {
       customerId: "customer-17",
       linkedAlertId: "alert-23"
     });
-    expect(screen.getByText("Server-filtered cursor pagination")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Read and pagination scope"));
+    expect(screen.getByText(/filters and cursor pagination are applied by the server/i)).toBeInTheDocument();
+  });
+
+  it("shows human-readable values for applied suspicious-signal filters", () => {
+    render(
+      <SuspiciousTransactionWorkspacePage
+        readViewState={readViewState({
+          filters: { status: "NEW", riskLevel: "HIGH", customerId: "customer-17", linkedAlertId: "alert-23" }
+        })}
+        canReadSuspiciousTransactions
+        onOpenSuspiciousTransaction={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Status: New signal")).toBeInTheDocument();
+    expect(screen.getByText("Risk: High")).toBeInTheDocument();
+    expect(screen.getByText("Customer: customer-17")).toBeInTheDocument();
+    expect(screen.getByText("Linked alert: alert-23")).toBeInTheDocument();
   });
 
   it("suspiciousTransactionListDoesNotUseSummaryAsPaginationTotal", () => {

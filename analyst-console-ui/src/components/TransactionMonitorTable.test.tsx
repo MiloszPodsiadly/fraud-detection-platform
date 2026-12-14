@@ -41,6 +41,15 @@ describe("TransactionMonitorTable alert recommendation", () => {
     expect(within(row).getByText("Not available")).toBeInTheDocument();
   });
 
+  it("keeps the original scored timestamp available for timezone inspection", () => {
+    const item = transaction();
+    render(<TransactionMonitorTable transactions={[item]} />);
+
+    const timestamp = screen.getByRole("row", { name: /txn-tristate/ }).querySelector("time");
+    expect(timestamp).toHaveAttribute("dateTime", item.scoredAt);
+    expect(timestamp).toHaveAttribute("title", item.scoredAt);
+  });
+
   it("opens a repeated transaction id using the selected scoring occurrence token", () => {
     const onOpenTransaction = vi.fn();
     const firstToken = "a".repeat(64);
@@ -60,6 +69,28 @@ describe("TransactionMonitorTable alert recommendation", () => {
     fireEvent.click(detailButtons[1]);
 
     expect(onOpenTransaction).toHaveBeenCalledWith("txn-tristate", secondToken);
+  });
+
+  it("keeps long transaction IDs compact and exposes the exact value on disclosure", () => {
+    const item = transaction();
+    item.transactionId = "1234567890abcdefghijklmnopqrstuvWXYZ12345678";
+    render(<TransactionMonitorTable transactions={[item]} />);
+
+    const shortId = "1234567890…12345678";
+    const disclosure = screen.getByText(shortId);
+    expect(disclosure).toHaveAttribute("aria-label", `Reveal full transaction ID ${item.transactionId}`);
+    fireEvent.click(disclosure);
+    expect(screen.getByText(item.transactionId)).toBeInTheDocument();
+    const row = screen.getByRole("row", { name: new RegExp(item.transactionId) });
+    expect(within(row).getAllByRole("cell")[3]).toHaveClass("numericCell");
+  });
+
+  it("keeps repeated transaction rows distinct when an occurrence reference is unavailable", () => {
+    const item = transaction();
+    render(<TransactionMonitorTable transactions={[item, { ...item }]} />);
+
+    expect(screen.getAllByRole("row", { name: /txn-tristate/ })).toHaveLength(2);
+    expect(screen.getAllByText("Occurrence reference unavailable")).toHaveLength(2);
   });
 });
 

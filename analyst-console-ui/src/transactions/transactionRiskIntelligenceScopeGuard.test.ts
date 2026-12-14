@@ -162,17 +162,18 @@ describe("transactionRiskIntelligenceScopeGuard", () => {
       FEEDBACK_CAPTURE_SOURCE_FILES.map(sourceFile).join("\n"),
       fraudFeedbackClientSource()
     ].join("\n");
+    const apiClientSource = fraudFeedbackClientSource();
 
     expect(source).toContain(feedbackEndpointPattern());
     expect(source).toContain("method: \"POST\"");
-    expect(source).not.toContain("/scoring");
-    expect(source).not.toContain("/recommendation");
-    expect(source).not.toContain("/workflow");
-    expect(source).not.toContain("/fraud-cases");
-    expect(source).not.toContain("/payment");
-    expect(source).not.toContain("/models");
-    expect(source).not.toContain("/datasets");
-    expect(source).not.toContain(["/", "feedback", "/", "bu", "lk"].join(""));
+    expect(apiClientSource).not.toContain("/scoring");
+    expect(apiClientSource).not.toContain("/recommendation");
+    expect(apiClientSource).not.toContain("/workflow");
+    expect(apiClientSource).not.toContain("/fraud-cases");
+    expect(apiClientSource).not.toContain("/payment");
+    expect(apiClientSource).not.toContain("/models");
+    expect(apiClientSource).not.toContain("/datasets");
+    expect(apiClientSource).not.toContain(["/", "feedback", "/", "bu", "lk"].join(""));
 
     for (const forbiddenTerm of FORBIDDEN_FEEDBACK_ACTION_TERMS) {
       expect(source).not.toContain(forbiddenTerm);

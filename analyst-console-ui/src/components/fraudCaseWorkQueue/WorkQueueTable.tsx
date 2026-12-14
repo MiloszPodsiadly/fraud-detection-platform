@@ -1,9 +1,9 @@
-import { formatDateTime } from "../../utils/format.js";
-import { formatAgeAgo, formatDurationFromSeconds } from "../../fraudCases/workQueueFormat.js";
+import { formatAgeAgo, formatVerifiedCaseAge, workQueueSlaDeadline } from "../../fraudCases/workQueueFormat.js";
 import { WorkQueueBadge } from "./WorkQueueBadge.jsx";
 import { WorkQueueEmptyState } from "./WorkQueueEmptyState.jsx";
 import { WorkQueueSkeletonRows } from "./WorkQueueSkeleton.jsx";
 import { formatCount } from "../../utils/intlFormatting.js";
+import { formatDateTime } from "../../utils/format.js";
 import type { WorkQueueItem } from "../../fraudCases/workQueueContracts.js";
 
 interface WorkQueueTableProps {
@@ -56,18 +56,30 @@ function WorkQueueRow({ item, onOpenCase }: Pick<WorkQueueTableProps, "onOpenCas
       <td>
         <div className="workQueueCaseCell">
           <strong>{caseLabel}</strong>
+          <span className="workQueueCaseId">ID: {item.caseId}</span>
         </div>
       </td>
       <td><WorkQueueBadge type="status" value={item.status} /></td>
       <td><WorkQueueBadge type="priority" value={item.priority} /></td>
       <td><WorkQueueBadge type="risk" value={item.riskLevel} /></td>
       <td>{item.assignedInvestigatorId || "Unassigned"}</td>
-      <td><strong>{formatDurationFromSeconds(item.caseAgeSeconds)}</strong></td>
-      <td>{formatAgeAgo(item.lastUpdatedAgeSeconds)}</td>
       <td>
-        <WorkQueueBadge type="sla" value={item.slaStatus} />
-        <span>{formatDateTime(item.slaDeadlineAt)}</span>
+        <strong>{formatVerifiedCaseAge(item.status, item.createdAt, item.caseAgeSeconds)}</strong>
+        <small className="workQueueTimestamp">
+          Created {item.createdAt
+            ? <time dateTime={item.createdAt}>{formatDateTime(item.createdAt)}</time>
+            : "Not available"}
+        </small>
       </td>
+      <td>
+        <strong>{formatAgeAgo(item.lastUpdatedAgeSeconds)}</strong>
+        <small className="workQueueTimestamp">
+          Recorded {item.updatedAt
+            ? <time dateTime={item.updatedAt}>{formatDateTime(item.updatedAt)}</time>
+            : "Not available"}
+        </small>
+      </td>
+      <td><SlaDeadline item={item} /></td>
       <td className="numericCell">{item.linkedAlertCount == null ? "Not supplied" : formatCount(item.linkedAlertCount)}</td>
       <td>
         <button
@@ -81,5 +93,17 @@ function WorkQueueRow({ item, onOpenCase }: Pick<WorkQueueTableProps, "onOpenCas
         </button>
       </td>
     </tr>
+  );
+}
+
+function SlaDeadline({ item }: { item: WorkQueueItem }) {
+  const deadline = workQueueSlaDeadline(item);
+  return (
+    <div className="workQueueSlaCell">
+      <WorkQueueBadge type="sla" value={item.slaStatus} />
+      <span>{deadline.state === "available"
+        ? <time dateTime={deadline.timestamp}>{formatDateTime(deadline.timestamp)}</time>
+        : deadline.state === "not-applicable" ? "Not applicable" : "Not available"}</span>
+    </div>
   );
 }

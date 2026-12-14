@@ -10,6 +10,12 @@ export type WorkQueueItem = { caseId: string }
   & Partial<Record<QueueTimeField, CanonicalUtcTimestamp | null>>
   & Partial<Record<QueueCountField, number | null>>;
 
+export const WORK_QUEUE_CASE_STATUSES = [
+  "OPEN", "IN_REVIEW", "ESCALATED", "RESOLVED", "REOPENED", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "CLOSED"
+] as const;
+
+export const ACTIVE_WORK_QUEUE_CASE_STATUSES = ["OPEN", "IN_REVIEW", "ESCALATED", "REOPENED"] as const;
+
 export interface WorkQueueSlice {
   content: WorkQueueItem[];
   size: number;

@@ -63,6 +63,9 @@ describe("FraudCaseWorkQueuePanel", () => {
     expect(within(table).getByRole("columnheader", { name: "SLA" })).toBeInTheDocument();
     expect(within(table).getByRole("columnheader", { name: "Alerts" })).toBeInTheDocument();
     expect(within(table).getByText("CASE-2026-0001")).toBeInTheDocument();
+    expect(within(table).getByText("ID: case-1")).toBeInTheDocument();
+    expect(table.querySelector('time[datetime="2026-05-11T10:00:00Z"]')).toBeInTheDocument();
+    expect(table.querySelector('time[datetime="2026-05-11T11:00:00Z"]')).toBeInTheDocument();
     expect(within(table).getByText("investigator-1")).toBeInTheDocument();
     expect(within(table).getByText("NEAR BREACH")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Open fraud case CASE-2026-0001" }).length).toBeGreaterThan(0);
@@ -83,9 +86,40 @@ describe("FraudCaseWorkQueuePanel", () => {
 
     const cards = screen.getByLabelText("Fraud case work queue cards");
     expect(within(cards).getByText("CASE-2026-0001")).toBeInTheDocument();
+    expect(within(cards).getByText("ID: case-1")).toBeInTheDocument();
+    expect(cards.querySelector('time[datetime="2026-05-11T10:00:00Z"]')).toBeInTheDocument();
+    expect(cards.querySelector('time[datetime="2026-05-11T11:00:00Z"]')).toBeInTheDocument();
     expect(within(cards).getByText("Unassigned")).toBeInTheDocument();
     expect(within(cards).getByText("2h 0m")).toBeInTheDocument();
     expect(within(cards).getByRole("button", { name: "Open fraud case CASE-2026-0001" })).toBeInTheDocument();
+  });
+
+  it("keeps case age and SLA deadlines honest for terminal and unknown statuses", () => {
+    renderPanel({
+      queue: {
+        content: [
+          workQueueItem({ caseId: "closed", status: "CLOSED", slaStatus: "NOT_APPLICABLE" }),
+          workQueueItem({ caseId: "unknown", status: "LEGACY_STATUS" })
+        ],
+        hasNext: false
+      }
+    });
+
+    const table = screen.getByRole("table", { name: "Fraud case work queue table" });
+    const rows = within(table).getAllByRole("row");
+    const closedSlaCell = within(rows[1]!).getAllByRole("cell")[7]!;
+    expect(closedSlaCell).toHaveTextContent("NOT APPLICABLE");
+    expect(closedSlaCell).toHaveTextContent("Not applicable");
+    expect(closedSlaCell).not.toHaveTextContent("May 12, 2026");
+
+    const unknownRow = rows[2]!;
+    expect(within(unknownRow).getByText("Unknown")).toBeInTheDocument();
+    expect(within(unknownRow).getByText("UNKNOWN")).toBeInTheDocument();
+    expect(within(unknownRow).getByText("Not available")).toBeInTheDocument();
+
+    const cards = screen.getByLabelText("Fraud case work queue cards");
+    expect(within(cards).getAllByText("Not applicable")).toHaveLength(1);
+    expect(within(cards).getAllByText("Not available")).toHaveLength(1);
   });
 
   it("keeps all backend case lifecycle statuses filterable and readable", () => {

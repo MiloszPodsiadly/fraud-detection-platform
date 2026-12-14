@@ -21,6 +21,8 @@ import { isScoringOccurrenceToken } from "../transactions/transactionOccurrence.
 import { merchantDisplayValue } from "../transactions/merchantDisplay.js";
 import { alertRecommendationPresentation } from "../transactions/alertRecommendationPresentation.js";
 import { EvidenceFields, InvestigationSection, InvestigationSectionNavigation } from "./InvestigationPresentation.jsx";
+import { presentRulesMlComparison } from "../evidence/scoringEvidenceAdapters.js";
+import { RulesMlComparison } from "./AlertScoringEvidence.jsx";
 
 const STATUS_COPY: Readonly<Record<EngineStatus, string>> = {
   AVAILABLE: "Engine Intelligence is available for this transaction.",
@@ -133,6 +135,7 @@ function TransactionRiskIntelligenceDetail({
   const sectionIds = {
     overview: `${sectionIdPrefix}-overview`,
     signals: `${sectionIdPrefix}-risk-signals`,
+    scoring: `${sectionIdPrefix}-scoring-comparison`,
     merchant: `${sectionIdPrefix}-merchant-context`,
     evidence: `${sectionIdPrefix}-evidence`,
     feedback: `${sectionIdPrefix}-feedback`
@@ -142,6 +145,7 @@ function TransactionRiskIntelligenceDetail({
       <InvestigationSectionNavigation items={[
         { id: sectionIds.overview, label: "Overview" },
         { id: sectionIds.signals, label: "Risk signals" },
+        { id: sectionIds.scoring, label: "Scoring comparison" },
         { id: sectionIds.merchant, label: "Merchant context" },
         { id: sectionIds.evidence, label: "Evidence" },
         { id: sectionIds.feedback, label: "Feedback" }
@@ -181,6 +185,11 @@ function TransactionRiskIntelligenceDetail({
         <EngineResults engines={intelligence.engines} />
         <DiagnosticSignals diagnosticSignals={intelligence.diagnosticSignals} />
         <Warnings warnings={intelligence.warnings} />
+      </InvestigationSection>
+
+      <InvestigationSection id={sectionIds.scoring} title="Scoring comparison" eyebrow="Exact model diagnostics">
+        <RulesMlComparison comparison={presentRulesMlComparison(null,
+          "This transaction detail response does not expose per-occurrence Rules / ML comparison values.")} />
       </InvestigationSection>
 
       <MerchantInvestigationSection detail={detail} id={sectionIds.merchant} />

@@ -48,6 +48,81 @@ describe("TransactionScoringWorkspacePage", () => {
     expect(onOpenTransaction).toHaveBeenCalledWith("txn-1", row.scoringOccurrenceToken);
   });
 
+  it("keeps contextual analysis scoped to the currently loaded page", () => {
+    const first = transaction("txn-1");
+    const second = transaction("txn-2");
+    second.riskLevel = "LOW";
+    second.alertRecommended = false;
+
+    render(
+      <TransactionScoringWorkspacePage
+        canReadTransactions
+        transactionPage={{ content: [first, second], page: 0, size: 25, totalPages: 1, totalElements: 2 }}
+        isLoading={false}
+        error={null}
+        onTransactionPageChange={vi.fn()}
+        onTransactionPageSizeChange={vi.fn()}
+      />
+    );
+
+    const analysis = screen.getByText("Loaded-page analysis").closest("details");
+    expect(analysis).not.toHaveAttribute("open");
+    fireEvent.click(screen.getByText("Loaded-page analysis"));
+    expect(analysis).toHaveAttribute("open", "");
+    expect(screen.getByRole("progressbar", { name: "CRITICAL risk: 1 of 2 loaded records" })).toHaveValue(1);
+    expect(analysis).toHaveTextContent("1 of 2 eligible records (50.0%)");
+    expect(analysis).toHaveTextContent("ECOMMERCE 2");
+    expect(analysis).toHaveTextContent("currently loaded page, not the full filtered result set");
+  });
+
+  it("shows a page-scoped risk distribution including missing classifications", () => {
+    const unknownRisk = transaction("txn-unknown-risk");
+    unknownRisk.riskLevel = null;
+    render(
+      <TransactionScoringWorkspacePage
+        canReadTransactions
+        transactionPage={{ content: [transaction("txn-high"), unknownRisk], page: 0, size: 25, totalPages: 1, totalElements: 2 }}
+        isLoading={false}
+        error={null}
+        onTransactionPageChange={vi.fn()}
+        onTransactionPageSizeChange={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByText("Loaded-page analysis"));
+    expect(screen.getByRole("region", { name: "Loaded-page risk distribution" })).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "CRITICAL risk: 1 of 2 loaded records" })).toHaveValue(1);
+    expect(screen.getByRole("progressbar", { name: "Unknown risk: 1 of 2 loaded records" })).toHaveValue(1);
+  });
+
+  it("shows actual applied values and removes one filter without clearing the others", () => {
+    const onTransactionFiltersChange = vi.fn();
+    render(
+      <TransactionScoringWorkspacePage
+        canReadTransactions
+        transactionPage={{ content: [], page: 0, size: 25, totalPages: 0, totalElements: 0 }}
+        transactionPageRequest={{ page: 2, size: 25, query: "merchant-7", riskLevel: "HIGH", status: "SUSPICIOUS" }}
+        isLoading={false}
+        error={null}
+        onTransactionFiltersChange={onTransactionFiltersChange}
+        onTransactionPageChange={vi.fn()}
+        onTransactionPageSizeChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole("button", { name: "Remove search filter: merchant-7" })).toHaveTextContent("Search: merchant-7");
+    expect(screen.getByRole("button", { name: "Remove risk filter: HIGH" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove alert recommendation filter: Review recommended" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove risk filter: HIGH" }));
+
+    expect(onTransactionFiltersChange).toHaveBeenCalledWith(expect.objectContaining({
+      page: 0,
+      query: "merchant-7",
+      riskLevel: "ALL",
+      status: "SUSPICIOUS"
+    }));
+  });
+
   it("does not offer an unbound detail link when the occurrence token is missing", () => {
     const row = transaction("txn-1");
     delete row.scoringOccurrenceToken;

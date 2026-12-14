@@ -118,6 +118,80 @@ describe("scoring evidence adapters", () => {
     expect(field(presentation.groups, "reasonCodeCount")).toMatchObject({ state: "invalid" });
   });
 
+  it("preserves exact Rules and ML scores, recorded delta and the explicit disagreement boolean", () => {
+    const presentation = presentScoreDetails({
+      rulesInputVersion: "v2",
+      baseScore: 0.2,
+      finalScore: 0.8678,
+      riskLevel: "HIGH",
+      mlDiagnostics: { modelMonitoring: comparisonEvidence({
+        ruleBasedScore: 0.8678,
+        ruleBasedRiskLevel: "HIGH",
+        mlScore: 0.0722,
+        mlRiskLevel: "LOW",
+        scoreDelta: 0.7956,
+        absoluteScoreDelta: 0.7956,
+        decisionDisagreement: false,
+        riskLevelMismatch: true
+      }) }
+    });
+
+    expect(presentation.comparison).toMatchObject({
+      state: "available",
+      mode: "SHADOW",
+      modelAvailable: true,
+      rulesScore: 0.8678,
+      rulesRiskLevel: "HIGH",
+      mlScore: 0.0722,
+      mlRiskLevel: "LOW",
+      scoreDelta: 0.7956,
+      decisionDisagreement: false,
+      riskLevelMismatch: true
+    });
+  });
+
+  it("accepts exact score boundaries and reports model-unavailable evidence without a fabricated ML score", () => {
+    const boundary = presentScoreDetails({ mlDiagnostics: { modelMonitoring: comparisonEvidence({
+      ruleBasedScore: 0,
+      ruleBasedRiskLevel: "LOW",
+      mlScore: 1,
+      mlRiskLevel: "CRITICAL",
+      scoreDelta: -1,
+      absoluteScoreDelta: 1
+    }) } });
+    expect(boundary.comparison).toMatchObject({ state: "available", rulesScore: 0, mlScore: 1, scoreDelta: -1 });
+
+    const unavailable = presentScoreDetails({ mlDiagnostics: { modelMonitoring: comparisonEvidence({
+      modelAvailable: false,
+      modelName: null,
+      modelVersion: null,
+      mlScore: null,
+      mlRiskLevel: null,
+      mlScoreBucket: "UNAVAILABLE",
+      scoreDelta: null,
+      absoluteScoreDelta: null,
+      decisionDisagreement: false,
+      riskLevelMismatch: false
+    }) } });
+    expect(unavailable.comparison).toMatchObject({ state: "unavailable", modelAvailable: false, mlScore: null, decisionDisagreement: false });
+  });
+
+  it("rejects malformed, non-finite, contradictory and incomplete comparison evidence", () => {
+    expect(presentScoreDetails({ mlDiagnostics: { modelMonitoring: comparisonEvidence({ ruleBasedScore: Number.NaN }) } }).comparison.state)
+      .toBe("invalid");
+    expect(presentScoreDetails({ mlDiagnostics: { modelMonitoring: comparisonEvidence({ scoreDelta: 0.5 }) } }).comparison.state)
+      .toBe("invalid");
+    expect(presentScoreDetails({ mlDiagnostics: { modelMonitoring: comparisonEvidence({ decisionDisagreement: undefined }) } }).comparison.state)
+      .toBe("invalid");
+  });
+
+  it("keeps unknown scoring modes explicit while preserving valid recorded values", () => {
+    const presentation = presentScoreDetails({ mlDiagnostics: { modelMonitoring: comparisonEvidence({ mode: "FUTURE_MODE" }) } });
+
+    expect(presentation.comparison.state).toBe("available");
+    expect(presentation.comparison.note).toContain("Unrecognized recorded model mode");
+  });
+
   it("uses canonical known reason descriptions and preserves safe unmapped codes exactly", () => {
     expect(presentReasonCode("DEVICE_NOVELTY")).toMatchObject({
       code: "DEVICE_NOVELTY",
@@ -169,5 +243,26 @@ function completeFeatureSnapshot() {
     currency: "PLN",
     suspiciousFactRatio: 0,
     rapidTransferBurst: 0
+  };
+}
+
+function comparisonEvidence(overrides = {}) {
+  return {
+    mode: "SHADOW",
+    modelAvailable: true,
+    modelName: "risk-model",
+    modelVersion: "2026.12",
+    finalDecisionSource: "RULE_BASED",
+    ruleBasedScore: 0.8678,
+    ruleBasedRiskLevel: "HIGH",
+    ruleBasedScoreBucket: "0.75-0.90",
+    mlScore: 0.0722,
+    mlRiskLevel: "LOW",
+    mlScoreBucket: "0.00-0.25",
+    scoreDelta: 0.7956,
+    absoluteScoreDelta: 0.7956,
+    decisionDisagreement: false,
+    riskLevelMismatch: true,
+    ...overrides
   };
 }

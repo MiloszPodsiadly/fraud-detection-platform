@@ -61,6 +61,8 @@ const workspaceRuntimePrefixes = [
   "analyst-console-ui/src/workspace/"
 ];
 const existingIdempotencyKeyHelper = "analyst-console-ui/src/utils/idempotencyKey.ts";
+// This guard must contain literal route fragments so it can detect endpoint additions in UI code.
+const apiClientEndpointGuard = "scripts/check-api-client-scope.mjs";
 const scriptPath = "scripts/check-workspace-runtime-ownership-scope.mjs";
 const forbiddenWorkflowPattern = /\b(assign(?:ment)?|bulk|mass[ -]?action|optimistic|Kafka|outbox|finality|idempotency)\b/i;
 const forbiddenExportWorkflowPattern = /\bexport\s+(workflow|button|action|csv|download|file|report|data|results)\b/i;
@@ -89,6 +91,7 @@ for (const file of changedFiles) {
   for (const line of diff.split(/\r?\n/).filter((entry) => entry.startsWith("+") && !entry.startsWith("+++"))) {
     const sourceLine = line.replace(/^\+\s*/, "");
     if (!allowedEndpointFiles.has(normalized)
+        && normalized !== apiClientEndpointGuard
         && !isOwnedApiClientContractTest(normalized)
         && !isWorkspaceDetailScopeGuardTest(normalized)
         && !isReviewedSecurityInfrastructureFile(normalized)

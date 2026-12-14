@@ -17,31 +17,36 @@ export function TransactionMonitorTable({
 }: Props) {
   return (
     <InvestigationTableViewport label="Scored transaction results">
-      <table className="alertTable">
+      <table className="alertTable transactionMonitorTable">
         <caption>Scored transaction occurrences</caption>
         <thead>
           <tr>
             <th scope="col">Risk</th>
             <th scope="col">Transaction</th>
             <th scope="col">Merchant</th>
-            <th scope="col">Amount</th>
+            <th scope="col" className="numericCell">Amount</th>
             <th scope="col">Alert recommendation</th>
             <th scope="col">Scored at</th>
-            <th scope="col" className="numericCell">Score</th>
+            <th scope="col" className="numericCell">Score (0–1)</th>
             <th scope="col">Details</th>
           </tr>
         </thead>
         <tbody>
-          {transactions.map((transaction) => {
+          {transactions.map((transaction, index) => {
             const recommendation = alertRecommendationPresentation(transaction.alertRecommended);
             const occurrenceToken = isScoringOccurrenceToken(transaction.scoringOccurrenceToken)
               ? transaction.scoringOccurrenceToken
               : null;
             return (
-                <tr key={`${transaction.transactionId}:${occurrenceToken || "occurrence-unavailable"}`}>
+                <tr key={`${transaction.transactionId}:${occurrenceToken || `unbound-${index}`}`}>
                   <td><RiskBadge riskLevel={transaction.riskLevel} /></td>
                   <td className="transactionTableIdentity">
-                    <strong>{transaction.transactionId}</strong>
+                    <details className="transactionIdDisclosure">
+                      <summary aria-label={`Reveal full transaction ID ${transaction.transactionId}`}>
+                        {shortTransactionId(transaction.transactionId)}
+                      </summary>
+                      <code>{transaction.transactionId}</code>
+                    </details>
                     <span>{transaction.customerId}</span>
                   </td>
                   <td>
@@ -49,13 +54,15 @@ export function TransactionMonitorTable({
                       || merchantDisplayValue(transaction.merchantInfo, "merchantId") || "Unknown merchant"}</strong>
                     <span>{merchantDisplayValue(transaction.merchantInfo, "channel") || "Unknown channel"}</span>
                   </td>
-                  <td>{formatAmount(transaction.transactionAmount)}</td>
-                  <td>
+                  <td className="numericCell">{formatAmount(transaction.transactionAmount)}</td>
+                  <td className="transactionRecommendationCell">
                     <span className={`classificationPill ${recommendation.className}`}>
                       {recommendation.label}
                     </span>
                   </td>
-                  <td>{formatDateTime(transaction.scoredAt)}</td>
+                  <td>{transaction.scoredAt
+                    ? <time dateTime={transaction.scoredAt} title={transaction.scoredAt}>{formatDateTime(transaction.scoredAt)}</time>
+                    : "Not available"}</td>
                   <td className="numericCell">{formatScore(transaction.fraudScore)}</td>
                   <td>
                     {typeof onOpenTransaction === "function" && occurrenceToken ? (
@@ -77,4 +84,9 @@ export function TransactionMonitorTable({
       </table>
     </InvestigationTableViewport>
   );
+}
+
+function shortTransactionId(value: string): string {
+  if (value.length <= 24) return value;
+  return `${value.slice(0, 10)}…${value.slice(-8)}`;
 }

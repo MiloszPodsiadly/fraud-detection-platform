@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { normalizeSession } from "../auth/session.js";
 import { WORKSPACE_DETAIL_RUNTIME_STATE } from "../workspace/workspaceRuntimeStates.js";
 import { AlertDetailsPage } from "./AlertDetailsPage.jsx";
 
@@ -31,6 +32,68 @@ describe("AlertDetailsPage", () => {
     expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("href", "#alert-review");
     expect(screen.getByRole("complementary", { name: "Alert decision actions" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Analyst decision" })).toBeInTheDocument();
+  });
+
+  it("renders the recorded Rules vs ML shadow evidence without inferring disagreement from risk levels", async () => {
+    const apiClient = {
+      getAlert: vi.fn().mockResolvedValue({
+        ...alertDetails("alert-shadow", "Shadow comparison alert"),
+        scoreDetails: shadowScoreDetails()
+      }),
+      getAssistantSummary: vi.fn().mockResolvedValue(summary("summary-shadow"))
+    };
+    render(page({ alertId: "alert-shadow", apiClient }));
+
+    const comparison = await screen.findByRole("region", { name: "Rules vs ML" });
+    expect(within(comparison).getByText("0.8678")).toBeInTheDocument();
+    expect(within(comparison).getByText("0.0722")).toBeInTheDocument();
+    expect(within(comparison).getByText("+0.7956")).toBeInTheDocument();
+    expect(within(comparison).getAllByText("Rules engine").length).toBeGreaterThan(0);
+    expect(within(comparison).getByText("No")).toBeInTheDocument();
+    expect(within(comparison).getByText("Yes")).toBeInTheDocument();
+    expect(within(comparison).getByRole("meter", { name: "Rules engine recorded score" })).toHaveAttribute("aria-valuenow", "0.8678");
+    expect(within(comparison).getByRole("meter", { name: "ML model: risk-model recorded score" })).toHaveAttribute("aria-valuenow", "0.0722");
+    expect(screen.queryByLabelText("Score details raw JSON")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText(/Technical evidence.*Score details/));
+    expect(await screen.findByLabelText("Score details raw JSON")).toHaveTextContent('"decisionDisagreement": false');
+  });
+
+  it("keeps read-only alert review full-width while preserving the decision permission notice", async () => {
+    const apiClient = {
+      getAlert: vi.fn().mockResolvedValue({
+        ...alertDetails("alert-read-only", "Read-only investigation"),
+        scoreDetails: shadowScoreDetails()
+      }),
+      getAssistantSummary: vi.fn().mockResolvedValue(summary("summary-read-only"))
+    };
+    render(page({ alertId: "alert-read-only", apiClient, sessionValue: readOnlySession() }));
+
+    await screen.findByText("Read-only investigation");
+    expect(document.querySelector(".investigationLayout")).toHaveAttribute("data-layout", "full-width");
+    expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("href", "#alert-review");
+    expect(screen.getByText("Insufficient permission")).toBeInTheDocument();
+    expect(screen.getByText("This action requires submit analyst decision in the active analyst session.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Review access" }).closest("section")).toHaveAttribute("id", "alert-review");
+    expect(screen.getByRole("heading", { name: "Review access" }).closest(".detailsMain")).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Alert decision actions" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("meter", { name: "Rules engine recorded score" })).toHaveAttribute("aria-valuenow", "0.8678");
+  });
+
+  it("keeps the opsadmin decision capability available in the actionable rail", async () => {
+    const apiClient = {
+      getAlert: vi.fn().mockResolvedValue(alertDetails("alert-opsadmin", "Opsadmin review")),
+      getAssistantSummary: vi.fn().mockResolvedValue(summary("summary-opsadmin")),
+      submitAnalystDecision: vi.fn().mockResolvedValue({ resultingStatus: "RESOLVED" })
+    };
+    const opsadminSession = normalizeSession({ userId: "opsadmin", roles: ["FRAUD_OPS_ADMIN"] });
+    expect(opsadminSession.authorities).toContain("alert:read");
+    expect(opsadminSession.authorities).toContain("alert:decision:submit");
+    render(page({ alertId: "alert-opsadmin", apiClient, sessionValue: opsadminSession }));
+
+    await screen.findByText("Opsadmin review");
+    expect(document.querySelector(".investigationLayout")).toHaveAttribute("data-layout", "decision-rail");
+    expect(screen.getByRole("button", { name: "Submit decision" })).toBeInTheDocument();
   });
 
   it("ignores stale alert detail response after alertId changes", async () => {
@@ -394,6 +457,34 @@ function alertDetails(alertId, alertReason) {
     reasonCodes: [],
     featureSnapshot: {},
     scoreDetails: {}
+  };
+}
+
+function shadowScoreDetails() {
+  return {
+    rulesInputVersion: "v2",
+    baseScore: 0.2,
+    finalScore: 0.8678,
+    riskLevel: "HIGH",
+    mlDiagnostics: {
+      modelMonitoring: {
+        mode: "SHADOW",
+        modelAvailable: true,
+        modelName: "risk-model",
+        modelVersion: "2026.12",
+        finalDecisionSource: "RULE_BASED",
+        ruleBasedScore: 0.8678,
+        ruleBasedRiskLevel: "HIGH",
+        ruleBasedScoreBucket: "0.75-0.90",
+        mlScore: 0.0722,
+        mlRiskLevel: "LOW",
+        mlScoreBucket: "0.00-0.25",
+        scoreDelta: 0.7956,
+        absoluteScoreDelta: 0.7956,
+        decisionDisagreement: false,
+        riskLevelMismatch: true
+      }
+    }
   };
 }
 
