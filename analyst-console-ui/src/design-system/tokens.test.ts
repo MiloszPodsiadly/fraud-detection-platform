@@ -48,6 +48,17 @@ describe("semantic design tokens", () => {
     expect(componentsSource).not.toMatch(directColor);
   });
 
+  it("keeps the institutional accent blue in both themes", () => {
+    const lightBlock = tokensSource.match(/:root,\s*:root\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/)?.[1];
+    const darkBlock = tokensSource.match(/:root\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/)?.[1];
+    if (!lightBlock || !darkBlock) throw new Error("Theme token blocks are missing");
+    for (const [theme, block] of [["light", lightBlock], ["dark", `${lightBlock}\n${darkBlock}`]] as const) {
+      const [red, green, blue] = colorFor("--color-accent", declarations(block));
+      expect(blue, `${theme} accent should be blue-led`).toBeGreaterThan(red);
+      expect(blue, `${theme} accent should be blue-led`).toBeGreaterThan(green);
+    }
+  });
+
   it.each(["light", "dark"] as const)("keeps essential %s text and status pairs at WCAG AA contrast", (theme) => {
     const lightBlock = tokensSource.match(/:root,\s*:root\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/)?.[1];
     const darkBlock = tokensSource.match(/:root\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/)?.[1];

@@ -267,6 +267,7 @@ function OperationalApp() {
       sessionBootstrapPending={sessionBootstrapPending} enabled={Boolean(session?.userId)}>
       <WorkspaceDashboardShell
         workspacePage={workspacePage}
+        workspaceWasExplicit={new URLSearchParams(window.location.search).has("workspace")}
         selectedAlertId={runtimeSelectedAlertId}
         selectedFraudCaseId={runtimeSelectedFraudCaseId}
         selectedSuspiciousTransactionId={runtimeSelectedSuspiciousTransactionId}

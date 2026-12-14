@@ -3,8 +3,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AUTHORITIES, normalizeSession } from "../auth/session.js";
+import { mapOidcProfileToSession } from "../auth/oidcSessionSource.js";
 import { WorkspaceRuntimeProvider } from "./WorkspaceRuntimeProvider.jsx";
 import { useWorkspaceRuntime } from "./useWorkspaceRuntime.js";
+import { authorizedWorkspaceRoutes } from "./WorkspaceDashboardShell.jsx";
+import { WORKSPACE_ROUTE_ENTRIES } from "./WorkspaceRouteRegistry.jsx";
 
 const { createAlertsApiClient } = vi.hoisted(() => ({
   createAlertsApiClient: vi.fn(() => ({ client: true }))
@@ -65,6 +68,34 @@ describe("WorkspaceRuntimeProvider", () => {
       expect(session.authorities).toContain(AUTHORITIES.AUDIT_VERIFY);
       expect(session.authorities).toContain(AUTHORITIES.FRAUD_CASE_UPDATE);
     }
+  });
+
+  it("gives opsadmin access to every workspace and admin action through one trusted group", () => {
+    const session = mapOidcProfileToSession({
+      sub: "opsadmin",
+      groups: ["fraud-ops-admin"]
+    });
+    const { result } = renderHook(() => useWorkspaceRuntime(), {
+      wrapper: ({ children }) => (
+        <WorkspaceRuntimeProvider session={session} authProvider={{ kind: "oidc" }}>
+          {children}
+        </WorkspaceRuntimeProvider>
+      )
+    });
+
+    expect(result.current.canReadOperationsOverview).toBe(true);
+    expect(result.current.canReadTransactions).toBe(true);
+    expect(result.current.canReadAlerts).toBe(true);
+    expect(result.current.canReadSuspiciousTransactions).toBe(true);
+    expect(result.current.canReadFraudCases).toBe(true);
+    expect(result.current.canReadGovernanceAdvisories).toBe(true);
+    expect(result.current.canReadModelGovernance).toBe(true);
+    expect(result.current.canReadPolicyGovernance).toBe(true);
+    expect(result.current.canReadPolicySecurity).toBe(true);
+    expect(authorizedWorkspaceRoutes(WORKSPACE_ROUTE_ENTRIES, result.current).map((route) => route.key))
+      .toEqual(WORKSPACE_ROUTE_ENTRIES.map((route) => route.key));
+    expect(result.current.canRequestEmergencyModelRetirement).toBe(true);
+    expect(result.current.canAuthorizeEmergencyModelRetirement).toBe(true);
   });
 
   it("does not infer fraud feedback access from transaction monitor read", () => {

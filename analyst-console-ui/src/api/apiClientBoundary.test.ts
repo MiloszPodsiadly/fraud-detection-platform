@@ -323,6 +323,9 @@ describe("api client boundary", () => {
     expect(() => runScopeGuard({
       WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES: apiClientBoundaryTest
     }, "runtimeOwnership")).not.toThrow();
+    expect(() => runScopeGuard({
+      WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES: "scripts/check-api-client-scope.mjs"
+    }, "runtimeOwnership")).not.toThrow();
     for (const [changedFilesVariable, version] of [
       ["WORKSPACE_RUNTIME_SCOPE_CHANGED_FILES", "workspaceRuntime"],
       ["WORKSPACE_DETAIL_SCOPE_CHANGED_FILES", "workspaceDetail"],

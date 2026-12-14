@@ -46,11 +46,7 @@ export function useWorkspaceRoute() {
     params.delete("linkedAlertContext");
     params.delete("transactionId");
     params.delete("scoringOccurrenceToken");
-    if (nextPage === "analyst") {
-      params.delete("workspace");
-    } else {
-      params.set("workspace", WORKSPACE_ROUTE_REGISTRY[nextPage].routeValue);
-    }
+    params.set("workspace", WORKSPACE_ROUTE_REGISTRY[nextPage].routeValue);
     pushRoute(params);
     setRoute(readWorkspaceRoute());
   }, []);
@@ -63,6 +59,7 @@ export function useWorkspaceRoute() {
     params.delete("linkedAlertContext");
     params.delete("transactionId");
     params.delete("scoringOccurrenceToken");
+    params.set("workspace", WORKSPACE_ROUTE_REGISTRY.fraudTransaction.routeValue);
     params.set("alertId", alertId);
     pushRoute(params);
     setRoute(readWorkspaceRoute());
@@ -88,6 +85,7 @@ export function useWorkspaceRoute() {
     params.delete("suspiciousTransactionId");
     params.delete("transactionId");
     params.delete("scoringOccurrenceToken");
+    params.set("workspace", WORKSPACE_ROUTE_REGISTRY.analyst.routeValue);
     params.set("fraudCaseId", caseId);
     pushRoute(params);
     setRoute(readWorkspaceRoute());
@@ -165,7 +163,7 @@ export function readWorkspaceRoute(): WorkspaceLocation {
   const matchedWorkspace = matchedRoute?.key || null;
   return {
     workspacePage: selectedSuspiciousTransactionId ? "suspiciousTransactions" : matchedWorkspace || "analyst",
-    invalidWorkspaceRoute: workspace && !matchedWorkspace ? workspace : null,
+    invalidWorkspaceRoute: workspace !== null && !matchedWorkspace ? (workspace || "(empty)") : null,
     selectedAlertId: hasScoredTransactionSelection ? null : params.get("alertId"),
     selectedFraudCaseId: hasScoredTransactionSelection ? null : params.get("fraudCaseId"),
     selectedSuspiciousTransactionId,
@@ -178,7 +176,7 @@ export function readWorkspaceRoute(): WorkspaceLocation {
 
 export function workspaceHref(page: string): string {
   const route = getWorkspaceRoute(page) || WORKSPACE_ROUTE_REGISTRY.analyst;
-  return route.key === "analyst" ? "/" : `/?workspace=${route.routeValue}`;
+  return `/?workspace=${route.routeValue}`;
 }
 
 function pushRoute(params: URLSearchParams): void {

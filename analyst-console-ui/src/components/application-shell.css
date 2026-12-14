@@ -583,17 +583,24 @@
 .publicAuthPage {
   display: flex;
   min-height: 100vh;
+  min-height: 100svh;
   flex-direction: column;
   background:
-    radial-gradient(ellipse at 18% 44%, rgba(var(--rgb-accent), 0.075), transparent 38%),
-    var(--color-canvas);
+    radial-gradient(ellipse at 78% 45%, rgba(var(--rgb-accent), 0.11), transparent 38%),
+    linear-gradient(125deg, #f8fbff 0%, var(--color-canvas) 56%, #eaf1fb 100%);
   color: var(--color-text-primary);
+}
+
+html[data-theme="dark"] .publicAuthPage {
+  background:
+    radial-gradient(ellipse at 76% 45%, rgba(37, 91, 184, 0.25), transparent 42%),
+    linear-gradient(125deg, #07152d 0%, #0c2043 54%, #0c1729 100%);
 }
 
 .publicAuthHeader {
   display: flex;
-  width: min(1280px, calc(100% - 4rem));
-  min-height: 5.25rem;
+  width: min(1440px, calc(100% - 6rem));
+  min-height: 5.5rem;
   align-items: center;
   justify-content: space-between;
   gap: 1.5rem;
@@ -617,9 +624,11 @@
   border-radius: 0.65rem;
   background: var(--color-accent);
   color: var(--color-accent-contrast);
-  font-size: 0.78rem;
-  font-weight: 800;
-  letter-spacing: 0.03em;
+}
+
+.publicAuthBrandMark svg {
+  width: 1.7rem;
+  height: 1.7rem;
 }
 
 .publicAuthBrandCopy strong,
@@ -640,17 +649,19 @@
 
 .publicAuthMain {
   display: grid;
-  width: min(1120px, calc(100% - 4rem));
+  width: min(1440px, calc(100% - 6rem));
   flex: 1;
-  grid-template-columns: minmax(0, 1.08fr) minmax(20rem, 0.82fr);
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
   align-items: center;
-  gap: clamp(2.5rem, 7vw, 6.5rem);
+  gap: clamp(3rem, 6vw, 6.5rem);
   margin: 0 auto;
-  padding: 3.25rem 0 4.5rem;
+  padding: clamp(2rem, 5vh, 4.25rem) 0 clamp(2rem, 4vh, 3.5rem);
 }
 
 .publicAuthIntro {
   min-width: 0;
+  position: relative;
+  z-index: 1;
 }
 
 .publicAuthEyebrow,
@@ -663,54 +674,203 @@
 }
 
 .publicAuthIntro h1 {
-  max-width: 13ch;
+  max-width: 12ch;
   margin: 0;
   color: var(--color-text-primary);
-  font-size: clamp(2.25rem, 4vw, 3.25rem);
-  font-weight: 740;
-  letter-spacing: -0.045em;
-  line-height: 1.08;
+  font-size: clamp(3rem, 5.25vw, 5.25rem);
+  font-weight: 720;
+  letter-spacing: -0.06em;
+  line-height: 0.99;
 }
 
 .publicAuthIntroCopy {
-  max-width: 37rem;
-  margin: 1.15rem 0 0;
+  max-width: 38rem;
+  margin: 1.35rem 0 0;
   color: var(--color-text-secondary);
-  font-size: 1.02rem;
-  line-height: 1.65;
+  font-size: clamp(1rem, 1.25vw, 1.13rem);
+  line-height: 1.7;
 }
 
-.publicAuthIllustration {
-  display: block;
-  width: min(100%, 38rem);
-  height: auto;
-  margin: 2.6rem 0 1.1rem;
+.publicAuthCapabilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 1.15rem;
+  margin: 1.35rem 0 0;
+  padding: 0;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  font-weight: 650;
+  list-style: none;
+}
+
+.publicAuthCapabilities li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.publicAuthCapabilities li::before {
+  width: 0.38rem;
+  height: 0.38rem;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--color-accent);
+  content: "";
+}
+
+.riskGlobe {
+  width: 100%;
+  margin: 0;
   overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
-.publicAuthIllustration path {
+.riskGlobeVisual {
+  position: relative;
+  height: clamp(29rem, 48vw, 39rem);
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 50% 52%, rgba(var(--rgb-accent), 0.14), transparent 49%),
+    radial-gradient(ellipse at 50% 50%, rgba(var(--rgb-accent), 0.055), transparent 68%);
+  cursor: grab;
+  outline: none;
+  touch-action: pan-y;
+}
+
+.riskGlobeVisual:active {
+  cursor: grabbing;
+}
+
+.riskGlobeVisual.isStatic {
+  cursor: default;
+}
+
+.riskGlobeVisual:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: -4px;
+}
+
+.riskGlobeCanvas,
+.riskGlobeFallback {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.riskGlobeCanvas {
+  position: absolute;
+  inset: 0;
+}
+
+.riskGlobeFallback {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
   fill: none;
-  stroke: var(--color-border);
-  stroke-width: 1;
+  stroke: var(--color-accent);
+  stroke-width: 1.1;
+  opacity: 0.78;
   vector-effect: non-scaling-stroke;
 }
 
-.publicAuthIllustration path:first-child {
-  stroke: var(--color-accent);
-  stroke-width: 2;
-  opacity: 0.75;
+.riskGlobeFallback circle:last-child,
+.riskGlobeFallback g circle {
+  fill: var(--color-accent);
+  stroke: none;
 }
 
-.publicAuthIllustration circle {
-  fill: var(--color-surface);
-  stroke: var(--color-accent);
-  stroke-width: 2;
-  vector-effect: non-scaling-stroke;
+.riskGlobeAnnotation {
+  position: absolute;
+  top: 0.85rem;
+  left: 0.95rem;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption);
+  font-weight: 700;
+  letter-spacing: 0.035em;
+  text-transform: uppercase;
+}
+
+.riskGlobeAnnotation span:first-child {
+  width: 0.48rem;
+  height: 0.48rem;
+  border-radius: 50%;
+  background: var(--color-accent);
+  box-shadow: 0 0 0.8rem rgba(var(--rgb-accent), 0.45);
+}
+
+.riskGlobeFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-top: 1px solid var(--border-subtle);
+  padding: 0.85rem 0.3rem 0.6rem;
+}
+
+.riskGlobeFooter h2 {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 0.94rem;
+  font-weight: 720;
+  letter-spacing: -0.02em;
+}
+
+.riskGlobeFooter p,
+.riskGlobeKeyboardHint {
+  margin: 0.22rem 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+
+.riskGlobeControls {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0.35rem;
+}
+
+.riskGlobeControl {
+  min-height: 2rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  padding: 0.38rem 0.65rem;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.riskGlobeControl:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.riskGlobeControl:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.riskGlobeControl:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.riskGlobeKeyboardHint {
+  padding: 0 0.3rem 0.35rem;
+  font-size: 0.68rem;
 }
 
 .publicAuthBoundaryNote {
   max-width: 37rem;
-  margin: 0;
+  margin: 1rem 0 0;
   color: var(--color-text-muted);
   font-size: 0.8rem;
   line-height: 1.55;
@@ -718,19 +878,21 @@
 
 .publicAuthCard {
   min-width: 0;
+  max-width: 35rem;
+  margin-top: 1.55rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.75rem;
+  border-radius: 1rem;
   background: var(--color-surface);
-  box-shadow: var(--shadow-raised);
-  padding: clamp(1.5rem, 3vw, 2.4rem);
+  box-shadow: 0 1.4rem 4rem rgba(var(--rgb-shadow), 0.14);
+  padding: clamp(1.25rem, 2.1vw, 1.8rem);
 }
 
 .publicAuthStatusMark {
   display: grid;
-  width: 2.8rem;
-  height: 2.8rem;
+  width: 2.35rem;
+  height: 2.35rem;
   place-items: center;
-  margin: 1.75rem 0 1.1rem;
+  margin: 0.8rem 0 0.85rem;
   border: 1px solid var(--border-accent);
   border-radius: 0.7rem;
   background: var(--surface-accent);
@@ -751,7 +913,7 @@
 .publicAuthCard h2 {
   margin: 0;
   color: var(--color-text-primary);
-  font-size: 1.55rem;
+  font-size: 1.3rem;
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.25;
@@ -766,12 +928,13 @@
 .publicAuthActions {
   display: grid;
   gap: 0.7rem;
-  margin-top: 1.65rem;
+  margin-top: 1.2rem;
 }
 
 .publicAuthPrimaryAction {
   width: 100%;
-  min-height: 2.9rem;
+  min-height: 3.15rem;
+  font-size: 0.96rem;
 }
 
 .publicAuthActions .secondaryButton {
@@ -798,37 +961,82 @@
 }
 
 .publicAuthSecurityNote {
-  margin-top: 1.4rem;
+  margin-top: 1rem;
   border-top: 1px solid var(--border-subtle);
-  padding-top: 1rem;
+  padding-top: 0.8rem;
+}
+
+.publicAuthHero {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  align-items: center;
+  isolation: isolate;
+}
+
+.publicAuthHero::before,
+.publicAuthHero::after {
+  position: absolute;
+  z-index: -1;
+  top: 50%;
+  left: 50%;
+  border: 1px solid rgba(var(--rgb-accent), 0.12);
+  border-radius: 50%;
+  content: "";
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.publicAuthHero::before {
+  width: min(92%, 41rem);
+  aspect-ratio: 1;
+}
+
+.publicAuthHero::after {
+  width: min(76%, 34rem);
+  aspect-ratio: 1;
+  border-color: rgba(var(--rgb-accent), 0.08);
+}
+
+html[data-theme="dark"] .publicAuthCard {
+  border-color: rgba(165, 196, 255, 0.18);
+  background: rgba(16, 30, 52, 0.92);
+  box-shadow: 0 1.5rem 4.5rem rgba(0, 0, 0, 0.32);
 }
 
 @keyframes public-auth-spin {
   to { transform: rotate(360deg); }
 }
 
-@media (max-width: 840px) {
+@media (max-width: 960px) {
   .publicAuthMain {
-    width: min(640px, calc(100% - 3rem));
+    width: min(680px, calc(100% - 3rem));
     grid-template-columns: minmax(0, 1fr);
-    gap: 2rem;
-    padding: 2.5rem 0 3rem;
+    gap: 1.75rem;
+    padding: 2.25rem 0 2.5rem;
   }
 
   .publicAuthIntro h1 {
-    max-width: 16ch;
-    font-size: clamp(2rem, 6vw, 2.7rem);
+    max-width: 12ch;
+    font-size: clamp(2.7rem, 8vw, 4.1rem);
   }
 
-  .publicAuthIllustration {
-    display: none;
+  .riskGlobeVisual {
+    height: clamp(19rem, 66vw, 31rem);
   }
+
+  .riskGlobeFooter {
+    padding-top: 0.75rem;
+  }
+
+  .publicAuthHero::before { width: min(92%, 34rem); }
+  .publicAuthHero::after { width: min(76%, 28rem); }
 }
 
 @media (max-width: 520px) {
   .publicAuthHeader {
-    width: calc(100% - 2rem);
-    min-height: 4.5rem;
+    width: calc(100% - 1.5rem);
+    min-height: 4.25rem;
   }
 
   .publicAuthBrand {
@@ -860,21 +1068,74 @@
   }
 
   .publicAuthMain {
-    width: calc(100% - 2rem);
-    gap: 1.5rem;
-    padding: 2.2rem 0;
+    width: calc(100% - 1.5rem);
+    gap: 1.1rem;
+    padding: 1.65rem 0 1.8rem;
   }
 
   .publicAuthIntro h1 {
-    font-size: 2.1rem;
+    font-size: clamp(2.55rem, 12vw, 3.35rem);
   }
 
   .publicAuthIntroCopy {
-    font-size: 0.92rem;
+    margin-top: 0.9rem;
+    font-size: 0.9rem;
+    line-height: 1.55;
+  }
+
+  .publicAuthCapabilities {
+    gap: 0.45rem 0.8rem;
+    margin-top: 0.9rem;
+    font-size: 0.72rem;
+  }
+
+  .publicAuthBoundaryNote {
+    margin-top: 0.7rem;
+    font-size: 0.72rem;
   }
 
   .publicAuthCard {
-    padding: 1.35rem;
+    margin-top: 1rem;
+    padding: 1rem;
+  }
+
+  .riskGlobeVisual {
+    height: 17rem;
+  }
+
+  .riskGlobeFooter {
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 0.7rem 0.2rem;
+  }
+
+  .riskGlobeControls {
+    width: 100%;
+  }
+
+  .riskGlobeControl {
+    flex: 1 1 auto;
+  }
+
+  .riskGlobeKeyboardHint {
+    padding-right: 0.2rem;
+    padding-left: 0.2rem;
+  }
+}
+
+@media (max-height: 760px) and (min-width: 841px) {
+  .publicAuthHeader { min-height: 4.5rem; }
+  .publicAuthMain { padding-top: 1.4rem; padding-bottom: 1.4rem; }
+  .publicAuthIntro h1 { font-size: clamp(2.7rem, 4.2vw, 4.2rem); }
+  .publicAuthIntroCopy { margin-top: 0.85rem; }
+  .publicAuthCapabilities { margin-top: 0.8rem; }
+  .publicAuthCard { margin-top: 1rem; padding: 1.1rem 1.3rem; }
+  .riskGlobeVisual { height: min(38vw, 30rem); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .riskGlobeControl {
+    transition: none;
   }
 }
 

@@ -1,5 +1,7 @@
 import type { AnalystSession, DemoRole } from "./session.js";
 import { normalizeSession } from "./session.js";
+import { AUTHORITIES } from "./generatedAuthorities.js";
+import { MODEL_POLICY_AUTHORITIES } from "./modelPolicyAuthorities.js";
 import { SESSION_STATES } from "./sessionState.js";
 import type { SessionState } from "./sessionState.js";
 import type { AuthHeaders } from "./authHeaders.js";
@@ -9,6 +11,34 @@ const OIDC_GROUP_ROLE_MAPPING: Readonly<Record<string, DemoRole>> = Object.freez
   "fraud-analyst": "ANALYST",
   "fraud-reviewer": "REVIEWER",
   "fraud-ops-admin": "FRAUD_OPS_ADMIN"
+});
+
+// Signed IdP groups provide UI capability hints. The API remains authoritative for every protected read and mutation.
+const OIDC_GROUP_AUTHORITY_MAPPING: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  "fraud-ops-admin": [
+    ...Object.values(MODEL_POLICY_AUTHORITIES),
+    AUTHORITIES.MODEL_PROMOTION_SCOPE_PRODUCTION,
+    AUTHORITIES.MODEL_PROMOTION_EMERGENCY_REQUEST,
+    AUTHORITIES.MODEL_PROMOTION_EMERGENCY_AUTHORIZE
+  ],
+  "model-policy-reader": [MODEL_POLICY_AUTHORITIES.READ, MODEL_POLICY_AUTHORITIES.AUDIT_READ],
+  "model-policy-author": [MODEL_POLICY_AUTHORITIES.READ, MODEL_POLICY_AUTHORITIES.DIRECTORY_READ,
+    MODEL_POLICY_AUTHORITIES.CREATE, MODEL_POLICY_AUTHORITIES.SUBMIT, MODEL_POLICY_AUTHORITIES.CREDENTIAL_ENROLL],
+  "model-policy-approver": [MODEL_POLICY_AUTHORITIES.READ, MODEL_POLICY_AUTHORITIES.APPROVE,
+    MODEL_POLICY_AUTHORITIES.REJECT, MODEL_POLICY_AUTHORITIES.CREDENTIAL_ENROLL],
+  "model-policy-publisher": [MODEL_POLICY_AUTHORITIES.READ, MODEL_POLICY_AUTHORITIES.PUBLISH_REQUEST],
+  "model-policy-recovery": [MODEL_POLICY_AUTHORITIES.READ, MODEL_POLICY_AUTHORITIES.PUBLICATION_RECOVER],
+  "model-policy-audit-recovery": [MODEL_POLICY_AUTHORITIES.AUDIT_RECOVER],
+  "model-policy-credential-admin": [MODEL_POLICY_AUTHORITIES.CREDENTIAL_ADMIN],
+  "model-policy-credential-incident-revoker": [MODEL_POLICY_AUTHORITIES.CREDENTIAL_INCIDENT_REVOKE],
+  "model-policy-credential-holder": [MODEL_POLICY_AUTHORITIES.CREDENTIAL_ENROLL],
+  "model-policy-production": [MODEL_POLICY_AUTHORITIES.PRODUCTION],
+  "model-policy-trust-requester": [MODEL_POLICY_AUTHORITIES.TRUST_READ, MODEL_POLICY_AUTHORITIES.TRUST_REQUEST],
+  "model-policy-trust-approver": [MODEL_POLICY_AUTHORITIES.TRUST_READ, MODEL_POLICY_AUTHORITIES.TRUST_APPROVE],
+  "model-promotion-emergency-requester": [AUTHORITIES.MODEL_PROMOTION_EMERGENCY_REQUEST],
+  "model-promotion-emergency-authorizer": [AUTHORITIES.MODEL_PROMOTION_EMERGENCY_AUTHORIZE],
+  "model-promotion-retirement-operator": [AUTHORITIES.MODEL_PROMOTION_RETIRE],
+  "model-promotion-production": [AUTHORITIES.MODEL_PROMOTION_SCOPE_PRODUCTION]
 });
 
 export interface OidcProfile extends Record<string, unknown> {
@@ -112,7 +142,7 @@ export function mapOidcProfileToSession(profile: OidcProfile = {}): AnalystSessi
     issuer: profile.iss || "",
     subject: profile.sub || "",
     roles: resolveRoles(profile),
-    extraAuthorities: profile.authorities || []
+    extraAuthorities: resolveExtraAuthorities(profile)
   });
 }
 
@@ -175,6 +205,16 @@ function resolveRolesFromGroups(groups: unknown): DemoRole[] {
     const role = OIDC_GROUP_ROLE_MAPPING[String(group).trim()];
     return role ? [role] : [];
   });
+}
+
+function resolveExtraAuthorities(profile: OidcProfile): string[] {
+  const claimed = Array.isArray(profile.authorities)
+    ? profile.authorities.map(String)
+    : typeof profile.authorities === "string" ? profile.authorities.split(",") : [];
+  const fromGroups = Array.isArray(profile.groups)
+    ? profile.groups.flatMap((group) => OIDC_GROUP_AUTHORITY_MAPPING[String(group).trim()] || [])
+    : [];
+  return [...new Set([...claimed, ...fromGroups].map((authority) => authority.trim()).filter(Boolean))];
 }
 
 function normalizeExpiresAt(expiresAt: unknown): string | null {

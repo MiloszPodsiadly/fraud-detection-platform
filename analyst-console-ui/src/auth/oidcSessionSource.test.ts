@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { AUTHORITIES } from "./session.js";
+import { MODEL_POLICY_AUTHORITIES } from "./modelPolicyAuthorities.js";
 import { SESSION_STATES } from "./sessionState.js";
 import {
   createOidcSessionSource,
@@ -73,6 +75,23 @@ describe("oidcSessionSource", () => {
       roles: ["REVIEWER"]
     });
     expect(snapshot.state.status).toBe(SESSION_STATES.AUTHENTICATED);
+  });
+
+  it("maps the signed opsadmin group to every UI capability hint", () => {
+    const snapshot = snapshotFromOidcUser({
+      access_token: "token-admin",
+      profile: {
+        sub: "opsadmin",
+        groups: ["fraud-ops-admin", "unknown-group"]
+      }
+    });
+
+    expect(snapshot.session.roles).toEqual(["FRAUD_OPS_ADMIN"]);
+    expect(snapshot.session.authorities).toEqual(expect.arrayContaining(Object.values(MODEL_POLICY_AUTHORITIES)));
+    expect(snapshot.session.authorities).toContain(AUTHORITIES.FRAUD_CASE_UPDATE);
+    expect(snapshot.session.authorities).toContain(AUTHORITIES.MODEL_PROMOTION_SCOPE_PRODUCTION);
+    expect(snapshot.session.authorities).toContain(AUTHORITIES.MODEL_PROMOTION_EMERGENCY_REQUEST);
+    expect(snapshot.session.authorities).toContain(AUTHORITIES.MODEL_PROMOTION_EMERGENCY_AUTHORIZE);
   });
 
   it("marks expired users from the provider snapshot before the UI reaches the API", async () => {

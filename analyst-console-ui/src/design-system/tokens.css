@@ -1,10 +1,25 @@
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
-  font-family: "Aptos", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font-family-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  --rgb-canvas: 244, 246, 248;
+  --font-family-sans: "Aptos", "Segoe UI", system-ui, sans-serif;
+  --font-family-mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  --font-size-caption: 0.75rem;
+  --font-size-body: 0.9375rem;
+  --font-size-title: 1.25rem;
+  --line-height-body: 1.5;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --radius-control: 0.55rem;
+  --radius-panel: 0.8rem;
+  --radius-feature: 1.1rem;
+  --rgb-canvas: 243, 246, 251;
   --rgb-surface: 255, 255, 255;
   --rgb-surface-muted: 241, 244, 247;
   --rgb-surface-warm: 248, 249, 250;
@@ -82,6 +97,7 @@
   --chart-critical: #b42330;
   --chart-diagnostic: #2459be;
   --chart-shadow: #0f766e;
+  --chart-secondary-blue: #5276e8;
 }
 
 :root[data-theme="dark"] {
@@ -93,9 +109,9 @@
   --rgb-ink: 232, 238, 244;
   --rgb-ink-soft: 154, 171, 188;
   --rgb-border: 44, 60, 75;
-  --rgb-accent: 57, 191, 174;
-  --rgb-accent-deep: 76, 207, 190;
-  --rgb-accent-contrast: 7, 37, 34;
+  --rgb-accent: 107, 157, 255;
+  --rgb-accent-deep: 137, 178, 255;
+  --rgb-accent-contrast: 8, 25, 53;
   --rgb-positive: 116, 208, 164;
   --rgb-positive-soft: 91, 178, 137;
   --rgb-warning: 245, 194, 104;
@@ -107,8 +123,8 @@
   --rgb-diagnostic: 102, 202, 190;
   --rgb-neutral: 154, 171, 188;
   --rgb-risk-high: 233, 154, 118;
-  --rgb-navy: 232, 238, 244;
-  --rgb-cyan: 102, 202, 190;
+  --rgb-navy: 12, 31, 62;
+  --rgb-cyan: 112, 190, 255;
   --rgb-shadow: 0, 0, 0;
 
   --color-text-secondary: #c1ccd7;
@@ -136,6 +152,7 @@
   --chart-critical: #ff7d89;
   --chart-diagnostic: #85beeb;
   --chart-shadow: #66cabe;
+  --chart-secondary-blue: #91acff;
 }
 
 html {

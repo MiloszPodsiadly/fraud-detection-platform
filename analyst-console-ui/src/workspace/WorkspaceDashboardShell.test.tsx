@@ -17,11 +17,55 @@ const shadowPageSource = readFileSync(resolve(dirname(fileURLToPath(import.meta.
 
 describe("WorkspaceDashboardShell composition", () => {
   it("renders the active workspace through WorkspaceRouteRegistry", () => {
-    expect(shellSource).toContain("resolveWorkspaceRouteResult(workspacePage)");
+    expect(shellSource).toContain("const homeRoute = authorizedRoutes.find((route) => route.key === \"operationsOverview\")");
     expect(shellSource).toContain("const ActiveWorkspaceRuntime = activeRoute.Runtime");
     expect(shellSource).toContain("<ActiveWorkspaceRuntime");
     expect(shellSource).toContain("const authorizedRoutes = authorizedWorkspaceRoutes(WORKSPACE_ROUTE_ENTRIES");
+    expect(shellSource).toContain("routeAccessDenied");
     expect(shellSource).toContain("workspaceRoutes={authorizedRoutes}");
+  });
+
+  it("chooses the authorized overview as the implicit home route", () => {
+    renderWorkspace({
+      workspacePage: "analyst",
+      workspaceWasExplicit: false,
+      capabilities: { canReadOperationsOverview: true, canReadFraudCases: true }
+    });
+
+    expect(screen.getByRole("link", { name: "Operations overview" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("heading", { name: "Operations Overview" })).toBeInTheDocument();
+  });
+
+  it("falls back deterministically to an authorized workspace when overview is unavailable", () => {
+    renderWorkspace({
+      workspacePage: "analyst",
+      workspaceWasExplicit: false,
+      capabilities: { canReadOperationsOverview: false, canReadFraudCases: true }
+    });
+
+    expect(screen.getByRole("link", { name: "Global fraud cases" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("heading", { name: "Fraud Case" })).toBeInTheDocument();
+  });
+
+  it("blocks explicitly requested unauthorized routes before their runtime mounts", () => {
+    const apiClient = apiClientMock();
+    renderWorkspace({
+      workspacePage: "shadowPerformance",
+      workspaceWasExplicit: true,
+      capabilities: { canReadModelGovernance: false, canReadFraudCases: true },
+      apiClient
+    });
+
+    expect(screen.getByRole("heading", { name: "Access denied" })).toBeInTheDocument();
+    expect(apiClient.getCurrentShadowPerformanceSummary).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link", { name: "Model evidence" })).not.toBeInTheDocument();
+  });
+
+  it("does not mount a default runtime when the session has no authorized workspace", () => {
+    renderWorkspace({ workspacePage: "analyst", workspaceWasExplicit: false, capabilities: {} });
+
+    expect(screen.getByRole("heading", { name: "No workspace access" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Transactions" })).not.toBeInTheDocument();
   });
 
   it("delegates refresh behavior to the single refresh contract", () => {
@@ -107,6 +151,7 @@ function renderShadowPerformanceShell() {
     <WorkspaceRuntimeContext.Provider value={runtimeValue(apiClient)}>
       <WorkspaceDashboardShell
         workspacePage="shadowPerformance"
+        workspaceWasExplicit
         selectedAlertId={null}
         selectedFraudCaseId={null}
         selectedSuspiciousTransactionId={null}
@@ -129,6 +174,49 @@ function renderShadowPerformanceShell() {
     </WorkspaceRuntimeContext.Provider>
   );
   return apiClient;
+}
+
+function renderWorkspace({ workspacePage, workspaceWasExplicit, capabilities, apiClient = null }) {
+  const runtime = {
+    ...runtimeValue(apiClient),
+    canReadFraudCases: false,
+    canReadAlerts: false,
+    canReadTransactions: false,
+    canReadSuspiciousTransactions: false,
+    canReadOperationsOverview: false,
+    canReadGovernanceAdvisories: false,
+    canReadModelGovernance: false,
+    canReadPolicyGovernance: false,
+    canReadPolicySecurity: false,
+    ...capabilities
+  };
+
+  return render(
+    <WorkspaceRuntimeContext.Provider value={runtime}>
+      <WorkspaceDashboardShell
+        workspacePage={workspacePage}
+        workspaceWasExplicit={workspaceWasExplicit}
+        selectedAlertId={null}
+        selectedFraudCaseId={null}
+        selectedSuspiciousTransactionId={null}
+        selectedScoredTransactionId={null}
+        selectedScoringOccurrenceToken={null}
+        invalidScoredTransactionSelection={false}
+        selectedLinkedAlertContext={false}
+        clearSelection={vi.fn()}
+        navigateWorkspace={vi.fn()}
+        openAlert={vi.fn()}
+        openSuspiciousLinkedAlertContext={vi.fn()}
+        openFraudCase={vi.fn()}
+        openSuspiciousTransaction={vi.fn()}
+        openScoredTransaction={vi.fn()}
+        invalidWorkspaceRoute={null}
+        sessionState={{ status: "AUTHENTICATED" }}
+        setSessionState={vi.fn()}
+        onSessionChange={vi.fn()}
+      />
+    </WorkspaceRuntimeContext.Provider>
+  );
 }
 
 function apiClientMock() {

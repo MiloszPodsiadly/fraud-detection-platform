@@ -4,8 +4,8 @@ import { AlertsListPage } from "../pages/AlertsListPage.jsx";
 import { ApplicationShell } from "../components/ApplicationShell.js";
 import type { ApplicationShellAuthProvider } from "../components/ApplicationShell.js";
 import { WorkspaceDetailRouter } from "./WorkspaceDetailRouter.jsx";
-import { WORKSPACE_ROUTE_ENTRIES, resolveWorkspaceRouteResult } from "./WorkspaceRouteRegistry.jsx";
-import type { WorkspaceKey, WorkspaceRouteResolution } from "./WorkspaceRouteRegistry.jsx";
+import { WORKSPACE_ROUTE_ENTRIES, WORKSPACE_ROUTE_REGISTRY } from "./WorkspaceRouteRegistry.jsx";
+import type { WorkspaceKey } from "./WorkspaceRouteRegistry.jsx";
 import { useWorkspaceRefreshNotice } from "./useWorkspaceRefreshNotice.js";
 import { useWorkspaceRuntime } from "./useWorkspaceRuntime.js";
 import { createWorkspaceRefreshHandler, shouldBlockDashboardFetch } from "./workspaceRefreshContract.js";
@@ -14,9 +14,11 @@ import type { SessionState } from "../auth/sessionState.js";
 import type { WorkspaceRuntime } from "./WorkspaceRuntimeProvider.js";
 import type { WorkspaceRuntimeResult } from "./workspaceRuntimeResult.js";
 import { normalizeSession } from "../auth/session.js";
+import { AccessDeniedPanel } from "../components/SecurityStatePanels.js";
 
 interface WorkspaceDashboardShellProps {
   workspacePage: WorkspaceKey;
+  workspaceWasExplicit?: boolean;
   selectedAlertId?: string | null;
   selectedFraudCaseId?: string | null;
   selectedSuspiciousTransactionId?: string | null;
@@ -40,6 +42,7 @@ interface WorkspaceDashboardShellProps {
 
 export function WorkspaceDashboardShell({
   workspacePage,
+  workspaceWasExplicit = false,
   selectedAlertId,
   selectedFraudCaseId,
   selectedSuspiciousTransactionId,
@@ -75,11 +78,6 @@ export function WorkspaceDashboardShell({
     canReadPolicySecurity,
     runtimeStatus
   } = useWorkspaceRuntime();
-  const resolvedRoute = resolveWorkspaceRouteResult(workspacePage);
-  const activeRoute = resolvedRoute.route;
-  const ActiveWorkspaceRuntime = activeRoute.Runtime;
-  const { refreshNotice, consumeRefreshResult } = useWorkspaceRefreshNotice(activeRoute.key);
-  const sharedWorkspaceReadsEnabled = runtimeStatus === "ready" && !shouldBlockDashboardFetch(sessionState);
   const authorizedRoutes = authorizedWorkspaceRoutes(WORKSPACE_ROUTE_ENTRIES, {
     canReadFraudCases,
     canReadAlerts,
@@ -91,6 +89,67 @@ export function WorkspaceDashboardShell({
     canReadPolicyGovernance,
     canReadPolicySecurity
   });
+  const homeRoute = authorizedRoutes.find((route) => route.key === "operationsOverview") ?? authorizedRoutes[0] ?? null;
+  const detailRouteKey = selectedSuspiciousTransactionId
+    ? "suspiciousTransactions"
+    : selectedScoredTransactionId || invalidScoredTransactionSelection
+      ? "transactionScoring"
+      : selectedAlertId
+        ? "fraudTransaction"
+        : selectedFraudCaseId
+          ? "analyst"
+          : null;
+  const hasDetailIntent = Boolean(selectedAlertId || selectedFraudCaseId || selectedSuspiciousTransactionId
+    || selectedScoredTransactionId || invalidScoredTransactionSelection || selectedLinkedAlertContext);
+  const explicitRouteIsValid = workspaceWasExplicit && !invalidWorkspaceRoute;
+  const activeRouteKey = explicitRouteIsValid
+    ? workspacePage
+    : detailRouteKey ?? homeRoute?.key ?? "operationsOverview";
+  const activeRoute = WORKSPACE_ROUTE_REGISTRY[activeRouteKey];
+  const ActiveWorkspaceRuntime = activeRoute.Runtime;
+  const { refreshNotice, consumeRefreshResult } = useWorkspaceRefreshNotice(activeRoute.key);
+  const sharedWorkspaceReadsEnabled = runtimeStatus === "ready" && !shouldBlockDashboardFetch(sessionState);
+  const routeIsAuthorized = authorizedRoutes.some((route) => route.key === activeRoute.key);
+  const detailsAreAuthorized = (!selectedAlertId || canReadAlerts === true)
+    && (!selectedFraudCaseId || canReadFraudCases === true)
+    && (!selectedSuspiciousTransactionId || canReadSuspiciousTransactions === true)
+    && (!(selectedScoredTransactionId || invalidScoredTransactionSelection) || canReadTransactions === true)
+    && (!selectedLinkedAlertContext || canReadAlerts === true);
+  const noDefaultWorkspaceAvailable = !hasDetailIntent && !homeRoute;
+  const routeAccessDenied = ((explicitRouteIsValid || hasDetailIntent) && !routeIsAuthorized)
+    || !detailsAreAuthorized
+    || noDefaultWorkspaceAvailable;
+  const homeWorkspace = homeRoute?.key ?? activeRoute.key;
+  const routeFallbackNotice = invalidWorkspaceRoute
+    ? `Unknown workspace route "${invalidWorkspaceRoute}"; showing ${activeRoute.label} workspace.`
+    : null;
+
+  const frame = (content: ReactNode) => (
+    <ApplicationShell
+      workspacePage={activeRoute.key}
+      homeWorkspace={homeWorkspace}
+      workspaceRoutes={authorizedRoutes}
+      onWorkspaceChange={navigateWorkspace}
+      detailTitle={detailTitle}
+      session={session ?? normalizeSession({})}
+      sessionState={sessionState}
+      authProvider={toApplicationShellAuthProvider(authProvider)}
+      onSessionChange={onSessionChange}
+    >
+      {content}
+    </ApplicationShell>
+  );
+
+  if (routeAccessDenied) {
+    const message = noDefaultWorkspaceAvailable
+      ? <div className="statePanel securityStatePanel accessDeniedPanel">
+        <span className="securityStateIcon">!</span>
+        <h3>No workspace access</h3>
+        <p>Your current session does not include read access to an available workspace.</p>
+      </div>
+      : <AccessDeniedPanel />;
+    return frame(message);
+  }
 
   function closeSelection() {
     clearSelection();
@@ -115,20 +174,6 @@ export function WorkspaceDashboardShell({
         error,
         refreshWorkspace
       }: WorkspaceRuntimeResult) => {
-        const frame = (content: ReactNode) => (
-          <ApplicationShell
-            workspacePage={activeRoute.key}
-            workspaceRoutes={authorizedRoutes}
-            onWorkspaceChange={navigateWorkspace}
-            detailTitle={detailTitle}
-            session={session ?? normalizeSession({})}
-            sessionState={sessionState}
-            authProvider={toApplicationShellAuthProvider(authProvider)}
-            onSessionChange={onSessionChange}
-          >
-            {content}
-          </ApplicationShell>
-        );
         const refreshDashboard = createWorkspaceRefreshHandler({
           sessionState,
           sharedWorkspaceReadsEnabled: false,
@@ -138,10 +183,6 @@ export function WorkspaceDashboardShell({
         const refreshDashboardWithNotice = () => {
           return consumeRefreshResult(refreshDashboard());
         };
-        const routeFallbackNotice = fallbackNoticeFor({
-          invalidWorkspaceRoute,
-          resolvedRoute
-        });
         if ((selectedAlertId || selectedFraudCaseId || selectedLinkedAlertContext
           || selectedScoredTransactionId || invalidScoredTransactionSelection) && apiClient) {
           return frame(
@@ -187,19 +228,6 @@ export function WorkspaceDashboardShell({
       }}
     </ActiveWorkspaceRuntime>
   );
-}
-
-interface FallbackNoticeInput {
-  invalidWorkspaceRoute?: string | null;
-  resolvedRoute: WorkspaceRouteResolution;
-}
-
-function fallbackNoticeFor({ invalidWorkspaceRoute, resolvedRoute }: FallbackNoticeInput): string | null {
-  const requestedKey = invalidWorkspaceRoute || (resolvedRoute.wasInvalid ? resolvedRoute.requestedKey : null);
-  if (!requestedKey) {
-    return null;
-  }
-  return `Unknown workspace route "${requestedKey}"; showing ${resolvedRoute.route.label} workspace.`;
 }
 
 export type WorkspaceVisibilityCapabilities = Partial<Pick<WorkspaceRuntime,

@@ -24,6 +24,10 @@ const {
   getSuspiciousTransactionLinkedAlertContext,
   getCurrentShadowPerformanceSummary,
   getCurrentModelCard,
+  getOperationsTransactionAnalytics,
+  getOperationsAlertAnalytics,
+  getOperationsSuspiciousSignalAnalytics,
+  getOperationsFraudCaseLifecycleAnalytics,
   createAlertsApiClient
 } = vi.hoisted(() => {
   const listAlerts = vi.fn();
@@ -41,6 +45,10 @@ const {
   const getSuspiciousTransactionLinkedAlertContext = vi.fn();
   const getCurrentShadowPerformanceSummary = vi.fn();
   const getCurrentModelCard = vi.fn();
+  const getOperationsTransactionAnalytics = vi.fn();
+  const getOperationsAlertAnalytics = vi.fn();
+  const getOperationsSuspiciousSignalAnalytics = vi.fn();
+  const getOperationsFraudCaseLifecycleAnalytics = vi.fn();
   return {
     callbackPath: { value: true },
     completeLoginCallback: vi.fn(),
@@ -81,6 +89,10 @@ const {
     getSuspiciousTransactionLinkedAlertContext,
     getCurrentShadowPerformanceSummary,
     getCurrentModelCard,
+    getOperationsTransactionAnalytics,
+    getOperationsAlertAnalytics,
+    getOperationsSuspiciousSignalAnalytics,
+    getOperationsFraudCaseLifecycleAnalytics,
     createAlertsApiClient: vi.fn(() => ({
       listAlerts,
       listFraudCaseWorkQueue,
@@ -94,6 +106,10 @@ const {
       getSuspiciousTransactionLinkedAlertContext,
       getCurrentShadowPerformanceSummary,
       getCurrentModelCard,
+      getOperationsTransactionAnalytics,
+      getOperationsAlertAnalytics,
+      getOperationsSuspiciousSignalAnalytics,
+      getOperationsFraudCaseLifecycleAnalytics,
       getGovernanceAdvisoryAudit: vi.fn(),
       getAlert,
       getAssistantSummary,
@@ -121,6 +137,10 @@ vi.mock("./api/alertsApi.js", () => ({
   getSuspiciousTransaction,
   getSuspiciousTransactionLinkedAlertContext,
   getCurrentShadowPerformanceSummary,
+  getOperationsTransactionAnalytics,
+  getOperationsAlertAnalytics,
+  getOperationsSuspiciousSignalAnalytics,
+  getOperationsFraudCaseLifecycleAnalytics,
   getGovernanceAdvisoryAudit: vi.fn(),
   getAssistantSummary,
   getFraudCase,
@@ -149,11 +169,15 @@ import { normalizeSession } from "./auth/session.js";
 describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    window.history.replaceState({}, "", "/");
+    window.history.replaceState({}, "", "/?workspace=analyst");
     callbackPath.value = true;
     refreshSession.mockResolvedValue({ userId: "", roles: [], extraAuthorities: [], authorities: [] });
     listFraudCaseWorkQueue.mockResolvedValue({ content: [], size: 20, hasNext: false, nextCursor: null, sort: "createdAt,desc" });
     getFraudCaseWorkQueueSummary.mockResolvedValue(summary(0));
+    getOperationsTransactionAnalytics.mockResolvedValue(null);
+    getOperationsAlertAnalytics.mockResolvedValue(null);
+    getOperationsSuspiciousSignalAnalytics.mockResolvedValue(null);
+    getOperationsFraudCaseLifecycleAnalytics.mockResolvedValue(null);
     getAlert.mockResolvedValue(alertDetails("alert-stable"));
     getAssistantSummary.mockResolvedValue({ summary: "Assistant summary" });
     getFraudCase.mockResolvedValue(fraudCaseDetails("case-stable"));
@@ -413,6 +437,25 @@ describe("App", () => {
     expect(listScoredTransactions).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
     expect(screen.queryByText("Loading session state...")).not.toBeInTheDocument();
+  });
+
+  it("opens the authorized operations overview at the implicit home URL", async () => {
+    callbackPath.value = false;
+    window.history.replaceState({}, "", "/");
+    refreshSession.mockResolvedValue(authenticatedSession());
+    providerState.value = {
+      ...providerState.value,
+      getSessionState: () => ({ status: "authenticated" }),
+      getRequestHeaders: () => ({ Authorization: "Bearer token-1" })
+    };
+
+    render(<App />);
+
+    expect(await screen.findByRole("link", { name: "Operations overview" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("heading", { name: "Operations Overview" })).toBeInTheDocument();
+    await waitFor(() => expect(getOperationsTransactionAnalytics).toHaveBeenCalledTimes(1));
+    expect(getFraudCaseWorkQueueSummary).not.toHaveBeenCalled();
+    expect(listFraudCaseWorkQueue).not.toHaveBeenCalled();
   });
 
   it("creates the api client only after bootstrap supplies current auth material for the same identity", async () => {
@@ -808,7 +851,7 @@ describe("App", () => {
     await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("link", { name: "Transactions" }));
 
-    expect(await screen.findByText("txn-visible")).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: /txn-visible/ })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Session required" })).not.toBeInTheDocument();
   });
 
@@ -826,7 +869,7 @@ describe("App", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("txn-visible")).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: /txn-visible/ })).toBeInTheDocument();
     expect(getFraudCaseWorkQueueSummary).not.toHaveBeenCalled();
     expect(listFraudCaseWorkQueue).not.toHaveBeenCalled();
   });
@@ -845,7 +888,7 @@ describe("App", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("txn-visible")).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: /txn-visible/ })).toBeInTheDocument();
     expect(getFraudCaseWorkQueueSummary).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("link", { name: "Global fraud cases" }));
@@ -871,7 +914,7 @@ describe("App", () => {
     await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1));
     expect(listFraudCaseWorkQueue).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("link", { name: "Transactions" }));
-    expect(await screen.findByText("txn-visible")).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: /txn-visible/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 
     await waitFor(() => expect(transactionStreamRequestCount()).toBe(2));
@@ -893,9 +936,9 @@ describe("App", () => {
 
     await waitFor(() => expect(getFraudCaseWorkQueueSummary).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("link", { name: "Transactions" }));
-    expect(await screen.findByText("txn-visible")).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: /txn-visible/ })).toBeInTheDocument();
 
-    window.history.pushState({}, "", "/");
+    window.history.pushState({}, "", "/?workspace=analyst");
     window.dispatchEvent(new PopStateEvent("popstate"));
 
     expect(await screen.findByRole("heading", { name: "Fraud Case Work Queue" })).toBeInTheDocument();
@@ -924,11 +967,11 @@ describe("App", () => {
     await waitFor(() => expect(transactionStreamRequestCount()).toBe(2));
 
     secondTransactions.resolve(transactionPage("txn-new"));
-    await screen.findByText("txn-new");
+    await screen.findByRole("row", { name: /txn-new/ });
 
     firstTransactions.resolve(transactionPage("txn-old"));
-    await waitFor(() => expect(screen.queryByText("txn-old")).not.toBeInTheDocument());
-    expect(screen.getByText("txn-new")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("row", { name: /txn-old/ })).not.toBeInTheDocument());
+    expect(screen.getByRole("row", { name: /txn-new/ })).toBeInTheDocument();
   });
 
   it("does not show a stale transaction stream error after a newer request succeeds", async () => {
@@ -954,11 +997,11 @@ describe("App", () => {
     await waitFor(() => expect(transactionStreamRequestCount()).toBe(2));
 
     secondTransactions.resolve(transactionPage("txn-new"));
-    await screen.findByText("txn-new");
+    await screen.findByRole("row", { name: /txn-new/ });
 
     firstTransactions.reject(new Error("old request failed"));
     await waitFor(() => expect(screen.queryByText("Unable to load dashboard data")).not.toBeInTheDocument());
-    expect(screen.getByText("txn-new")).toBeInTheDocument();
+    expect(screen.getByRole("row", { name: /txn-new/ })).toBeInTheDocument();
   });
 });
 

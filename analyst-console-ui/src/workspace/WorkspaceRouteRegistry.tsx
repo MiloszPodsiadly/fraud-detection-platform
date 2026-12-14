@@ -57,7 +57,7 @@ export const WORKSPACE_ROUTE_REGISTRY = Object.freeze({
     label: "Fraud Case",
     navigationLabel: "Global fraud cases",
     routeValue: "analyst",
-    href: "/",
+    href: "?workspace=analyst",
     capabilityKey: "canReadFraudCases",
     heading: Object.freeze({ label: "Fraud Case Work Queue" }),
     Runtime: AnalystWorkspaceRuntime

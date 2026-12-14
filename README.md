@@ -301,7 +301,7 @@ Local Keycloak users for the analyst console and model-policy workflow:
 | `readonly` | `readonly` | `READ_ONLY_ANALYST` |
 | `analyst` | `analyst` | `ANALYST` |
 | `reviewer` | `reviewer` | `REVIEWER`, `model-policy-credential-holder` |
-| `opsadmin` | `opsadmin` | `FRAUD_OPS_ADMIN`, `model-policy-credential-holder` |
+| `opsadmin` | `opsadmin` | `FRAUD_OPS_ADMIN`, `model-policy-reader`, `model-policy-credential-holder` |
 | `policy-author` | `policy-author` | `model-policy-author` |
 | `policy-approver` | `policy-approver` | `model-policy-approver` |
 | `policy-requester` | `policy-requester` | `model-policy-publisher` |
