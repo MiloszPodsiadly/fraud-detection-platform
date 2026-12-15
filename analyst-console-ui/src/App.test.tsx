@@ -147,6 +147,10 @@ vi.mock("./api/alertsApi.js", () => ({
   recordGovernanceAdvisoryAudit: vi.fn()
 }));
 
+vi.mock("./operationsAnalytics/OperationsEChart.js", () => ({
+  OperationsEChart: ({ label }: { label: string }) => <div role="img" aria-label={label} />
+}));
+
 vi.mock("./auth/authProvider.js", () => ({
   getConfiguredAuthProvider: () => providerState.value,
   DEMO_PROVIDER_FALLBACK: {
