@@ -28,8 +28,24 @@ public record GovernanceAdvisoryAnalyticsResponse(
         Map<GovernanceAdvisoryLifecycleStatus, Integer> lifecycleDistribution,
 
         @JsonProperty("review_timeliness")
-        ReviewTimeliness reviewTimeliness
+        ReviewTimeliness reviewTimeliness,
+
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("reporting_metadata")
+        ReportingMetadata reportingMetadata
 ) {
+    public GovernanceAdvisoryAnalyticsResponse(
+            String status,
+            String reason,
+            Window window,
+            Totals totals,
+            Map<GovernanceAuditDecision, Integer> decisionDistribution,
+            Map<GovernanceAdvisoryLifecycleStatus, Integer> lifecycleDistribution,
+            ReviewTimeliness reviewTimeliness
+    ) {
+        this(status, reason, window, totals, decisionDistribution, lifecycleDistribution, reviewTimeliness, null);
+    }
+
     public static GovernanceAdvisoryAnalyticsResponse empty(String status, Instant from, Instant to, int days) {
         return new GovernanceAdvisoryAnalyticsResponse(
                 status,
@@ -38,7 +54,8 @@ public record GovernanceAdvisoryAnalyticsResponse(
                 new Totals(0, 0, 0),
                 emptyDecisionDistribution(),
                 emptyLifecycleDistribution(),
-                new ReviewTimeliness("LOW_CONFIDENCE", 0.0, 0.0)
+                new ReviewTimeliness("LOW_CONFIDENCE", 0.0, 0.0),
+                null
         );
     }
 
@@ -50,7 +67,21 @@ public record GovernanceAdvisoryAnalyticsResponse(
                 totals,
                 decisionDistribution,
                 lifecycleDistribution,
-                reviewTimeliness
+                reviewTimeliness,
+                reportingMetadata
+        );
+    }
+
+    public GovernanceAdvisoryAnalyticsResponse withReportingMetadata(ReportingMetadata metadata) {
+        return new GovernanceAdvisoryAnalyticsResponse(
+                status,
+                reason,
+                window,
+                totals,
+                decisionDistribution,
+                lifecycleDistribution,
+                reviewTimeliness,
+                metadata
         );
     }
 
@@ -112,6 +143,33 @@ public record GovernanceAdvisoryAnalyticsResponse(
 
             @JsonProperty("time_to_first_review_p95_minutes")
             double timeToFirstReviewP95Minutes
+    ) {
+    }
+
+    public record ReportingMetadata(
+            @JsonProperty("generated_at")
+            Instant generatedAt,
+
+            @JsonProperty("advisory_sample_count")
+            int advisorySampleCount,
+
+            @JsonProperty("audit_sample_count")
+            int auditSampleCount,
+
+            @JsonProperty("review_timeliness_sample_count")
+            int reviewTimelinessSampleCount,
+
+            @JsonProperty("interval_semantics")
+            String intervalSemantics,
+
+            @JsonProperty("display_timezone")
+            String displayTimezone,
+
+            @JsonProperty("source_freshness")
+            String sourceFreshness,
+
+            @JsonProperty("freshness_reason_code")
+            String freshnessReasonCode
     ) {
     }
 }

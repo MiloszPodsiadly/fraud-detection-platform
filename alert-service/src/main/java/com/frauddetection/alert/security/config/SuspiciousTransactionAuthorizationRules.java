@@ -12,6 +12,8 @@ class SuspiciousTransactionAuthorizationRules implements EndpointAuthorizationRu
 
     public void configure(AuthorizeHttpRequestsConfigurer<HttpSecurity>.AuthorizationManagerRequestMatcherRegistry authorize) {
         authorize
+                .requestMatchers(HttpMethod.GET, "/api/v1/operations/analytics/suspicious-signals")
+                .hasAuthority(AnalystAuthority.SUSPICIOUS_TRANSACTION_READ)
                 .requestMatchers(HttpMethod.GET, "/internal/suspicious-transactions")
                 .hasAuthority(AnalystAuthority.SUSPICIOUS_TRANSACTION_READ)
                 .requestMatchers(HttpMethod.GET, "/internal/suspicious-transactions/summary")

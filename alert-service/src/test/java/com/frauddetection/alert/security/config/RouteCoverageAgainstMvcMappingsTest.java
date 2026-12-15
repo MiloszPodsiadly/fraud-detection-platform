@@ -29,7 +29,9 @@ import com.frauddetection.alert.controller.FraudCaseController;
 import com.frauddetection.alert.controller.FraudCaseEvidenceSummaryController;
 import com.frauddetection.alert.controller.FraudCaseEvidenceTimelineController;
 import com.frauddetection.alert.controller.FraudCaseWorkQueueSummaryController;
+import com.frauddetection.alert.controller.OperationsAnalyticsController;
 import com.frauddetection.alert.controller.ScoredTransactionController;
+import com.frauddetection.alert.analytics.OperationsAnalyticsService;
 import com.frauddetection.alert.exception.AlertServiceExceptionHandler;
 import com.frauddetection.alert.feedback.FraudFeedbackController;
 import com.frauddetection.alert.feedback.FraudFeedbackService;
@@ -149,6 +151,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         FraudCaseEvidenceSummaryController.class,
         FraudCaseEvidenceTimelineController.class,
         FraudCaseWorkQueueSummaryController.class,
+        OperationsAnalyticsController.class,
         ScoredTransactionController.class,
         FraudFeedbackController.class,
         EngineIntelligenceFeedbackController.class,
@@ -226,6 +229,9 @@ class RouteCoverageAgainstMvcMappingsTest {
 
     @MockitoBean
     private TransactionMonitoringUseCase transactionMonitoringUseCase;
+
+    @MockitoBean
+    private OperationsAnalyticsService operationsAnalyticsService;
 
     @MockitoBean
     private EngineIntelligenceReadService engineIntelligenceReadService;

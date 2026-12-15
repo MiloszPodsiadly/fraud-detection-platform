@@ -19,12 +19,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Semaphore;
 import java.util.stream.Collectors;
 
 @Service
 public class GovernanceAdvisoryAnalyticsService {
 
     private static final int ADVISORY_WINDOW_LIMIT = 100;
+    private static final int HARD_MAX_AUDIT_EVENTS = 10_000;
+    private static final int MAX_CONCURRENT_ANALYTICS_REQUESTS = 4;
     private static final int LOW_CONFIDENCE_SAMPLE_THRESHOLD = 5;
 
     private final GovernanceAuditRepository auditRepository;
@@ -33,6 +36,7 @@ public class GovernanceAdvisoryAnalyticsService {
     private final AlertServiceMetrics metrics;
     private final Clock clock;
     private final int maxAuditEvents;
+    private final Semaphore analyticsPermits;
 
     @Autowired
     public GovernanceAdvisoryAnalyticsService(
@@ -42,7 +46,8 @@ public class GovernanceAdvisoryAnalyticsService {
             AlertServiceMetrics metrics,
             @Value("${app.governance.audit.analytics-max-audit-events:10000}") int maxAuditEvents
     ) {
-        this(auditRepository, advisoryClient, lifecycleService, metrics, Clock.systemUTC(), maxAuditEvents);
+        this(auditRepository, advisoryClient, lifecycleService, metrics, Clock.systemUTC(), maxAuditEvents,
+                MAX_CONCURRENT_ANALYTICS_REQUESTS);
     }
 
     GovernanceAdvisoryAnalyticsService(
@@ -53,12 +58,31 @@ public class GovernanceAdvisoryAnalyticsService {
             Clock clock,
             int maxAuditEvents
     ) {
+        this(auditRepository, advisoryClient, lifecycleService, metrics, clock, maxAuditEvents,
+                MAX_CONCURRENT_ANALYTICS_REQUESTS);
+    }
+
+    GovernanceAdvisoryAnalyticsService(
+            GovernanceAuditRepository auditRepository,
+            GovernanceAdvisoryClient advisoryClient,
+            GovernanceAdvisoryLifecycleService lifecycleService,
+            AlertServiceMetrics metrics,
+            Clock clock,
+            int maxAuditEvents,
+            int maxConcurrentAnalyticsRequests
+    ) {
         this.auditRepository = auditRepository;
         this.advisoryClient = advisoryClient;
         this.lifecycleService = lifecycleService;
         this.metrics = metrics;
         this.clock = clock;
-        this.maxAuditEvents = maxAuditEvents > 0 ? maxAuditEvents : 10000;
+        this.maxAuditEvents = maxAuditEvents > 0
+                ? Math.min(maxAuditEvents, HARD_MAX_AUDIT_EVENTS)
+                : HARD_MAX_AUDIT_EVENTS;
+        int concurrencyLimit = maxConcurrentAnalyticsRequests > 0
+                ? Math.min(maxConcurrentAnalyticsRequests, MAX_CONCURRENT_ANALYTICS_REQUESTS)
+                : MAX_CONCURRENT_ANALYTICS_REQUESTS;
+        this.analyticsPermits = new Semaphore(concurrencyLimit);
     }
 
     public GovernanceAdvisoryAnalyticsResponse analytics(int windowDays) {
@@ -66,6 +90,27 @@ public class GovernanceAdvisoryAnalyticsService {
         // It MUST NOT be used to trigger system actions.
         Instant startedAt = Instant.now(clock);
         metrics.recordGovernanceAnalyticsRequest(windowDays);
+        if (!analyticsPermits.tryAcquire()) {
+            Instant to = Instant.now(clock);
+            Instant from = to.minus(Duration.ofDays(windowDays));
+            metrics.recordGovernanceLifecycleDegraded("ANALYTICS_CONCURRENCY_LIMIT");
+            return recordOutcome(
+                    GovernanceAdvisoryAnalyticsResponse.empty("UNAVAILABLE", from, to, windowDays)
+                            .withReason("ANALYTICS_CONCURRENCY_LIMIT"),
+                    startedAt,
+                    0,
+                    0,
+                    0
+            );
+        }
+        try {
+            return analyticsWithPermit(windowDays, startedAt);
+        } finally {
+            analyticsPermits.release();
+        }
+    }
+
+    private GovernanceAdvisoryAnalyticsResponse analyticsWithPermit(int windowDays, Instant startedAt) {
         Instant to = Instant.now(clock);
         Instant from = to.minus(Duration.ofDays(windowDays));
 
@@ -76,7 +121,10 @@ public class GovernanceAdvisoryAnalyticsService {
             return recordOutcome(
                     GovernanceAdvisoryAnalyticsResponse.empty("UNAVAILABLE", from, to, windowDays)
                             .withReason(degradationReason(auditRead, advisoryRead)),
-                    startedAt
+                    startedAt,
+                    0,
+                    0,
+                    0
             );
         }
 
@@ -118,12 +166,18 @@ public class GovernanceAdvisoryAnalyticsService {
                 lifecycleDistribution,
                 reviewTimeliness(timeToFirstReviewMinutes)
         );
-        return recordOutcome(response, startedAt);
+        return recordOutcome(
+                response,
+                startedAt,
+                advisoryIds.size(),
+                auditRead.events().size(),
+                timeToFirstReviewMinutes.size()
+        );
     }
 
     private AuditRead readAuditEvents(Instant from, Instant to) {
         try {
-            List<GovernanceAuditEventDocument> events = auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(
+            List<GovernanceAuditEventDocument> events = auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
                     from,
                     to,
                     PageRequest.of(0, maxAuditEvents + 1)
@@ -142,11 +196,22 @@ public class GovernanceAdvisoryAnalyticsService {
             GovernanceAdvisoryListResponse response = advisoryClient.listAdvisories(
                     new GovernanceAdvisoryQuery(null, null, ADVISORY_WINDOW_LIMIT)
             );
-            List<GovernanceAdvisoryEvent> events = response.advisoryEvents() == null
-                    ? List.of()
-                    : response.advisoryEvents().stream()
+            if (response == null || response.advisoryEvents() == null || response.count() < 0
+                    || response.count() != response.advisoryEvents().size()) {
+                return new AdvisoryRead(false, "ADVISORY_RESPONSE_INVALID", List.of());
+            }
+            List<GovernanceAdvisoryEvent> events = response.advisoryEvents().stream()
                     .filter(event -> isWithinWindow(event.createdAt(), from, to))
                     .toList();
+            if ("PARTIAL".equals(response.status())) {
+                return new AdvisoryRead(false, reasonCodeOr(response.reasonCode(), "ADVISORY_PARTIAL"), events);
+            }
+            if (!"AVAILABLE".equals(response.status())) {
+                return new AdvisoryRead(false, reasonCodeOr(response.reasonCode(), "ADVISORY_UNAVAILABLE"), List.of());
+            }
+            if (response.count() >= ADVISORY_WINDOW_LIMIT) {
+                return new AdvisoryRead(false, "ADVISORY_RESULT_LIMIT_REACHED", events);
+            }
             return new AdvisoryRead(true, null, events);
         } catch (RuntimeException exception) {
             return new AdvisoryRead(false, "ADVISORY_UNAVAILABLE", List.of());
@@ -226,7 +291,7 @@ public class GovernanceAdvisoryAnalyticsService {
 
     private boolean isWithinWindow(String timestamp, Instant from, Instant to) {
         Instant parsed = parseInstant(timestamp);
-        return parsed != null && !parsed.isBefore(from) && !parsed.isAfter(to);
+        return parsed != null && !parsed.isBefore(from) && parsed.isBefore(to);
     }
 
     private Instant parseInstant(String timestamp) {
@@ -249,9 +314,24 @@ public class GovernanceAdvisoryAnalyticsService {
         return sorted.get(Math.min(index, sorted.size() - 1));
     }
 
-    private GovernanceAdvisoryAnalyticsResponse recordOutcome(GovernanceAdvisoryAnalyticsResponse response, Instant startedAt) {
+    private GovernanceAdvisoryAnalyticsResponse recordOutcome(
+            GovernanceAdvisoryAnalyticsResponse response,
+            Instant startedAt,
+            int advisorySampleCount,
+            int auditSampleCount,
+            int reviewTimelinessSampleCount
+    ) {
         metrics.recordGovernanceAnalyticsOutcome(response.status(), Duration.between(startedAt, Instant.now(clock)));
-        return response;
+        return response.withReportingMetadata(new GovernanceAdvisoryAnalyticsResponse.ReportingMetadata(
+                Instant.now(clock),
+                advisorySampleCount,
+                auditSampleCount,
+                reviewTimelinessSampleCount,
+                "UTC_HALF_OPEN",
+                "UTC",
+                "UNKNOWN",
+                "SOURCE_WATERMARK_NOT_REPORTED"
+        ));
     }
 
     private String degradationReason(AuditRead auditRead, AdvisoryRead advisoryRead) {
@@ -262,6 +342,10 @@ public class GovernanceAdvisoryAnalyticsService {
             return advisoryRead.reason();
         }
         return null;
+    }
+
+    private String reasonCodeOr(String candidate, String fallback) {
+        return candidate != null && candidate.matches("[A-Z0-9_]{1,80}") ? candidate : fallback;
     }
 
     private record AuditRead(boolean available, String reason, List<GovernanceAuditEventDocument> events) {

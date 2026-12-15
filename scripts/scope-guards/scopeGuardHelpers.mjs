@@ -6,10 +6,10 @@ import { fileURLToPath } from "node:url";
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const safeRepoRoot = repoRoot.replaceAll("\\", "/");
 const ownedApiClientContractTests = new Set([
-  "analyst-console-ui/src/api/apiClientBoundary.test.js",
-  "analyst-console-ui/src/api/alertsApi.test.js",
-  "analyst-console-ui/src/api/modelCardApi.test.js",
-  "analyst-console-ui/src/api/exactModelShadowPerformanceApi.test.js"
+  "analyst-console-ui/src/api/apiClientBoundary.test.ts",
+  "analyst-console-ui/src/api/alertsApi.test.ts",
+  "analyst-console-ui/src/api/modelCardApi.test.ts",
+  "analyst-console-ui/src/api/exactModelShadowPerformanceApi.test.ts"
 ]);
 const analystWorkflowClaimPattern = /\b(claim|claimed|claiming)\s+(an?\s+)?(alert|case|work\s*item|queue\s*item)\b|\b(onClaim|handleClaim|claimAlert|claimCase|claimWorkItem)\b/i;
 

@@ -4,7 +4,10 @@ import com.frauddetection.alert.observability.AlertServiceMetrics;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.mongodb.repository.Meta;
+import org.springframework.data.mongodb.repository.Query;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -13,6 +16,11 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -42,7 +50,7 @@ class GovernanceAdvisoryAnalyticsServiceTest {
 
     @Test
     void shouldReturnZerosWhenAuditAndAdvisoryWindowAreEmpty() {
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
         when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
                 .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 0, 200, List.of()));
 
@@ -62,7 +70,7 @@ class GovernanceAdvisoryAnalyticsServiceTest {
 
     @Test
     void shouldComputeDecisionLifecycleAndTimelinessDistributions() {
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(
                 audit("advisory-1", GovernanceAuditDecision.ACKNOWLEDGED, "2026-04-26T00:10:00Z"),
                 audit("advisory-2", GovernanceAuditDecision.NEEDS_FOLLOW_UP, "2026-04-26T00:20:00Z"),
                 audit("advisory-2", GovernanceAuditDecision.DISMISSED_AS_NOISE, "2026-04-26T00:30:00Z")
@@ -95,11 +103,12 @@ class GovernanceAdvisoryAnalyticsServiceTest {
 
     @Test
     void shouldFilterAdvisoriesToBoundedWindow() {
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
         when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
-                .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 2, 200, List.of(
+                .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 3, 200, List.of(
                         advisory("old-advisory", "2026-04-01T00:00:00Z"),
-                        advisory("current-advisory", "2026-04-25T00:00:00Z")
+                        advisory("current-advisory", "2026-04-25T00:00:00Z"),
+                        advisory("at-exclusive-window-end", "2026-04-26T12:00:00Z")
                 )));
         when(lifecycleService.lifecycleStatus("current-advisory")).thenReturn(GovernanceAdvisoryLifecycleStatus.OPEN);
 
@@ -109,8 +118,72 @@ class GovernanceAdvisoryAnalyticsServiceTest {
     }
 
     @Test
+    void shouldUseUtcHalfOpenIntervalAcrossDaylightSavingTransition() {
+        Instant dstTransitionWindowEnd = Instant.parse("2026-10-25T12:00:00Z");
+        Instant dstTransitionWindowStart = dstTransitionWindowEnd.minus(Duration.ofDays(1));
+        GovernanceAdvisoryAnalyticsService dstService = new GovernanceAdvisoryAnalyticsService(
+                auditRepository,
+                advisoryClient,
+                lifecycleService,
+                metrics,
+                Clock.fixed(dstTransitionWindowEnd, ZoneOffset.UTC),
+                10_000
+        );
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                eq(dstTransitionWindowStart), eq(dstTransitionWindowEnd), any(Pageable.class))).thenReturn(List.of());
+        when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
+                .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 2, 200, List.of(
+                        advisory("at-inclusive-start", "2026-10-24T14:00:00+02:00"),
+                        advisory("at-exclusive-end", "2026-10-25T13:00:00+01:00")
+                )));
+
+        GovernanceAdvisoryAnalyticsResponse response = dstService.analytics(1);
+
+        assertThat(response.window().from()).isEqualTo(dstTransitionWindowStart);
+        assertThat(response.window().to()).isEqualTo(dstTransitionWindowEnd);
+        assertThat(Duration.between(response.window().from(), response.window().to())).isEqualTo(Duration.ofDays(1));
+        assertThat(response.totals().advisories()).isEqualTo(1);
+        assertThat(response.reportingMetadata().displayTimezone()).isEqualTo("UTC");
+    }
+
+    @Test
+    void shouldMarkAdvisoryAnalyticsPartialWhenSourceSampleReachesItsLimit() {
+        List<GovernanceAdvisoryEvent> advisories = java.util.stream.IntStream.range(0, 100)
+                .mapToObj(index -> advisory("advisory-" + index, "2026-04-25T00:00:00Z"))
+                .toList();
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
+        when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
+                .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 100, 200, advisories));
+
+        GovernanceAdvisoryAnalyticsResponse response = service.analytics(7);
+
+        assertThat(response.status()).isEqualTo("PARTIAL");
+        assertThat(response.reason()).isEqualTo("ADVISORY_RESULT_LIMIT_REACHED");
+        assertThat(response.totals().advisories()).isEqualTo(100);
+        assertThat(response.lifecycleDistribution().values().stream().mapToInt(Integer::intValue).sum())
+                .isEqualTo(response.totals().advisories());
+    }
+
+    @Test
+    void shouldPreservePartialStatusFromAdvisorySource() {
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
+        when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
+                .thenReturn(new GovernanceAdvisoryListResponse("PARTIAL", "MEMORY_FALLBACK", 1, 200, List.of(
+                        advisory("advisory-1", "2026-04-25T00:00:00Z")
+                )));
+
+        GovernanceAdvisoryAnalyticsResponse response = service.analytics(7);
+
+        assertThat(response.status()).isEqualTo("PARTIAL");
+        assertThat(response.reason()).isEqualTo("MEMORY_FALLBACK");
+        assertThat(response.totals().advisories()).isEqualTo(1);
+    }
+
+    @Test
     void shouldReturnPartialWhenAuditStorageIsUnavailable() {
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class)))
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class)))
                 .thenThrow(new DataAccessResourceFailureException("mongo down"));
         when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
                 .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 1, 200, List.of(
@@ -128,8 +201,26 @@ class GovernanceAdvisoryAnalyticsServiceTest {
     }
 
     @Test
+    void shouldMapAuditQueryTimeoutToPartialWithoutLeakingDatabaseDetails() {
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                eq(FROM), eq(NOW), any(Pageable.class)))
+                .thenThrow(new QueryTimeoutException("mongo query exceeded maxTimeMS"));
+        when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
+                .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 1, 200, List.of(
+                        advisory("advisory-1", "2026-04-25T00:00:00Z")
+                )));
+
+        GovernanceAdvisoryAnalyticsResponse response = service.analytics(7);
+
+        assertThat(response.status()).isEqualTo("PARTIAL");
+        assertThat(response.reason()).isEqualTo("AUDIT_UNAVAILABLE");
+        assertThat(response.totals().unknown()).isEqualTo(1);
+        assertThat(response.reason()).doesNotContain("mongo", "maxTimeMS");
+    }
+
+    @Test
     void shouldReturnPartialWhenAdvisoryProjectionIsUnavailable() {
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(
                 audit("advisory-1", GovernanceAuditDecision.NEEDS_FOLLOW_UP, "2026-04-26T00:10:00Z")
         ));
         when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
@@ -146,7 +237,7 @@ class GovernanceAdvisoryAnalyticsServiceTest {
     @Test
     void shouldSafelyFallbackForCorruptedAuditDecision() {
         GovernanceAuditEventDocument corrupted = audit("advisory-1", null, "2026-04-26T00:10:00Z");
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(corrupted));
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(corrupted));
         when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
                 .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 1, 200, List.of(
                         advisory("advisory-1", "2026-04-26T00:00:00Z")
@@ -162,7 +253,7 @@ class GovernanceAdvisoryAnalyticsServiceTest {
 
     @Test
     void shouldReturnUnavailableWhenAuditAndAdvisoryReadsFail() {
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class)))
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class)))
                 .thenThrow(new DataAccessResourceFailureException("mongo down"));
         when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
                 .thenThrow(new GovernanceAdvisoryLookupUnavailableException());
@@ -183,7 +274,7 @@ class GovernanceAdvisoryAnalyticsServiceTest {
 
     @Test
     void shouldIgnoreAuditOnlyAdvisoriesForConsistentPopulation() {
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(
                 audit("advisory-1", GovernanceAuditDecision.ACKNOWLEDGED, "2026-04-26T00:10:00Z"),
                 audit("audit-only", GovernanceAuditDecision.NEEDS_FOLLOW_UP, "2026-04-26T00:20:00Z")
         ));
@@ -204,7 +295,7 @@ class GovernanceAdvisoryAnalyticsServiceTest {
 
     @Test
     void shouldReturnAvailableTimelinessOnlyWithEnoughValidSamples() {
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(
                 audit("advisory-1", GovernanceAuditDecision.ACKNOWLEDGED, "2026-04-26T00:10:00Z"),
                 audit("advisory-2", GovernanceAuditDecision.ACKNOWLEDGED, "2026-04-26T00:20:00Z"),
                 audit("advisory-3", GovernanceAuditDecision.ACKNOWLEDGED, "2026-04-26T00:30:00Z"),
@@ -239,7 +330,7 @@ class GovernanceAdvisoryAnalyticsServiceTest {
                 Clock.fixed(NOW, ZoneOffset.UTC),
                 1
         );
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of(
                 audit("advisory-1", GovernanceAuditDecision.ACKNOWLEDGED, "2026-04-26T00:10:00Z"),
                 audit("advisory-2", GovernanceAuditDecision.ACKNOWLEDGED, "2026-04-26T00:20:00Z")
         ));
@@ -258,7 +349,7 @@ class GovernanceAdvisoryAnalyticsServiceTest {
 
     @Test
     void shouldSerializeStrictAnalyticsContract() throws Exception {
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
         when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
                 .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 1, 200, List.of(
                         advisory("advisory-1", "2026-04-26T00:00:00Z")
@@ -274,7 +365,8 @@ class GovernanceAdvisoryAnalyticsServiceTest {
                 "totals",
                 "decision_distribution",
                 "lifecycle_distribution",
-                "review_timeliness"
+                "review_timeliness",
+                "reporting_metadata"
         );
         assertThat(jsonPropertyNames(GovernanceAdvisoryAnalyticsResponse.Totals.class))
                 .containsExactlyInAnyOrder("advisories", "reviewed", "open", "resolved", "unknown");
@@ -284,6 +376,24 @@ class GovernanceAdvisoryAnalyticsServiceTest {
                 "time_to_first_review_p50_minutes",
                 "time_to_first_review_p95_minutes"
         );
+        assertThat(jsonPropertyNames(GovernanceAdvisoryAnalyticsResponse.ReportingMetadata.class))
+                .containsExactlyInAnyOrder(
+                        "generated_at",
+                        "advisory_sample_count",
+                        "audit_sample_count",
+                        "review_timeliness_sample_count",
+                        "interval_semantics",
+                        "display_timezone",
+                        "source_freshness",
+                        "freshness_reason_code"
+                );
+        assertThat(response.reportingMetadata()).isNotNull();
+        assertThat(response.reportingMetadata().generatedAt()).isEqualTo(NOW);
+        assertThat(response.reportingMetadata().advisorySampleCount()).isEqualTo(1);
+        assertThat(response.reportingMetadata().intervalSemantics()).isEqualTo("UTC_HALF_OPEN");
+        assertThat(response.reportingMetadata().displayTimezone()).isEqualTo("UTC");
+        assertThat(response.reportingMetadata().sourceFreshness()).isEqualTo("UNKNOWN");
+        assertThat(response.reportingMetadata().freshnessReasonCode()).isEqualTo("SOURCE_WATERMARK_NOT_REPORTED");
         assertThat(response.lifecycleDistribution().values().stream().mapToInt(Integer::intValue).sum())
                 .isEqualTo(response.totals().advisories());
         assertThat(response.totals().advisories()).isGreaterThanOrEqualTo(0);
@@ -311,18 +421,97 @@ class GovernanceAdvisoryAnalyticsServiceTest {
                 Clock.fixed(NOW, ZoneOffset.UTC),
                 25
         );
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
         when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
                 .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 0, 200, List.of()));
 
         limitedService.analytics(7);
 
-        verify(auditRepository).findByCreatedAtBetweenOrderByCreatedAtAsc(
+        verify(auditRepository).findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
                 eq(FROM),
                 eq(NOW),
                 org.mockito.ArgumentMatchers.argThat(pageable -> pageable.getPageSize() == 26)
         );
         verify(auditRepository, never()).save(any(GovernanceAuditEventDocument.class));
+    }
+
+    @Test
+    void shouldClampConfiguredAuditLimitToTheHardMaximum() throws Exception {
+        GovernanceAdvisoryAnalyticsService oversizedConfiguration = new GovernanceAdvisoryAnalyticsService(
+                auditRepository,
+                advisoryClient,
+                lifecycleService,
+                metrics,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                50_000
+        );
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(List.of());
+        when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
+                .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 0, 200, List.of()));
+
+        oversizedConfiguration.analytics(7);
+
+        verify(auditRepository).findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                eq(FROM),
+                eq(NOW),
+                org.mockito.ArgumentMatchers.argThat(pageable -> pageable.getPageSize() == 10_001)
+        );
+        var analyticsQuery = GovernanceAuditRepository.class.getMethod(
+                "findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc",
+                Instant.class,
+                Instant.class,
+                Pageable.class
+        );
+        assertThat(analyticsQuery.getAnnotation(Meta.class).maxExecutionTimeMs()).isEqualTo(5_000);
+        assertThat(analyticsQuery.getAnnotation(Query.class).fields())
+                .contains("advisory_event_id", "created_at", "decision")
+                .doesNotContain("note", "actor_id", "actor_display_name");
+    }
+
+    @Test
+    void shouldRejectAnAnalyticsReadWhenTheConcurrencyBudgetIsFull() throws Exception {
+        CountDownLatch auditReadStarted = new CountDownLatch(1);
+        CountDownLatch releaseAuditRead = new CountDownLatch(1);
+        GovernanceAdvisoryAnalyticsService singlePermitService = new GovernanceAdvisoryAnalyticsService(
+                auditRepository,
+                advisoryClient,
+                lifecycleService,
+                metrics,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                10_000,
+                1
+        );
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                eq(FROM), eq(NOW), any(Pageable.class))).thenAnswer(invocation -> {
+            auditReadStarted.countDown();
+            if (!releaseAuditRead.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Test did not release the bounded audit read");
+            }
+            return List.of();
+        });
+        when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
+                .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 0, 200, List.of()));
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<GovernanceAdvisoryAnalyticsResponse> activeRead = executor.submit(
+                    () -> singlePermitService.analytics(7)
+            );
+            assertThat(auditReadStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            GovernanceAdvisoryAnalyticsResponse rejectedRead = singlePermitService.analytics(7);
+
+            assertThat(rejectedRead.status()).isEqualTo("UNAVAILABLE");
+            assertThat(rejectedRead.reason()).isEqualTo("ANALYTICS_CONCURRENCY_LIMIT");
+            assertThat(rejectedRead.reportingMetadata().generatedAt()).isEqualTo(NOW);
+
+            releaseAuditRead.countDown();
+            assertThat(activeRead.get(5, TimeUnit.SECONDS).status()).isEqualTo("AVAILABLE");
+        } finally {
+            releaseAuditRead.countDown();
+            executor.shutdownNow();
+        }
     }
 
     @Test
@@ -333,7 +522,7 @@ class GovernanceAdvisoryAnalyticsServiceTest {
         List<GovernanceAdvisoryEvent> advisories = java.util.stream.IntStream.range(0, 100)
                 .mapToObj(index -> advisory("advisory-" + index, "2026-04-26T00:00:00Z"))
                 .toList();
-        when(auditRepository.findByCreatedAtBetweenOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(audits);
+        when(auditRepository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(eq(FROM), eq(NOW), any(Pageable.class))).thenReturn(audits);
         when(advisoryClient.listAdvisories(new GovernanceAdvisoryQuery(null, null, 100)))
                 .thenReturn(new GovernanceAdvisoryListResponse("AVAILABLE", 100, 200, advisories));
         for (GovernanceAdvisoryEvent advisory : advisories) {
@@ -344,7 +533,8 @@ class GovernanceAdvisoryAnalyticsServiceTest {
         GovernanceAdvisoryAnalyticsResponse response = service.analytics(7);
         long elapsedMillis = Duration.ofNanos(System.nanoTime() - started).toMillis();
 
-        assertThat(response.status()).isEqualTo("AVAILABLE");
+        assertThat(response.status()).isEqualTo("PARTIAL");
+        assertThat(response.reason()).isEqualTo("ADVISORY_RESULT_LIMIT_REACHED");
         assertThat(response.totals().advisories()).isEqualTo(100);
         assertThat(elapsedMillis).isLessThan(200);
     }

@@ -58,6 +58,6 @@ Rules and `DEVICE_NOVELTY` on Velocity.
 - End-to-end contract consumers: `EngineIntelligenceProjectionPolicyTest`,
   `EngineIntelligenceFeedbackDatasetRecordSchemaParityTest`, and
   `alert-service/src/test/java/com/frauddetection/alert/engineintelligence/api/EngineIntelligenceOpenApiContractTest.java`,
-  `analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.test.js`, and
+  `analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.test.ts`, and
   `contract-fixtures/public-api/engine-intelligence-full-path-composition-response.json`.
 - Active model feature-code evidence: `ml-inference-service/tests/test_model.py`.

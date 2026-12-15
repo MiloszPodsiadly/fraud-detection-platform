@@ -1,6 +1,7 @@
 package com.frauddetection.alert.governance.modelpolicy;
 
 import com.frauddetection.alert.security.auth.ModelPolicyIamMapping;
+import com.frauddetection.alert.security.authorization.AnalystAuthority;
 import com.frauddetection.alert.security.authorization.AnalystRole;
 import com.frauddetection.alert.security.authorization.ModelPolicyAuthority;
 import com.frauddetection.alert.security.principal.AnalystPrincipal;
@@ -10,6 +11,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -21,13 +23,26 @@ class PolicyGovernanceSecurityTest {
     @Test
     void policyMandatesComeOnlyFromExplicitIamMapping() {
         ModelPolicyIamMapping mapping = new ModelPolicyIamMapping(Map.of(
+                "fraud-ops-admin", opsAdminGrants(),
                 "policy-approver", Set.of(ModelPolicyAuthority.APPROVE),
                 "policy-production", Set.of(ModelPolicyAuthority.PRODUCTION)));
-        assertThat(mapping.authorities(Set.of("fraud-reviewer", "fraud-ops-admin"))).isEmpty();
+        assertThat(mapping.authorities(Set.of("fraud-reviewer"))).isEmpty();
+        assertThat(mapping.authorities(Set.of("fraud-ops-admin"))).containsAll(ModelPolicyAuthority.ALL)
+                .contains(AnalystAuthority.MODEL_PROMOTION_RETIRE,
+                        AnalystAuthority.MODEL_PROMOTION_EMERGENCY_REQUEST,
+                        AnalystAuthority.MODEL_PROMOTION_EMERGENCY_AUTHORIZE);
         assertThat(mapping.authorities(Set.of("policy-approver"))).containsExactly(ModelPolicyAuthority.APPROVE);
         assertThat(mapping.authorities(Set.of("policy-approver"))).doesNotContain(ModelPolicyAuthority.PRODUCTION);
         assertThatThrownBy(() -> new ModelPolicyIamMapping(Map.of("bad", Set.of("ROLE_FRAUD_OPS_ADMIN"))))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private Set<String> opsAdminGrants() {
+        Set<String> grants = new HashSet<>(ModelPolicyAuthority.ALL);
+        grants.addAll(Set.of(AnalystAuthority.MODEL_PROMOTION_RETIRE,
+                AnalystAuthority.MODEL_PROMOTION_EMERGENCY_REQUEST,
+                AnalystAuthority.MODEL_PROMOTION_EMERGENCY_AUTHORIZE));
+        return Set.copyOf(grants);
     }
 
     @Test

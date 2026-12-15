@@ -10,7 +10,7 @@ const backendAuthorityFile = resolve(
 );
 const frontendAuthorityFile = resolve(
   repoRoot,
-  "analyst-console-ui/src/auth/generatedAuthorities.js"
+  "analyst-console-ui/src/auth/generatedAuthorities.ts"
 );
 const checkOnly = process.argv.includes("--check");
 
@@ -41,11 +41,13 @@ const lines = [
   "",
   "export const AUTHORITIES = Object.freeze({",
   ...constants.map(({ key, value }) => `  ${key}: "${value}",`),
-  "});",
+  "} as const);",
   "",
   "export const AUTHORITY_VALUES = Object.freeze([",
   ...constants.map(({ value }) => `  "${value}",`),
-  "]);",
+  "] as const);",
+  "",
+  "export type AnalystAuthority = (typeof AUTHORITY_VALUES)[number];",
   ""
 ];
 
@@ -55,7 +57,7 @@ if (checkOnly) {
   const currentOutput = readFileSync(frontendAuthorityFile, "utf8");
   if (currentOutput !== generatedOutput) {
     throw new Error(
-      "Frontend authority constants are out of date. Run `npm run generate:authorities` in analyst-console-ui and commit the updated generatedAuthorities.js file."
+      "Frontend authority constants are out of date. Run `npm run generate:authorities` in analyst-console-ui and commit the updated generatedAuthorities.ts file."
     );
   }
 } else {

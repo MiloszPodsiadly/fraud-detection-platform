@@ -13,7 +13,7 @@ OPENAPI = ROOT / "docs" / "openapi" / "alert_service.openapi.yaml"
 ML_OPENAPI = ROOT / "docs" / "openapi" / "ml_inference_service.openapi.yaml"
 TIMESTAMP_FIXTURE = ROOT / "contract-fixtures" / "governance" / "canonical-utc-timestamp-cases.json"
 PROMOTION_READINESS_UI_VALIDATOR = (
-    ROOT / "analyst-console-ui" / "src" / "governance" / "promotionReviewReadinessReportValidation.js"
+    ROOT / "analyst-console-ui" / "src" / "governance" / "promotionReviewReadinessReportValidation.ts"
 )
 SHADOW_GOLDEN_FIXTURE = ROOT / "deployment" / "local-fixtures" / "shadow-performance" / "current-summary.json"
 

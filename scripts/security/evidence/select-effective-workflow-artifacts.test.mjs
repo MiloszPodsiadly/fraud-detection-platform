@@ -105,6 +105,63 @@ function select({ executions = [execution(1)], attempts = null, workflowAttempts
   });
 }
 
+function rerunIdentity(aggregationAttempt = 2) {
+  const headSha = '91204c83cdbcfa0fe0d3de0aaa33df00bb519722';
+  return {
+    repository: 'MiloszPodsiadly/fraud-detection-platform', repositoryId: '1216142682',
+    runId: '49573091813', aggregationAttempt,
+    testedGitSha: '2c5f6f950bdb85169819ccc6856355e40ce4317d',
+    workflowHeadSha: headSha, eventName: 'pull_request', workflowRef: 'refs/pull/265/merge',
+    pullRequest: {
+      number: '265', headSha, baseSha: 'd'.repeat(40),
+      headRepository: 'MiloszPodsiadly/fraud-detection-platform', headRepositoryId: '1216142682',
+      baseRepository: 'MiloszPodsiadly/fraud-detection-platform', baseRepositoryId: '1216142682',
+    },
+  };
+}
+
+function rerunWorkflowAttempts(runIdentity, starts, updatedAt) {
+  return starts.map((startedAt, index) => ({
+    attempt: index + 1, id: runIdentity.runId, workflowId: '264065149', workflowName: 'CI',
+    headBranch: 'FDP-158', headSha: runIdentity.workflowHeadSha, event: 'pull_request',
+    startedAt, updatedAt: updatedAt[index], status: 'completed', conclusion: 'failure',
+  }));
+}
+
+function rerunExecutedJob(runIdentity, { id, attempt, name, startedAt, completedAt, conclusion = 'success', steps }) {
+  return {
+    ...makeJob({
+      id, snapshotAttempt: attempt, runIdentity, name, startedAt, completedAt, conclusion,
+    }),
+    run_id: Number(runIdentity.runId), run_attempt: attempt, workflow_name: 'CI',
+    head_branch: 'FDP-158', head_sha: runIdentity.workflowHeadSha,
+    ...(steps ? { steps } : {}),
+  };
+}
+
+function skippedWithoutExecution(runIdentity, { id, attempt, name, startedAt, completedAt }) {
+  return {
+    id, run_id: Number(runIdentity.runId), run_attempt: attempt, workflow_name: 'CI',
+    head_branch: 'FDP-158', head_sha: runIdentity.workflowHeadSha, name,
+    labels: ['ubuntu-latest'], status: 'completed', conclusion: 'skipped',
+    started_at: startedAt, completed_at: completedAt, steps: [],
+  };
+}
+
+function rerunArtifact(runIdentity, { id, base, attempt, createdAt, digest }) {
+  return {
+    id, name: buildWorkflowArtifactName(base, {
+      runId: runIdentity.runId, runAttempt: attempt, testedGitSha: runIdentity.testedGitSha,
+    }),
+    expired: false, size_in_bytes: 4096, digest,
+    created_at: createdAt,
+    workflow_run: {
+      id: Number(runIdentity.runId), head_sha: runIdentity.workflowHeadSha,
+      repository_id: Number(runIdentity.repositoryId), head_repository_id: Number(runIdentity.pullRequest.headRepositoryId),
+    },
+  };
+}
+
 test('selects an unchanged successful producer artifact from an earlier attempt by exact identity', () => {
   const [selected] = select();
   assert.equal(selected.artifactId, '701');
@@ -191,6 +248,241 @@ test('rejects older success when the latest producer execution failed or was ski
       executions: [execution(1), execution(2, conclusion)], artifacts: [artifact(1)],
     }), /older evidence is rejected/);
   }
+});
+
+test('selects FDP-39 attempt 2 after its authenticated empty-step skip while preserving FDP-37 attempt 1', () => {
+  const runIdentity = rerunIdentity();
+  const workflowAttempts = rerunWorkflowAttempts(runIdentity,
+    ['2026-12-15T15:00:00Z', '2026-12-15T16:01:00Z'],
+    ['2026-12-15T16:00:00Z', '2026-12-15T16:30:00Z']);
+  const fdp39Name = 'FDP-39 Release Governance Gate';
+  const fdp37Name = 'FDP-37 Production Image Chaos Proof';
+  const skippedFdp39 = skippedWithoutExecution(runIdentity, {
+    id: 152664553960, attempt: 1, name: fdp39Name,
+    startedAt: '2026-12-15T15:40:08Z', completedAt: '2026-12-15T15:40:07Z',
+  });
+  const fdp37Attempt1 = rerunExecutedJob(runIdentity, {
+    id: 152679622724, attempt: 1, name: fdp37Name,
+    startedAt: '2026-12-15T15:26:00Z', completedAt: '2026-12-15T15:36:00Z',
+  });
+  const fdp37PreservedInAttempt2 = {
+    ...fdp37Attempt1, id: 152693000001, run_attempt: 2,
+  };
+  const successfulFdp39Attempt2 = rerunExecutedJob(runIdentity, {
+    id: 152693433944, attempt: 2, name: fdp39Name,
+    startedAt: '2026-12-15T16:15:00Z', completedAt: '2026-12-15T16:21:00Z',
+  });
+  const selected = selectEffectiveWorkflowArtifacts({
+    identity: runIdentity,
+    workflowAttempts,
+    jobsByAttempt: [
+      { attempt: 1, jobs: [skippedFdp39, fdp37Attempt1] },
+      { attempt: 2, jobs: [successfulFdp39Attempt2, fdp37PreservedInAttempt2] },
+    ],
+    selectors: [
+      { artifactBase: 'fdp39-release-image-security', producerJobId: 'fdp39-release-governance', producerJobName: fdp39Name },
+      { artifactBase: 'fdp37-production-image-chaos-reports', producerJobId: 'fdp37-production-image-chaos', producerJobName: fdp37Name },
+    ],
+    artifacts: [
+      rerunArtifact(runIdentity, {
+        id: 16903440870, base: 'fdp39-release-image-security', attempt: 2,
+        createdAt: '2026-12-15T16:18:36Z',
+        digest: 'sha256:b7c6bf4caa029e394695dfdf52ec263981201a167c9a969d3b600cc32fa3ee77',
+      }),
+      rerunArtifact(runIdentity, {
+        id: 16898708313, base: 'fdp37-production-image-chaos-reports', attempt: 1,
+        createdAt: '2026-12-15T15:35:03Z',
+        digest: 'sha256:922bbe1a68ff58f609e83b3f84dae307d9cd88ab79937ab42db8634c5f9dd073',
+      }),
+    ],
+  });
+  assert.deepEqual(selected.map(({ artifactId, producerAttempt }) => [artifactId, producerAttempt]), [
+    ['16903440870', 2], ['16898708313', 1],
+  ]);
+});
+
+test('selects a later successful execution after multiple authenticated empty-step skips', () => {
+  const runIdentity = rerunIdentity(3);
+  const workflowAttempts = rerunWorkflowAttempts(runIdentity,
+    ['2026-12-15T15:00:00Z', '2026-12-15T16:00:00Z', '2026-12-15T17:00:00Z'],
+    ['2026-12-15T15:59:59Z', '2026-12-15T16:59:59Z', '2026-12-15T17:30:00Z']);
+  const producer = 'FDP-39 Release Governance Gate';
+  const selected = selectEffectiveWorkflowArtifacts({
+    identity: runIdentity,
+    workflowAttempts,
+    jobsByAttempt: [
+      { attempt: 1, jobs: [skippedWithoutExecution(runIdentity, {
+        id: 152664553960, attempt: 1, name: producer,
+        startedAt: '2026-12-15T15:40:08Z', completedAt: '2026-12-15T15:40:07Z',
+      })] },
+      { attempt: 2, jobs: [skippedWithoutExecution(runIdentity, {
+        id: 152690000001, attempt: 2, name: producer,
+        startedAt: '2026-12-15T16:10:08Z', completedAt: '2026-12-15T16:10:07Z',
+      })] },
+      { attempt: 3, jobs: [rerunExecutedJob(runIdentity, {
+        id: 152700000001, attempt: 3, name: producer,
+        startedAt: '2026-12-15T17:05:00Z', completedAt: '2026-12-15T17:10:00Z',
+      })] },
+    ],
+    selectors: [{ artifactBase: 'fdp39-release-image-security', producerJobId: 'fdp39-release-governance', producerJobName: producer }],
+    artifacts: [rerunArtifact(runIdentity, {
+      id: 16903440870, base: 'fdp39-release-image-security', attempt: 3,
+      createdAt: '2026-12-15T17:08:00Z', digest: `sha256:${'a'.repeat(64)}`,
+    })],
+  });
+  assert.equal(selected[0].producerAttempt, 3);
+  assert.equal(selected[0].artifactId, '16903440870');
+});
+
+test('selects a Kafka consumer success from attempt 2 after its attempt 1 failure in a gate run at attempt 3', () => {
+  const runIdentity = rerunIdentity(3);
+  const workflowAttempts = rerunWorkflowAttempts(runIdentity,
+    ['2026-12-15T15:00:00Z', '2026-12-15T16:01:00Z', '2026-12-15T17:01:00Z'],
+    ['2026-12-15T16:00:00Z', '2026-12-15T17:00:00Z', '2026-12-15T17:30:00Z']);
+  const producerJobName = 'Backend Maven Build';
+  const artifactBase = 'kafka-test-image-consumer-backend';
+  const failedAttempt1 = rerunExecutedJob(runIdentity, {
+    id: 152660000001, attempt: 1, name: producerJobName,
+    startedAt: '2026-12-15T15:20:00Z', completedAt: '2026-12-15T15:30:00Z', conclusion: 'failure',
+  });
+  const successfulAttempt2 = rerunExecutedJob(runIdentity, {
+    id: 152690000001, attempt: 2, name: producerJobName,
+    startedAt: '2026-12-15T16:20:00Z', completedAt: '2026-12-15T16:30:00Z',
+  });
+  const preservedAttempt2InSnapshot3 = rerunExecutedJob(runIdentity, {
+    id: 152700000001, attempt: 3, name: producerJobName,
+    startedAt: '2026-12-15T16:20:00Z', completedAt: '2026-12-15T16:30:00Z',
+  });
+  const [selected] = selectEffectiveWorkflowArtifacts({
+    identity: runIdentity,
+    workflowAttempts,
+    jobsByAttempt: [
+      { attempt: 1, jobs: [failedAttempt1] },
+      { attempt: 2, jobs: [successfulAttempt2] },
+      { attempt: 3, jobs: [preservedAttempt2InSnapshot3] },
+    ],
+    selectors: [{ artifactBase, producerJobId: 'backend', producerJobName }],
+    artifacts: [rerunArtifact(runIdentity, {
+      id: 16902000001, base: artifactBase, attempt: 2,
+      createdAt: '2026-12-15T16:25:00Z', digest: `sha256:${'c'.repeat(64)}`,
+    })],
+  });
+
+  assert.equal(selected.producerAttempt, 2);
+  assert.equal(selected.artifactId, '16902000001');
+  assert.equal(selected.producerJobRunId, '152690000001');
+});
+
+test('skipped-only histories and artifacts cannot authorize a producer', () => {
+  const runIdentity = rerunIdentity(2);
+  const workflowAttempts = rerunWorkflowAttempts(runIdentity,
+    ['2026-12-15T15:00:00Z', '2026-12-15T16:01:00Z'],
+    ['2026-12-15T16:00:00Z', '2026-12-15T16:30:00Z']);
+  const producer = 'FDP-39 Release Governance Gate';
+  const skips = [
+    skippedWithoutExecution(runIdentity, {
+      id: 152664553960, attempt: 1, name: producer,
+      startedAt: '2026-12-15T15:40:08Z', completedAt: '2026-12-15T15:40:07Z',
+    }),
+    skippedWithoutExecution(runIdentity, {
+      id: 152693433944, attempt: 2, name: producer,
+      startedAt: '2026-12-15T16:10:06Z', completedAt: '2026-12-15T16:10:08Z',
+    }),
+  ];
+  const options = {
+    identity: runIdentity, workflowAttempts,
+    jobsByAttempt: skips.map((job, index) => ({ attempt: index + 1, jobs: [job] })),
+    selectors: [{ artifactBase: 'fdp39-release-image-security', producerJobId: 'fdp39-release-governance', producerJobName: producer }],
+  };
+  assert.throws(() => selectEffectiveWorkflowArtifacts({
+    ...options,
+    artifacts: [rerunArtifact(runIdentity, {
+      id: 16903440870, base: 'fdp39-release-image-security', attempt: 2,
+      createdAt: '2026-12-15T16:10:07Z', digest: `sha256:${'a'.repeat(64)}`,
+    })],
+  }), /status completed, conclusion skipped.*older evidence is rejected/);
+
+  const successThenSkip = [
+    rerunExecutedJob(runIdentity, {
+      id: 152660000001, attempt: 1, name: producer,
+      startedAt: '2026-12-15T15:20:00Z', completedAt: '2026-12-15T15:30:00Z',
+    }), skips[1],
+  ];
+  assert.throws(() => selectEffectiveWorkflowArtifacts({
+    ...options,
+    jobsByAttempt: successThenSkip.map((job, index) => ({ attempt: index + 1, jobs: [job] })),
+    artifacts: [rerunArtifact(runIdentity, {
+      id: 16900000001, base: 'fdp39-release-image-security', attempt: 1,
+      createdAt: '2026-12-15T15:25:00Z', digest: `sha256:${'b'.repeat(64)}`,
+    })],
+  }), /status completed, conclusion skipped.*older evidence is rejected/);
+});
+
+test('rejects malformed empty-step success, skipped identity, and contradictory preserved skip metadata', () => {
+  const runIdentity = rerunIdentity(2);
+  const workflowAttempts = rerunWorkflowAttempts(runIdentity,
+    ['2026-12-15T15:00:00Z', '2026-12-15T16:01:00Z'],
+    ['2026-12-15T16:00:00Z', '2026-12-15T16:30:00Z']);
+  const producer = 'FDP-39 Release Governance Gate';
+  const successWithoutSteps = rerunExecutedJob(runIdentity, {
+    id: 152693433944, attempt: 1, name: producer,
+    startedAt: '2026-12-15T15:20:00Z', completedAt: '2026-12-15T15:30:00Z', steps: [],
+  });
+  assert.throws(() => selectEffectiveWorkflowArtifacts({
+    identity: { ...runIdentity, aggregationAttempt: 1 }, workflowAttempts: [workflowAttempts[0]],
+    jobsByAttempt: [{ attempt: 1, jobs: [successWithoutSteps] }],
+    selectors: [{ artifactBase: 'fdp39-release-image-security', producerJobId: 'fdp39-release-governance', producerJobName: producer }],
+    artifacts: [],
+  }), /invalid steps/);
+
+  const malformedIdentitySkip = {
+    ...skippedWithoutExecution(runIdentity, {
+      id: 152664553960, attempt: 1, name: producer,
+      startedAt: '2026-12-15T15:40:08Z', completedAt: '2026-12-15T15:40:07Z',
+    }),
+    head_sha: 'e'.repeat(40),
+  };
+  assert.throws(() => selectEffectiveWorkflowArtifacts({
+    identity: runIdentity, workflowAttempts, jobsByAttempt: [{ attempt: 1, jobs: [malformedIdentitySkip] }, { attempt: 2, jobs: [] }],
+    selectors: [{ artifactBase: 'fdp39-release-image-security', producerJobId: 'fdp39-release-governance', producerJobName: producer }],
+    artifacts: [],
+  }), /invalid workflow head SHA/);
+
+  const historicalSkip = skippedWithoutExecution(runIdentity, {
+    id: 152664553960, attempt: 1, name: producer,
+    startedAt: '2026-12-15T15:40:08Z', completedAt: '2026-12-15T15:40:07Z',
+  });
+  const contradictoryPreservedSkip = {
+    ...historicalSkip, id: 152693000001, run_attempt: 2, completed_at: '2026-12-15T15:40:09Z',
+  };
+  assert.throws(() => selectEffectiveWorkflowArtifacts({
+    identity: runIdentity, workflowAttempts,
+    jobsByAttempt: [{ attempt: 1, jobs: [historicalSkip] }, { attempt: 2, jobs: [contradictoryPreservedSkip] }],
+    selectors: [{ artifactBase: 'fdp39-release-image-security', producerJobId: 'fdp39-release-governance', producerJobName: producer }],
+    artifacts: [],
+  }), /unambiguous authenticated historical execution/);
+});
+
+test('rejects reversed execution timestamps outside the exact skipped-record exception', () => {
+  const actual = makeJob({
+    id: 901, snapshotAttempt: 1, startedAt: '2026-12-04T10:06:00Z', completedAt: '2026-12-04T10:05:00Z',
+  });
+  assert.throws(() => select({
+    attempts: [{ attempt: 1, jobs: [actual] }, { attempt: 2, jobs: [] }, { attempt: 3, jobs: [] }],
+  }), /invalid execution timestamps/);
+
+  const runIdentity = rerunIdentity(1);
+  const skipWithWiderTimestampAnomaly = skippedWithoutExecution(runIdentity, {
+    id: 152664553960, attempt: 1, name: 'FDP-39 Release Governance Gate',
+    startedAt: '2026-12-15T15:40:08Z', completedAt: '2026-12-15T15:40:06Z',
+  });
+  assert.throws(() => selectEffectiveWorkflowArtifacts({
+    identity: runIdentity,
+    workflowAttempts: rerunWorkflowAttempts(runIdentity, ['2026-12-15T15:00:00Z'], ['2026-12-15T16:00:00Z']),
+    jobsByAttempt: [{ attempt: 1, jobs: [skipWithWiderTimestampAnomaly] }],
+    selectors: [{ artifactBase: 'fdp39-release-image-security', producerJobId: 'fdp39-release-governance', producerJobName: skipWithWiderTimestampAnomaly.name }],
+    artifacts: [],
+  }), /invalid execution timestamps/);
 });
 
 test('CI 952 preserved Kafka snapshots select the original authenticated attempt 1 artifact', () => {
@@ -285,6 +577,7 @@ test('rejects duplicate, expired, wrong workflow head, wrong run and missing-dig
   const wrongPhysicalRevision = artifact(1, { name: buildWorkflowArtifactName('npm-audit', { runId, runAttempt: 1, testedGitSha: 'e'.repeat(40) }) });
   assert.throws(() => select({ artifacts: [wrongPhysicalRevision] }), /found 0/);
   assert.throws(() => select({ artifacts: [artifact(1, { digest: null })] }), /digest is missing/);
+  assert.throws(() => select({ artifacts: [artifact(1, { digest: 'sha256:not-a-valid-digest' })] }), /digest is missing or malformed/);
 });
 
 test('rejects artifact creation outside the authenticated job interval and ambiguous executions', () => {
@@ -296,8 +589,8 @@ test('rejects artifact creation outside the authenticated job interval and ambig
   ] }), /ambiguous in workflow attempt 1/);
   assert.throws(() => select({ attempts: [
     { ...baseAttempts[0], jobs: [{ ...actual, run_attempt: 2 }] }, baseAttempts[1], baseAttempts[2],
-  ] }), /metadata is incomplete or inconsistent/);
+  ] }), /invalid workflow attempt identity/);
   assert.throws(() => select({ attempts: [
     { ...baseAttempts[0], jobs: [{ ...actual, run_id: '999' }] }, baseAttempts[1], baseAttempts[2],
-  ] }), /metadata is incomplete or inconsistent/);
+  ] }), /invalid workflow run ID/);
 });

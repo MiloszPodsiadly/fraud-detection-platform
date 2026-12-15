@@ -30,7 +30,12 @@ for (const file of files) {
   const source = readFileSync(join(root, file), "utf8");
   const namespaceImports = new Set();
 
-  for (const match of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*["']([^"']*\/api\/alertsApi\.js)["'];?/g)) {
+  if (/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)["'](?:[^"']*\/)?api\/apiTransport(?:\.[jt]sx?)?["']/.test(source)) {
+    failed = true;
+    console.error(file + " references the internal API transport outside the API layer");
+  }
+
+  for (const match of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*["'](?:[^"']*\/)?api\/alertsApi(?:\.[jt]sx?)?["'];?/g)) {
     const blocked = match[1]
       .split(",")
       .map((raw) => raw.trim().split(/\s+as\s+/)[0].trim())
@@ -41,7 +46,7 @@ for (const file of files) {
     }
   }
 
-  for (const match of source.matchAll(/export\s*\{([^}]+)\}\s*from\s*["']([^"']*\/api\/alertsApi\.js)["'];?/g)) {
+  for (const match of source.matchAll(/export\s*\{([^}]+)\}\s*from\s*["'](?:[^"']*\/)?api\/alertsApi(?:\.[jt]sx?)?["'];?/g)) {
     const blocked = match[1]
       .split(",")
       .map((raw) => raw.trim().split(/\s+as\s+/)[0].trim())
@@ -51,16 +56,16 @@ for (const file of files) {
       console.error(`${file} re-exports default alertsApi wrappers: ${blocked.join(", ")}`);
     }
   }
-  if (/export\s+\*\s+from\s*["'][^"']*\/api\/alertsApi\.js["'];?/.test(source)) {
+  if (/export\s+\*\s+from\s*["'](?:[^"']*\/)?api\/alertsApi(?:\.[jt]sx?)?["'];?/.test(source)) {
     failed = true;
     console.error(`${file} re-exports alertsApi.js from an auth-sensitive barrel`);
   }
-  if (/export\s+\{\s*default(?:\s+as\s+[A-Za-z_$][\w$]*)?\s*\}\s*from\s*["'][^"']*\/api\/alertsApi\.js["'];?/.test(source)) {
+  if (/export\s+\{\s*default(?:\s+as\s+[A-Za-z_$][\w$]*)?\s*\}\s*from\s*["'](?:[^"']*\/)?api\/alertsApi(?:\.[jt]sx?)?["'];?/.test(source)) {
     failed = true;
     console.error(`${file} re-exports the default alertsApi client from an auth-sensitive barrel`);
   }
 
-  for (const match of source.matchAll(/import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*["']([^"']*\/api\/alertsApi\.js)["'];?/g)) {
+  for (const match of source.matchAll(/import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*["'](?:[^"']*\/)?api\/alertsApi(?:\.[jt]sx?)?["'];?/g)) {
     namespaceImports.add(match[1]);
   }
   for (const namespace of namespaceImports) {
@@ -71,7 +76,7 @@ for (const file of files) {
     }
   }
 
-  if (/import\s*\(\s*["'][^"']*\/api\/alertsApi\.js["']\s*\)/.test(source)) {
+  if (/import\s*\(\s*["'](?:[^"']*\/)?api\/alertsApi(?:\.[jt]sx?)?["']\s*\)/.test(source)) {
     failed = true;
     console.error(`${file} dynamically imports alertsApi.js outside the API layer`);
   }
@@ -113,7 +118,7 @@ function isExcluded(file) {
   if (normalized.startsWith("analyst-console-ui/src/api/")) {
     return true;
   }
-  if (normalized === "analyst-console-ui/src/auth/authProvider.js") {
+  if (/^analyst-console-ui\/src\/auth\/authProvider\.[jt]s$/.test(normalized)) {
     return true;
   }
   if (/(\.test\.[jt]sx?|__mocks__|\/mocks\/|generated)/.test(normalized)) {

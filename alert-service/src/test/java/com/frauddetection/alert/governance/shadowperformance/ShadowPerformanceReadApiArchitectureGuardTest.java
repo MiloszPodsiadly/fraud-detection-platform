@@ -748,14 +748,14 @@ class ShadowPerformanceReadApiArchitectureGuardTest {
     }
 
     @Test
-    void uiCountersRemainShellContextAndDoNotEnterSummaryContract() throws Exception {
-        String shell = Files.readString(UI_ROOT.resolve("workspace/WorkspaceDashboardShell.jsx"));
-        String dashboard = Files.readString(UI_ROOT.resolve("components/ShadowPerformanceDashboard.jsx"));
-        String runtime = Files.readString(UI_ROOT.resolve("workspace/ShadowPerformanceWorkspaceRuntime.jsx"));
-        String container = Files.readString(UI_ROOT.resolve("workspace/ShadowPerformanceWorkspaceContainer.jsx"));
-        String page = Files.readString(UI_ROOT.resolve("pages/ShadowPerformanceDashboardPage.jsx"));
-        String navigation = Files.readString(UI_ROOT.resolve("workspace/WorkspaceNavigation.jsx"));
-        String counterHook = Files.readString(UI_ROOT.resolve("workspace/useWorkspaceCounters.js"));
+    void workspaceCountersRemainOutsideShadowPerformanceSummaryContract() throws Exception {
+        String shell = Files.readString(UI_ROOT.resolve("workspace/WorkspaceDashboardShell.tsx"));
+        String dashboard = Files.readString(UI_ROOT.resolve("components/ShadowPerformanceDashboard.tsx"));
+        String runtime = Files.readString(UI_ROOT.resolve("workspace/ShadowPerformanceWorkspaceRuntime.tsx"));
+        String container = Files.readString(UI_ROOT.resolve("workspace/ShadowPerformanceWorkspaceContainer.tsx"));
+        String page = Files.readString(UI_ROOT.resolve("pages/ShadowPerformanceDashboardPage.tsx"));
+        String navigation = Files.readString(UI_ROOT.resolve("workspace/WorkspaceNavigation.tsx"));
+        String counterHook = Files.readString(UI_ROOT.resolve("workspace/useWorkspaceCounters.ts"));
         List<String> summaryFields = Arrays.stream(ShadowPerformanceSummary.class.getRecordComponents())
                 .map(RecordComponent::getName)
                 .toList();
@@ -763,16 +763,13 @@ class ShadowPerformanceReadApiArchitectureGuardTest {
                 .map(RecordComponent::getName)
                 .toList();
 
-        assertThat(shell)
-                .contains("useWorkspaceCounters(",
-                        "includeTransactions: true",
-                        "workspaceCountersStatus={workspaceCounterState}",
-                        "showWorkspaceCounters={activeRoute.showWorkspaceCounters !== false}",
-                        "workspaceCounters={workspaceCountersForRoute}")
-                .contains("const workspaceCountersForRoute = activeRoute.key === \"fraudTransaction\"")
-                .contains("alerts: navigationState.alertPage?.totalElements ?? null")
-                .doesNotContain("activeRoute.key === \"transactionScoring\"",
-                        "transactions: navigationState.transactionPage?.totalElements ?? null");
+        assertThat(shell).doesNotContain(
+                "useWorkspaceCounters",
+                "workspaceCounters",
+                "workspaceCounterState",
+                "activeRoute.key === \"transactionScoring\"",
+                "transactions: navigationState.transactionPage?.totalElements ?? null"
+        );
         assertThat(counterHook).contains(
                 "listScoredTransactions({",
                 "query: \"\"",
@@ -780,8 +777,8 @@ class ShadowPerformanceReadApiArchitectureGuardTest {
                 "status: \"ALL\""
         );
         assertThat(navigation)
-                .contains("workspaceCounters.transactions")
-                .doesNotContain("transactionPage", "navigationState.transactionPage?.totalElements");
+                .contains("WORKSPACE_ROUTE_ENTRIES", "workspacePage === route.key")
+                .doesNotContain("workspaceCounters", "transactionPage", "navigationState.transactionPage?.totalElements");
         assertThat(summaryFields)
                 .contains("metrics", "evaluationPopulation")
                 .doesNotContain("workspaceCounters", "transactions", "totalTransactions", "totalFraudCases",
@@ -859,7 +856,10 @@ class ShadowPerformanceReadApiArchitectureGuardTest {
 
     private String uiSource() throws Exception {
         return Files.walk(UI_ROOT)
-                .filter(path -> path.toString().endsWith(".js") || path.toString().endsWith(".jsx"))
+                .filter(path -> path.toString().endsWith(".js") || path.toString().endsWith(".jsx")
+                        || path.toString().endsWith(".ts") || path.toString().endsWith(".tsx"))
+                .filter(path -> !path.getFileName().toString().contains(".test.")
+                        && !path.getFileName().toString().contains(".spec."))
                 .map(this::readUnchecked)
                 .reduce("", (left, right) -> left + "\n" + right);
     }

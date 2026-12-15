@@ -99,6 +99,18 @@ function platformSelectors() {
     addSelector(selectors, base, config.platformArtifacts[base], { downloadGroup: 'platform' });
   }
   addSelector(selectors, 'kafka-test-image', config.platformArtifacts['kafka-test-image'], { download: false, producerOutput: true });
+  const consumerPrefix = SECURITY_POLICY.platformGate.kafkaImageConsumerArtifactPrefix;
+  for (const consumer of SECURITY_POLICY.platformGate.kafkaImageConsumers) {
+    addSelector(selectors, `${consumerPrefix}-${consumer}`, config.kafkaConsumers[consumer], {
+      downloadGroup: 'platform', download: false,
+    });
+  }
+  const runtimePrefix = SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceArtifactPrefix;
+  for (const job of SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs) {
+    addSelector(selectors, `${runtimePrefix}-${job}`, config.kafkaRuntimeJobs[job], {
+      downloadGroup: 'platform', download: false,
+    });
+  }
   for (const [group, entries] of Object.entries(IMAGE_SECURITY_INVENTORY.groups)) {
     for (const entry of entries) {
       const jobId = group === 'backend' ? 'backend-images' : group === 'services' ? 'service-images' : 'infrastructure-images';

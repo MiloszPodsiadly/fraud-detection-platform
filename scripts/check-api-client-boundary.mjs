@@ -39,7 +39,11 @@ for (const file of files) {
   const source = readFileSync(join(root, file), "utf8");
   const ast = parse(source, {
     sourceType: "module",
-    plugins: ["jsx", "importAttributes"],
+    plugins: [
+      "importAttributes",
+      ...(file.endsWith(".ts") ? [] : ["jsx"]),
+      ...(/\.tsx?$/.test(file) ? ["typescript"] : [])
+    ],
     errorRecovery: false,
     ranges: true,
     tokens: false
@@ -47,6 +51,12 @@ for (const file of files) {
   const fetchAliases = new Set();
 
   traverse(ast, null, (node, parent) => {
+    const moduleSource = node.type === "CallExpression" && node.callee.type === "Import"
+      ? node.arguments[0]
+      : node.source;
+    if (typeof moduleSource?.value === "string" && /(^|\/)api\/apiTransport(?:\.[jt]sx?)?$/.test(moduleSource.value)) {
+      fail(file, node, "references the internal API transport outside the API layer");
+    }
     if (node.type === "ImportDeclaration" && isAlertsApiSource(node.source.value)) {
       inspectAlertsApiImport(file, node);
     }
@@ -155,7 +165,7 @@ function isAlertsApiLiteral(node) {
 }
 
 function isAlertsApiSource(value) {
-  return typeof value === "string" && /(^|\/)api\/alertsApi\.js$/.test(value.replaceAll("\\", "/"));
+  return typeof value === "string" && /(^|\/)api\/alertsApi(?:\.[jt]sx?)?$/.test(value.replaceAll("\\", "/"));
 }
 
 function traverse(node, parent, visitor) {
