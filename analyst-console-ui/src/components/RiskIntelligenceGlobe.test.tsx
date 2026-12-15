@@ -1,195 +1,226 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RiskIntelligenceGlobe } from "./RiskIntelligenceGlobe.js";
+import { createGlobeScene } from "../landing/globe/globeScene.js";
 
-function createCanvasContext() {
+vi.mock("../landing/globe/globeScene.js", () => ({ createGlobeScene: vi.fn() }));
+
+function mockScene() {
+  const scene = { resize: vi.fn(), setTheme: vi.fn(), render: vi.fn(), dispose: vi.fn() };
+  vi.mocked(createGlobeScene).mockReturnValue(scene);
+  return scene;
+}
+
+function mockFrames() {
+  let nextId = 0;
+  const pending = new Map<number, FrameRequestCallback>();
+  const request = vi.fn((frame: FrameRequestCallback) => {
+    pending.set(++nextId, frame);
+    return nextId;
+  });
+  vi.stubGlobal("requestAnimationFrame", request);
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => pending.delete(id));
+  vi.spyOn(performance, "now").mockReturnValue(0);
   return {
-    setTransform: vi.fn(),
-    clearRect: vi.fn(),
-    save: vi.fn(),
-    beginPath: vi.fn(),
-    ellipse: vi.fn(),
-    stroke: vi.fn(),
-    moveTo: vi.fn(),
-    lineTo: vi.fn(),
-    arc: vi.fn(),
-    fill: vi.fn(),
-    restore: vi.fn()
-  } as unknown as CanvasRenderingContext2D;
+    pending,
+    request,
+    advance(time: number) {
+      act(() => {
+        const frames = [...pending.values()];
+        pending.clear();
+        frames.forEach((frame) => frame(time));
+      });
+    }
+  };
 }
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(createGlobeScene).mockReset();
   vi.unstubAllGlobals();
 });
 
 describe("RiskIntelligenceGlobe", () => {
-  it("provides a usable static fallback and disables unavailable renderer controls", () => {
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-
-    render(<RiskIntelligenceGlobe />);
-
-    expect(screen.getByRole("img", { name: /illustrative three-dimensional network sphere/i })).toHaveAttribute("tabindex", "-1");
-    expect(document.querySelector(".riskGlobeFallback")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Motion unavailable" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Reset view" })).toBeDisabled();
-    expect(screen.getByText(/Canvas is unavailable; a static local illustration is shown/i)).toBeInTheDocument();
-  });
-
-  it("falls back to local artwork when Canvas drawing throws", () => {
-    const canvasContext = createCanvasContext();
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(canvasContext);
-    vi.spyOn(canvasContext, "clearRect").mockImplementation(() => {
-      throw new Error("Canvas renderer failed");
-    });
-
-    render(<RiskIntelligenceGlobe />);
-
-    expect(document.querySelector(".riskGlobeFallback")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Motion unavailable" })).toBeDisabled();
-    expect(screen.getByText(/Canvas is unavailable; a static local illustration is shown/i)).toBeInTheDocument();
-  });
-
-  it("supports intentional pointer drag, keyboard orbit, pause, resume and reset", () => {
-    const canvasContext = createCanvasContext();
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(canvasContext);
-    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
-    vi.stubGlobal("cancelAnimationFrame", vi.fn());
-
-    render(<RiskIntelligenceGlobe />);
-    const visual = screen.getByRole("img", { name: /illustrative three-dimensional network sphere/i });
-    const setPointerCapture = vi.fn();
-    const hasPointerCapture = vi.fn(() => true);
-    const releasePointerCapture = vi.fn();
-    Object.assign(visual, { setPointerCapture, hasPointerCapture, releasePointerCapture });
-
-    fireEvent.pointerDown(visual, { pointerId: 7, button: 0, clientX: 100, clientY: 100 });
-    expect(setPointerCapture).not.toHaveBeenCalled();
-    fireEvent.pointerMove(visual, { pointerId: 7, clientX: 102, clientY: 102 });
-    expect(setPointerCapture).not.toHaveBeenCalled();
-    fireEvent.pointerMove(visual, { pointerId: 7, clientX: 108, clientY: 108 });
-    expect(setPointerCapture).toHaveBeenCalledWith(7);
-    expect(canvasContext.clearRect).toHaveBeenCalled();
-    fireEvent.pointerUp(visual, { pointerId: 7 });
-    expect(releasePointerCapture).toHaveBeenCalledWith(7);
-
-    fireEvent.pointerDown(visual, { pointerId: 8, button: 0, clientX: 100, clientY: 100 });
-    fireEvent.pointerMove(visual, { pointerId: 8, clientX: 108, clientY: 108 });
-    fireEvent.pointerCancel(visual, { pointerId: 8 });
-    expect(releasePointerCapture).toHaveBeenCalledWith(8);
-
-    canvasContext.clearRect = vi.fn();
-    fireEvent.keyDown(visual, { key: "ArrowRight" });
-    expect(canvasContext.clearRect).toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Pause animation" }));
-    expect(screen.getByRole("button", { name: "Resume animation" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Resume animation" }));
-    expect(screen.getByRole("button", { name: "Pause animation" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Reset view" }));
-    expect(canvasContext.clearRect).toHaveBeenCalled();
-  });
-
-  it("starts with motion paused when the user requests reduced motion and permits explicit opt-in", () => {
-    const canvasContext = createCanvasContext();
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(canvasContext);
-    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
-    const requestFrame = vi.fn(() => 1);
-    vi.stubGlobal("requestAnimationFrame", requestFrame);
-    vi.stubGlobal("cancelAnimationFrame", vi.fn());
-
-    render(<RiskIntelligenceGlobe />);
-
-    expect(screen.getByRole("button", { name: "Resume animation" })).toBeEnabled();
-    expect(requestFrame).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Resume animation" }));
-    expect(screen.getByRole("button", { name: "Pause animation" })).toBeEnabled();
-    expect(requestFrame).toHaveBeenCalled();
-  });
-
-  it("updates animation when the system reduced-motion preference changes", () => {
-    const canvasContext = createCanvasContext();
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(canvasContext);
-    let updatePreference: ((event: MediaQueryListEvent) => void) | undefined;
-    let reducedMotion = false;
-    const mediaQuery = {
-      get matches() { return reducedMotion; },
-      addEventListener: vi.fn((_type: string, listener: (event: MediaQueryListEvent) => void) => {
-        updatePreference = listener;
-      }),
-      removeEventListener: vi.fn()
-    } as unknown as MediaQueryList;
-    vi.spyOn(window, "matchMedia").mockReturnValue(mediaQuery);
-    const requestFrame = vi.fn(() => 1);
-    const cancelFrame = vi.fn();
-    vi.stubGlobal("requestAnimationFrame", requestFrame);
-    vi.stubGlobal("cancelAnimationFrame", cancelFrame);
-
-    const { unmount } = render(<RiskIntelligenceGlobe />);
-    expect(screen.getByRole("button", { name: "Pause animation" })).toBeEnabled();
-
-    act(() => {
-      reducedMotion = true;
-      updatePreference?.({ matches: true } as MediaQueryListEvent);
-    });
-    expect(screen.getByRole("button", { name: "Resume animation" })).toBeEnabled();
-    expect(cancelFrame).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      reducedMotion = false;
-      updatePreference?.({ matches: false } as MediaQueryListEvent);
-    });
-    expect(screen.getByRole("button", { name: "Pause animation" })).toBeEnabled();
-    expect(requestFrame).toHaveBeenCalledTimes(2);
-
-    unmount();
-    expect(mediaQuery.removeEventListener).toHaveBeenCalledWith("change", updatePreference);
-  });
-
-  it("pauses offscreen and while the document is hidden, then resumes without a catch-up frame", () => {
-    const canvasContext = createCanvasContext();
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(canvasContext);
-    const requestFrame = vi.fn(() => 1);
-    const cancelFrame = vi.fn();
-    vi.stubGlobal("requestAnimationFrame", requestFrame);
-    vi.stubGlobal("cancelAnimationFrame", cancelFrame);
-
-    let updateIntersection: IntersectionObserverCallback | undefined;
-    const disconnectIntersection = vi.fn();
-    class TestIntersectionObserver {
-      constructor(callback: IntersectionObserverCallback) {
-        updateIntersection = callback;
+  it("renders identical frames at the same clock times with and without input", () => {
+    const frames = mockFrames();
+    function sequence(interact: boolean) {
+      const scene = mockScene();
+      const { container, unmount } = render(<RiskIntelligenceGlobe />);
+      expect(container.firstElementChild).toHaveAttribute("aria-hidden", "true");
+      expect(container.textContent).toBe("");
+      expect(container.querySelector("button, [role], [tabindex], a, [title]")).toBeNull();
+      const canvas = container.querySelector("canvas")!;
+      frames.advance(50);
+      if (interact) {
+        fireEvent.pointerEnter(canvas);
+        fireEvent.pointerDown(canvas, { pointerId: 1, clientX: 0 });
+        fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 120, clientY: 40 });
+        fireEvent.pointerUp(canvas, { pointerId: 1 });
+        fireEvent.click(canvas);
+        fireEvent.keyDown(canvas, { key: "ArrowRight" });
+        expect(fireEvent.touchStart(canvas)).toBe(true);
+        expect(fireEvent.wheel(canvas, { deltaY: 40 })).toBe(true);
       }
-      observe() {}
-      disconnect() { disconnectIntersection(); }
-      unobserve() {}
-      takeRecords() { return []; }
+      frames.advance(100);
+      for (let time = 200; time <= 8000; time += 100) frames.advance(time);
+      expect(frames.pending.size).toBe(1);
+      expect(scene.render).toHaveBeenLastCalledWith(8000 / 70_000 * Math.PI * 2, 0, 8000, false);
+      unmount();
+      return scene.render.mock.calls;
     }
-    vi.stubGlobal("IntersectionObserver", TestIntersectionObserver);
+    expect(sequence(true)).toEqual(sequence(false));
+  });
 
+  it.each([true, false])("honors reduced motion (initially %s) without replay", (matches) => {
+    const media = Object.assign(new EventTarget(), { matches });
+    vi.stubGlobal("matchMedia", () => media);
+    const frames = mockFrames();
+    const scene = mockScene();
+    render(<RiskIntelligenceGlobe />);
+    expect(scene.render).toHaveBeenCalledWith(0, 0, 0, matches);
+    expect(frames.pending.size).toBe(matches ? 0 : 1);
+    frames.advance(80);
+    media.matches = true;
+    media.dispatchEvent(new Event("change"));
+    expect(frames.pending.size).toBe(0);
+    const frozenTime = matches ? 0 : 80;
+    expect(scene.render.mock.lastCall!.slice(2)).toEqual([frozenTime, true]);
+    const renders = scene.render.mock.calls.length;
+    frames.advance(6000);
+    expect(scene.render).toHaveBeenCalledTimes(renders);
+    media.matches = false;
+    media.dispatchEvent(new Event("change"));
+    expect(frames.pending.size).toBe(1);
+    expect(scene.render.mock.lastCall!.slice(2)).toEqual([frozenTime, false]);
+  });
+
+  it("stops an in-flight frame when the reduced motion event is delayed", () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", () => media);
+    const frames = mockFrames();
+    const scene = mockScene();
+    render(<RiskIntelligenceGlobe />);
+    frames.advance(60);
+    media.matches = true;
+    frames.advance(120);
+    expect(scene.render.mock.lastCall!.slice(2)).toEqual([60, true]);
+    expect(frames.pending.size).toBe(0);
+  });
+
+  it("preserves orientation on resize and palette changes", async () => {
+    vi.stubGlobal("ResizeObserver", undefined);
+    const frames = mockFrames();
+    const scene = mockScene();
+    render(<RiskIntelligenceGlobe />);
+    frames.advance(80);
+    const settled = scene.render.mock.lastCall;
+    try {
+      await act(async () => { document.documentElement.dataset.theme = "dark"; });
+      expect(scene.setTheme).toHaveBeenLastCalledWith("dark");
+      fireEvent.resize(window);
+      frames.advance(81);
+      expect(scene.render.mock.lastCall).toEqual(settled);
+      expect(frames.pending.size).toBe(1);
+    } finally {
+      delete document.documentElement.dataset.theme;
+    }
+  });
+
+  it.each(["hidden", "offscreen"])("pauses while %s and resumes without a jump", (reason) => {
+    let notify: (entries: { isIntersecting: boolean }[]) => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: typeof notify) { notify = callback; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const frames = mockFrames();
+    const scene = mockScene();
     const { unmount } = render(<RiskIntelligenceGlobe />);
-    expect(requestFrame).toHaveBeenCalledTimes(1);
-
-    act(() => updateIntersection?.([{ isIntersecting: false } as IntersectionObserverEntry] as IntersectionObserverEntry[], {} as IntersectionObserver));
-    expect(cancelFrame).toHaveBeenCalledTimes(1);
-    expect(requestFrame).toHaveBeenCalledTimes(1);
-
-    act(() => updateIntersection?.([{ isIntersecting: true } as IntersectionObserverEntry] as IntersectionObserverEntry[], {} as IntersectionObserver));
-    expect(requestFrame).toHaveBeenCalledTimes(2);
-
-    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
-    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-    act(() => document.dispatchEvent(new Event("visibilitychange")));
-    expect(cancelFrame).toHaveBeenCalledTimes(2);
-    expect(requestFrame).toHaveBeenCalledTimes(2);
-
-    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
-    act(() => document.dispatchEvent(new Event("visibilitychange")));
-    expect(requestFrame).toHaveBeenCalledTimes(3);
-
+    frames.advance(100);
+    const last = scene.render.mock.lastCall;
+    scene.render.mockClear();
+    if (reason === "hidden") {
+      visibility.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      expect(frames.pending.size).toBe(0);
+      visibility.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+    } else {
+      notify!([{ isIntersecting: false }]);
+      expect(frames.pending.size).toBe(0);
+      notify!([{ isIntersecting: true }]);
+    }
+    expect(scene.render.mock.calls).toEqual([last]);
+    expect(frames.pending.size).toBe(1);
+    frames.advance(10_000);
+    expect(scene.render.mock.lastCall![2]).toBe(200);
     unmount();
-    expect(cancelFrame).toHaveBeenCalledTimes(3);
-    expect(disconnectIntersection).toHaveBeenCalledTimes(1);
-    if (visibilityDescriptor) Object.defineProperty(document, "visibilityState", visibilityDescriptor);
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it.each(["initialization", "context loss", "draw"])("silently displays local artwork on %s failure", (failure) => {
+    const frames = mockFrames();
+    const scene = mockScene();
+    const fail = () => { throw new Error("renderer failed"); };
+    if (failure === "initialization") vi.mocked(createGlobeScene).mockImplementation(fail);
+    const { container, rerender } = render(<RiskIntelligenceGlobe />);
+    if (failure === "context loss") fireEvent(container.querySelector("canvas")!, new Event("webglcontextlost"));
+    if (failure === "draw") {
+      scene.render.mockImplementation(fail);
+      frames.advance(100);
+    }
+    rerender(<RiskIntelligenceGlobe />);
+    expect(createGlobeScene).toHaveBeenCalledOnce();
+    expect(scene.dispose).toHaveBeenCalledTimes(failure === "initialization" ? 0 : 1);
+    expect(container.querySelector(".riskGlobeFallback")).toBeInTheDocument();
+    expect(container.querySelector("canvas, button, [tabindex]")).toBeNull();
+    expect(container.textContent).toBe("");
+    expect(frames.pending.size).toBe(0);
+  });
+
+  it("keeps a single frame owner in Strict Mode and releases both scenes", () => {
+    const frames = mockFrames();
+    const scene = mockScene();
+    vi.stubGlobal("ResizeObserver", undefined);
+    const { unmount } = render(<StrictMode><RiskIntelligenceGlobe /></StrictMode>);
+    expect(frames.pending.size).toBe(1);
+    fireEvent.resize(window);
+    expect(frames.pending.size).toBe(2);
+    unmount();
+    const renders = scene.render.mock.calls.length;
+    fireEvent.resize(window);
+    frames.advance(200);
+    expect(scene.render).toHaveBeenCalledTimes(renders);
+    expect(scene.dispose).toHaveBeenCalledTimes(2);
+    expect(frames.pending.size).toBe(0);
+  });
+
+  it("measures and recolors one scene, then releases it on unmount", async () => {
+    const frames = mockFrames();
+    const scene = mockScene();
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 580, height: 560 } as DOMRect);
+    vi.stubGlobal("ResizeObserver", undefined);
+    const root = document.documentElement;
+    root.dataset.theme = "light";
+    try {
+      const { unmount } = render(<RiskIntelligenceGlobe />);
+      expect(scene.resize).toHaveBeenCalledWith(580, 560, window.devicePixelRatio || 1);
+      expect(scene.setTheme).toHaveBeenCalledWith("light");
+      expect(document.querySelectorAll(".riskGlobeCanvas")).toHaveLength(1);
+      await act(async () => { root.dataset.theme = "dark"; });
+      expect(scene.setTheme).toHaveBeenLastCalledWith("dark");
+      act(() => window.dispatchEvent(new Event("resize")));
+      frames.advance(50);
+      expect(scene.resize).toHaveBeenCalledTimes(2);
+      expect(createGlobeScene).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(scene.dispose).toHaveBeenCalledTimes(1);
+      expect(document.querySelector(".riskGlobeCanvas")).not.toBeInTheDocument();
+    } finally {
+      delete root.dataset.theme;
+    }
   });
 });

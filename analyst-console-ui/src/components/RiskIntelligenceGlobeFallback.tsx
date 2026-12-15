@@ -1,75 +1,47 @@
-interface RiskIntelligenceGlobeFailureFallbackProps {
-  onRetry: () => void;
-}
+import { createGlobeMesh } from "../landing/globe/globeGeometry.js";
 
 export function RiskIntelligenceGlobePlaceholder() {
   return (
-    <section className="riskGlobe" aria-labelledby="risk-globe-title" aria-busy="true">
-      <div
-        className="riskGlobeVisual isStatic"
-        role="img"
-        aria-label="Illustrative three-dimensional network sphere. It contains no live operational or customer data."
-      >
+    <div className="riskGlobe" aria-hidden="true">
+      <div className="riskGlobeVisual">
         <StaticRiskGlobeArtwork />
-        <div className="riskGlobeAnnotation" aria-hidden="true">
-          <span />
-          <span>Network illustration</span>
-        </div>
       </div>
-      <div className="riskGlobeFooter">
-        <div>
-          <h2 id="risk-globe-title">A connected view of risk.</h2>
-          <p>Illustrative geometry only. No live activity or customer information is displayed.</p>
-        </div>
-      </div>
-      <p className="riskGlobeKeyboardHint" role="status">Preparing the local interactive illustration.</p>
-    </section>
+    </div>
   );
 }
 
-export function RiskIntelligenceGlobeFailureFallback({ onRetry }: RiskIntelligenceGlobeFailureFallbackProps) {
-  return (
-    <section className="riskGlobe" aria-labelledby="risk-globe-title">
-      <div
-        className="riskGlobeVisual isStatic"
-        role="img"
-        aria-label="Illustrative three-dimensional network sphere. It contains no live operational or customer data."
-      >
-        <StaticRiskGlobeArtwork />
-        <div className="riskGlobeAnnotation" aria-hidden="true">
-          <span />
-          <span>Network illustration</span>
-        </div>
-      </div>
-      <div className="riskGlobeFooter">
-        <div>
-          <h2 id="risk-globe-title">A connected view of risk.</h2>
-          <p>The interactive illustration is unavailable. Sign-in and workspace access remain available.</p>
-        </div>
-        <div className="riskGlobeControls" role="group" aria-label="Network illustration recovery">
-          <button type="button" className="riskGlobeControl" onClick={onRetry}>Retry illustration</button>
-        </div>
-      </div>
-      <p className="riskGlobeKeyboardHint" role="status">A local static illustration is shown.</p>
-    </section>
-  );
+// Group the projected network into a few SVG paths, without a DOM element per point.
+function projectNetwork() {
+  const { points, edges } = createGlobeMesh(750);
+  const projected = points.map(({ x, y, z }) => {
+    const scale = 635 / (4.1 - z);
+    return `${(200 + x * scale).toFixed(1)} ${(200 - y * scale).toFixed(1)}`;
+  });
+  const paths = { rear: "", front: "", spokes: "", fine: "", relay: "", hub: "" };
+  for (const { from, to, kind } of edges) {
+    const layer = kind !== "local" ? "spokes" : points[from]!.z + points[to]!.z < 0 ? "rear" : "front";
+    paths[layer] += `M${projected[from]}L${projected[to]}`;
+  }
+  for (const point of points) paths[point.tier] += `M${projected[point.id]}h.01`;
+  return paths;
 }
+
+let artwork: ReturnType<typeof projectNetwork> | undefined;
 
 export function StaticRiskGlobeArtwork() {
+  const paths = artwork ??= projectNetwork();
   return (
-    <svg className="riskGlobeFallback" viewBox="0 0 640 360" aria-hidden="true" focusable="false">
-      <circle cx="320" cy="180" r="122" />
-      <ellipse cx="320" cy="180" rx="126" ry="44" />
-      <ellipse cx="320" cy="180" rx="54" ry="120" />
-      <path d="m206 146 48-61 61 24 48-50 67 42 39-12M206 146l32 76 77-28 67 49 48-57 69 21M254 85l-16 137m77-113 0 85m48-135 19 184m48-142v85" />
-      <g>
-        <circle cx="206" cy="146" r="4" /><circle cx="254" cy="85" r="4" />
-        <circle cx="315" cy="109" r="4" /><circle cx="363" cy="59" r="4" />
-        <circle cx="430" cy="101" r="4" /><circle cx="469" cy="89" r="4" />
-        <circle cx="238" cy="222" r="4" /><circle cx="315" cy="194" r="4" />
-        <circle cx="382" cy="243" r="4" /><circle cx="430" cy="186" r="4" />
-        <circle cx="499" cy="207" r="4" />
-      </g>
+    <svg className="riskGlobeFallback" viewBox="0 0 400 400" aria-hidden="true" focusable="false"
+      fill="none" strokeLinecap="round" strokeWidth=".7">
+      <ellipse cx="200" cy="200" rx="192" ry="62" transform="rotate(-16 200 200)" stroke="#fff" opacity=".65" />
+      <ellipse cx="200" cy="200" rx="187" ry="48" transform="rotate(-30 200 200)" stroke="#a9eeff" strokeDasharray="1 3" />
+      <path d={paths.rear} stroke="var(--globe-art-mid)" opacity=".55" />
+      <path d={paths.front} stroke="var(--globe-art-light)" opacity=".85" />
+      <path d={paths.spokes} stroke="#eefaff" opacity=".8" />
+      <path d={paths.fine} stroke="var(--globe-art-mid)" strokeWidth="1.5" />
+      <path d={paths.relay} stroke="#c7f7ff" strokeWidth="2" />
+      <path d={paths.hub} stroke="#41dfff" strokeWidth="10" opacity=".35" />
+      <path d={paths.hub} stroke="white" strokeWidth="4.5" />
     </svg>
   );
 }

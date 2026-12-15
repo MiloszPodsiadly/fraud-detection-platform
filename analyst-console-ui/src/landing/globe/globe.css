@@ -1,0 +1,56 @@
+.riskGlobe {
+  --globe-art-light: #80c4fc;
+  --globe-art-mid: #367ac8;
+  --globe-ground: #ccffffb8;
+  --globe-reflection: #f0ffff66;
+
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  pointer-events: none;
+}
+
+html[data-theme="dark"] .riskGlobe {
+  --globe-art-light: #58a1eb;
+  --globe-art-mid: #2359a5;
+  --globe-ground: #5daeff66;
+  --globe-reflection: #6eaaff30;
+}
+
+.riskGlobeVisual {
+  position: relative;
+  width: min(100%, var(--landing-scene-size));
+  aspect-ratio: 1;
+  margin-inline: auto;
+  overflow: visible;
+}
+
+.riskGlobeVisual::after {
+  content: "";
+  position: absolute;
+  left: 20%;
+  bottom: 1.5%;
+  width: 60%;
+  height: 7%;
+  border-radius: 50%;
+  background:
+    radial-gradient(ellipse, var(--globe-ground), #418de324 54%, transparent 70%),
+    linear-gradient(transparent, var(--globe-reflection), transparent) border-box;
+  border-inline: 2px solid var(--globe-reflection);
+  box-shadow: 0 0 22px #398ee22b;
+  pointer-events: none;
+}
+
+.riskGlobeHost,
+.riskGlobeCanvas,
+.riskGlobeFallback {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.riskGlobeHost,
+.riskGlobeFallback {
+  position: absolute;
+  inset: 0;
+}

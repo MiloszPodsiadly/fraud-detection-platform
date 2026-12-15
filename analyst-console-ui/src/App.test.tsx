@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -318,6 +318,7 @@ describe("App", () => {
     await waitFor(() => expect(refreshSession).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole("heading", { name: "Your session has expired" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign in again with OIDC" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check sign-in again" })).toBeEnabled();
     expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
     expect(listAlerts).not.toHaveBeenCalled();
     expect(listFraudCaseWorkQueue).not.toHaveBeenCalled();
@@ -329,18 +330,60 @@ describe("App", () => {
     callbackPath.value = false;
     render(<App />);
 
-    expect(await screen.findByRole("heading", { name: "Sign in to continue" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sign in with OIDC" })).toBeEnabled();
-    expect(screen.getByRole("combobox", { name: "Color theme" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Sign in to continue" })).toHaveClass("srOnly");
+    expect(screen.getByRole("button", { name: "Access platform" })).toBeEnabled();
+    expect(screen.getByRole("radiogroup", { name: "Color theme" })).toBeInTheDocument();
+    expect(screen.queryByRole("banner")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Fraud Detection Platform")).toHaveLength(1);
+    expect(screen.queryByText("Analyst workspace")).not.toBeInTheDocument();
+    expect(document.querySelector(".publicAuthSignIn")).toBeInTheDocument();
+    expect(document.querySelector(".publicAuthCard")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Transactions" })).not.toBeInTheDocument();
+    expect(createAlertsApiClient).not.toHaveBeenCalled();
     expect(listAlerts).not.toHaveBeenCalled();
     expect(listFraudCaseWorkQueue).not.toHaveBeenCalled();
     expect(getFraudCaseWorkQueueSummary).not.toHaveBeenCalled();
     expect(listScoredTransactions).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Sign in with OIDC" }));
+    fireEvent.click(screen.getByRole("button", { name: "Access platform" }));
     expect(providerState.value.beginLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts one organization sign-in while the BFF redirect is pending and allows recovery on failure", async () => {
+    const redirect = deferred();
+    providerState.value = {
+      ...providerState.value,
+      kind: "bff",
+      requiresSessionBootstrap: true,
+      beginLogin: vi.fn().mockReturnValueOnce(redirect.promise)
+    };
+    render(<App />);
+
+    const signIn = await screen.findByRole("button", { name: "Access platform" });
+    fireEvent.click(signIn);
+    expect(signIn).toBeDisabled();
+    expect(signIn).toHaveAccessibleName("Redirecting to sign in…");
+    fireEvent.click(signIn);
+    expect(providerState.value.beginLogin).toHaveBeenCalledTimes(1);
+
+    redirect.reject(new Error("state=do-not-disclose"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The sign-in redirect could not be started");
+    expect(signIn).toHaveAccessibleDescription(/The sign-in redirect could not be started/);
+    expect(signIn).toBeEnabled();
+    expect(screen.queryByText(/do-not-disclose/)).not.toBeInTheDocument();
+    expect(createAlertsApiClient).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
+  });
+
+  it("keeps public landing and globe styles out of the protected shell stylesheet", () => {
+    const shellCss = readFileSync(resolve(process.cwd(), "src/components/application-shell.css"), "utf8");
+    const landingCss = readFileSync(resolve(process.cwd(), "src/landing/landing.css"), "utf8");
+    const signInRule = landingCss.match(/\.publicAuthSignIn\s*\{([^}]*)\}/)?.[1] ?? "";
+
+    expect(shellCss).not.toMatch(/\.(?:publicAuth|riskGlobe)/);
+    expect(signInRule).not.toMatch(/\b(?:background|border|box-shadow)\s*:/);
+    expect(landingCss).not.toMatch(/(^|})\s*(?:body|:root|\*)\s*\{/m);
   });
 
   it("keeps protected content hidden while the initial identity check is pending", async () => {
@@ -351,6 +394,8 @@ describe("App", () => {
     render(<App />);
 
     expect(screen.getByRole("heading", { name: "Checking your sign-in" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /sign in|access platform/i })).not.toBeInTheDocument();
+    expect(createAlertsApiClient).not.toHaveBeenCalled();
     expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Transactions" })).not.toBeInTheDocument();
     expect(listAlerts).not.toHaveBeenCalled();
@@ -370,6 +415,13 @@ describe("App", () => {
     expect(screen.queryByText(/access_token|must-not-render/)).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
     expect(listAlerts).not.toHaveBeenCalled();
+
+    refreshSession.mockResolvedValueOnce(providerState.value.getInitialSession());
+    fireEvent.click(screen.getByRole("button", { name: "Check sign-in again" }));
+    expect(await screen.findByRole("button", { name: "Access platform" })).toBeEnabled();
+    expect(refreshSession).toHaveBeenCalledTimes(2);
+    expect(providerState.value.beginLogin).not.toHaveBeenCalled();
+    expect(createAlertsApiClient).not.toHaveBeenCalled();
   });
 
   it("does not offer provider sign-in when required configuration is missing", async () => {
@@ -383,7 +435,8 @@ describe("App", () => {
 
     expect(await screen.findByRole("heading", { name: "Sign in to continue" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign-in is not configured" })).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent("Ask your administrator to configure the identity provider");
+    const signIn = screen.getByRole("region", { name: "Sign in to continue" });
+    expect(within(signIn).getByRole("status")).toHaveTextContent("Ask your administrator to configure the identity provider");
     expect(listAlerts).not.toHaveBeenCalled();
   });
 
@@ -392,7 +445,7 @@ describe("App", () => {
     providerState.value.beginLogin.mockRejectedValue(new Error("authorization_code=must-not-render"));
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Sign in with OIDC" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Access platform" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("The sign-in redirect could not be started");
     expect(screen.queryByText(/authorization_code|must-not-render/)).not.toBeInTheDocument();
@@ -410,6 +463,9 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: "Sign in again with OIDC" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Workspace overview metrics" })).not.toBeInTheDocument();
     expect(listAlerts).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again with OIDC" }));
+    expect(providerState.value.beginLogin).toHaveBeenCalledTimes(1);
+    expect(createAlertsApiClient).not.toHaveBeenCalled();
   });
 
   it("loads analyst workspace data once after an authenticated oidc bootstrap without flipping the session badge back to loading", async () => {

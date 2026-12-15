@@ -1,10 +1,9 @@
 import { Component } from "react";
 import type { ReactNode } from "react";
-import { RiskIntelligenceGlobeFailureFallback } from "./RiskIntelligenceGlobeFallback.js";
+import { RiskIntelligenceGlobePlaceholder } from "./RiskIntelligenceGlobeFallback.js";
 
 interface GlobeRendererErrorBoundaryProps {
   children: ReactNode;
-  onRetry: () => void;
 }
 
 interface GlobeRendererErrorBoundaryState {
@@ -22,9 +21,6 @@ export class GlobeRendererErrorBoundary extends Component<
   }
 
   render() {
-    if (this.state.failed) {
-      return <RiskIntelligenceGlobeFailureFallback onRetry={this.props.onRetry} />;
-    }
-    return this.props.children;
+    return this.state.failed ? <RiskIntelligenceGlobePlaceholder /> : this.props.children;
   }
 }
