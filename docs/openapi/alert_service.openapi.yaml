@@ -1810,7 +1810,7 @@ components:
         label: { type: string }
         lowerInclusive: { type: number, minimum: 0, maximum: 1 }
         upperExclusive: { type: number, minimum: 0, maximum: 1 }
-        includesOne: { type: boolean, description: True only for the final bin, which includes the exact score 1.0. }
+        includesOne: { type: boolean, description: "True only for the final bin, which includes the exact score 1.0." }
         count: { type: integer, format: int64, minimum: 0 }
     OperationsCurrencyValueDistribution:
       type: object
@@ -1833,10 +1833,10 @@ components:
         coverageSemantics: { type: string }
         scoreRecordsInWindow: { type: integer, format: int64, minimum: 0, description: Current timestamped scored-transaction projections in the half-open window; this is not a historical scoring-occurrence count. }
         validScoreRecords: { type: integer, format: int64, minimum: 0, description: Records with a numeric fraud score in the inclusive range 0 through 1. }
-        unknownOrInvalidScoreRecords: { type: integer, format: int64, minimum: 0, description: Window records whose score is missing, non-numeric or outside 0 through 1. }
+        unknownOrInvalidScoreRecords: { type: integer, format: int64, minimum: 0, description: "Window records whose score is missing, non-numeric or outside 0 through 1." }
         unknownRiskRecords: { type: integer, format: int64, minimum: 0, description: Window records with a missing or unrecognized risk category. }
         reviewRecommendationEligibleRecords: { type: integer, format: int64, minimum: 0, description: Denominator containing only AVAILABLE or DEGRADED records with a recognized recommendation. }
-        reviewRecommendedRecords: { type: integer, format: int64, minimum: 0, description: Eligible records recommending review, case creation or step-up review. }
+        reviewRecommendedRecords: { type: integer, format: int64, minimum: 0, description: "Eligible records recommending review, case creation or step-up review." }
         reviewRecommendationUnknownOrExcludedRecords: { type: integer, format: int64, minimum: 0, description: Window records not included in the eligible recommendation-rate denominator. }
         activity:
           type: array

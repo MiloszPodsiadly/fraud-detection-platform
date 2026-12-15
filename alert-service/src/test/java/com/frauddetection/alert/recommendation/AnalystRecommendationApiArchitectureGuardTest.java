@@ -123,7 +123,9 @@ class AnalystRecommendationApiArchitectureGuardTest {
             for (Path path : paths.filter(Files::isRegularFile)
                     .filter(file -> file.toString().endsWith(".java")
                             || file.toString().endsWith(".js")
-                            || file.toString().endsWith(".jsx"))
+                            || file.toString().endsWith(".jsx")
+                            || file.toString().endsWith(".ts")
+                            || file.toString().endsWith(".tsx"))
                     .filter(file -> !file.toString().contains(".test."))
                     .toList()) {
                 content.append(Files.readString(path)).append('\n');

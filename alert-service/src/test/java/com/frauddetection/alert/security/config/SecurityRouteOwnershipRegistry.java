@@ -35,6 +35,10 @@ final class SecurityRouteOwnershipRegistry {
         route(routes, "GET", "/api/v1/alerts/{alertId}", "AlertAuthorizationRules");
         route(routes, "GET", "/api/v1/alerts/{alertId}/assistant-summary", "AlertAuthorizationRules");
         route(routes, "POST", "/api/v1/alerts/{alertId}/decision", "AlertAuthorizationRules");
+        route(routes, "GET", "/api/v1/operations/analytics/transactions", "TransactionAuthorizationRules");
+        route(routes, "GET", "/api/v1/operations/analytics/alerts", "AlertAuthorizationRules");
+        route(routes, "GET", "/api/v1/operations/analytics/suspicious-signals", "SuspiciousTransactionAuthorizationRules");
+        route(routes, "GET", "/api/v1/operations/analytics/fraud-cases", "FraudCaseAuthorizationRules");
         fraudCaseRoutes(routes, "/api/v1/fraud-cases");
         route(routes, "GET", "/api/v1/fraud-cases/work-queue/summary", "FraudCaseAuthorizationRules");
         route(routes, "GET", "/api/v1/transactions/scored", "TransactionAuthorizationRules");
