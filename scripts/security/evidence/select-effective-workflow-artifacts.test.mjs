@@ -334,6 +334,45 @@ test('selects a later successful execution after multiple authenticated empty-st
   assert.equal(selected[0].artifactId, '16903440870');
 });
 
+test('selects a Kafka consumer success from attempt 2 after its attempt 1 failure in a gate run at attempt 3', () => {
+  const runIdentity = rerunIdentity(3);
+  const workflowAttempts = rerunWorkflowAttempts(runIdentity,
+    ['2026-12-15T15:00:00Z', '2026-12-15T16:01:00Z', '2026-12-15T17:01:00Z'],
+    ['2026-12-15T16:00:00Z', '2026-12-15T17:00:00Z', '2026-12-15T17:30:00Z']);
+  const producerJobName = 'Backend Maven Build';
+  const artifactBase = 'kafka-test-image-consumer-backend';
+  const failedAttempt1 = rerunExecutedJob(runIdentity, {
+    id: 152660000001, attempt: 1, name: producerJobName,
+    startedAt: '2026-12-15T15:20:00Z', completedAt: '2026-12-15T15:30:00Z', conclusion: 'failure',
+  });
+  const successfulAttempt2 = rerunExecutedJob(runIdentity, {
+    id: 152690000001, attempt: 2, name: producerJobName,
+    startedAt: '2026-12-15T16:20:00Z', completedAt: '2026-12-15T16:30:00Z',
+  });
+  const preservedAttempt2InSnapshot3 = rerunExecutedJob(runIdentity, {
+    id: 152700000001, attempt: 3, name: producerJobName,
+    startedAt: '2026-12-15T16:20:00Z', completedAt: '2026-12-15T16:30:00Z',
+  });
+  const [selected] = selectEffectiveWorkflowArtifacts({
+    identity: runIdentity,
+    workflowAttempts,
+    jobsByAttempt: [
+      { attempt: 1, jobs: [failedAttempt1] },
+      { attempt: 2, jobs: [successfulAttempt2] },
+      { attempt: 3, jobs: [preservedAttempt2InSnapshot3] },
+    ],
+    selectors: [{ artifactBase, producerJobId: 'backend', producerJobName }],
+    artifacts: [rerunArtifact(runIdentity, {
+      id: 16902000001, base: artifactBase, attempt: 2,
+      createdAt: '2026-12-15T16:25:00Z', digest: `sha256:${'c'.repeat(64)}`,
+    })],
+  });
+
+  assert.equal(selected.producerAttempt, 2);
+  assert.equal(selected.artifactId, '16902000001');
+  assert.equal(selected.producerJobRunId, '152690000001');
+});
+
 test('skipped-only histories and artifacts cannot authorize a producer', () => {
   const runIdentity = rerunIdentity(2);
   const workflowAttempts = rerunWorkflowAttempts(runIdentity,

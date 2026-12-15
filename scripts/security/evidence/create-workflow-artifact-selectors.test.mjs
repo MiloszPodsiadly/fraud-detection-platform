@@ -30,6 +30,36 @@ test('platform selector inventory covers required evidence, every image, and its
   assert.equal(new Set(document.selectors.map((item) => item.artifactBase)).size, document.selectors.length);
 });
 
+test('platform selectors authenticate every Kafka consumer execution without downloading consumer artifacts', () => {
+  const platformByBase = new Map(createArtifactSelectorDocument('platform').selectors.map((item) => [item.artifactBase, item]));
+  const kafkaByBase = new Map(createArtifactSelectorDocument('kafka').selectors.map((item) => [item.artifactBase, item]));
+  const metadataBases = [
+    ...SECURITY_POLICY.platformGate.kafkaImageConsumers.map((job) =>
+      `${SECURITY_POLICY.platformGate.kafkaImageConsumerArtifactPrefix}-${job}`),
+    ...SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs.map((job) =>
+      `${SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceArtifactPrefix}-${job}`),
+  ];
+
+  assert.equal(SECURITY_POLICY.platformGate.kafkaImageConsumers.length, 12);
+  assert.equal(SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs.length, 3);
+  for (const base of metadataBases) {
+    const platformSelector = platformByBase.get(base);
+    const kafkaSelector = kafkaByBase.get(base);
+    assert.ok(platformSelector, `missing platform selector ${base}`);
+    assert.deepEqual({
+      producerJobId: platformSelector.producerJobId,
+      producerJobName: platformSelector.producerJobName,
+      matrixCell: platformSelector.matrixCell,
+    }, {
+      producerJobId: kafkaSelector.producerJobId,
+      producerJobName: kafkaSelector.producerJobName,
+      matrixCell: kafkaSelector.matrixCell,
+    });
+    assert.equal(platformSelector.download, false, `${base} must be metadata-only`);
+    assert.equal(platformSelector.producerOutput, false, `${base} must not replace the shared image producer output`);
+  }
+});
+
 test('Kafka selectors require actual consuming jobs and isolate the producer download', () => {
   const document = createArtifactSelectorDocument('kafka');
   const byBase = new Map(document.selectors.map((item) => [item.artifactBase, item]));

@@ -109,7 +109,18 @@ export function buildPlatformSecurityEvidence({
       return base;
     }
   };
-  const producerAttemptFor = (base) => String(effectiveArtifactSelections?.get(base)?.producerAttempt ?? runAttempt ?? '');
+  const missingProducerSelections = new Set();
+  const producerAttemptFor = (base) => {
+    const selected = effectiveArtifactSelections?.get(base);
+    if (effectiveArtifactSelections && (!selected || !/^[1-9][0-9]*$/.test(String(selected.producerAttempt)))) {
+      if (!missingProducerSelections.has(base)) {
+        failures.push(`Required producer ${base} has no authenticated effective execution selection.`);
+        missingProducerSelections.add(base);
+      }
+      return '';
+    }
+    return String(selected?.producerAttempt ?? runAttempt ?? '');
+  };
   const artifactDirectories = new Map();
   try {
     for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -131,12 +142,25 @@ export function buildPlatformSecurityEvidence({
     ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => entry.artifactName),
     ...SECURITY_POLICY.platformGate.historicalImageArtifacts,
   ];
+  const kafkaExecutionSelectionBases = [
+    ...SECURITY_POLICY.platformGate.kafkaImageConsumers.map((job) =>
+      `${SECURITY_POLICY.platformGate.kafkaImageConsumerArtifactPrefix}-${job}`),
+    ...SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs.map((job) =>
+      `${SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceArtifactPrefix}-${job}`),
+  ];
   if (effectiveArtifactSelections) {
     for (const base of expectedSelectedBases) {
       const selected = effectiveArtifactSelections.get(base);
       if (!selected || !selected.download || selected.downloadGroup !== 'platform') {
         failures.push(`Required platform artifact ${base} has no exact authenticated download selection.`);
       }
+    }
+    for (const base of kafkaExecutionSelectionBases) {
+      const selected = effectiveArtifactSelections.get(base);
+      if (!selected || selected.download !== false || selected.producerOutput !== false) {
+        failures.push(`Required Kafka execution ${base} has no exact authenticated metadata-only selection.`);
+      }
+      producerAttemptFor(base);
     }
   }
 

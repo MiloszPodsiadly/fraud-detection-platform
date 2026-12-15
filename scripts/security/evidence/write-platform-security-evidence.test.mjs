@@ -9,6 +9,7 @@ import { IMAGE_SECURITY_INVENTORY, imageEntry } from '../config/image-inventory.
 import { mavenCoordinateKey } from '../sbom/maven-sbom-inventory.mjs';
 import { createOciImageArchive } from './oci-image-archive.test-support.mjs';
 import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
+import { createArtifactSelectorDocument } from './create-workflow-artifact-selectors.mjs';
 import { buildPlatformSecurityEvidence } from './write-platform-security-evidence.mjs';
 import { defaultRequirementsPath, parseLockedPackages } from '../sbom/run-pip-audit.mjs';
 import { combineAndEvaluateTrivyReports, REPOSITORY_TRIVY_DATABASE_FILES, verifyRepositoryTrivyDatabases } from '../scanners/trivy-vulnerability-report.mjs';
@@ -20,6 +21,22 @@ const scannedAt = '2026-12-01T10:00:00Z';
 const sha = 'a'.repeat(40);
 const fixtureArtifactIdentity = { runId: '12345', runAttempt: '2', testedGitSha: sha };
 const artifactName = (base) => buildWorkflowArtifactName(base, fixtureArtifactIdentity);
+
+function effectivePlatformSelections({ attemptFor = () => fixtureArtifactIdentity.runAttempt, missingBases = [] } = {}) {
+  return new Map(createArtifactSelectorDocument('platform').selectors.flatMap((selector, index) => {
+    if (missingBases.includes(selector.artifactBase)) return [];
+    const producerAttempt = String(attemptFor(selector.artifactBase));
+    return [[selector.artifactBase, {
+      ...selector,
+      artifactName: buildWorkflowArtifactName(selector.artifactBase, {
+        runId: fixtureArtifactIdentity.runId, runAttempt: producerAttempt, testedGitSha: sha,
+      }),
+      artifactId: selector.artifactBase === 'kafka-test-image' ? '987654' : String(1000 + index),
+      producerJobRunId: String(2000 + index),
+      producerAttempt,
+    }]];
+  }));
+}
 
 test('writes a pass decision only with every required producer and same-run evidence artifact', () => {
   const fixture = createEvidenceFixture();
@@ -523,55 +540,89 @@ test('rejects a prior-attempt producer when no authenticated artifact selection 
 test('accepts a prior-attempt Kafka producer only when its exact ID and effective attempt are selected', () => {
   const fixture = createEvidenceFixture();
   try {
-    const bases = [
-      ...SECURITY_POLICY.platformGate.requiredArtifactBases,
-      ...Object.values(IMAGE_SECURITY_INVENTORY.groups).flat().map((entry) => entry.artifactName),
-      ...SECURITY_POLICY.platformGate.historicalImageArtifacts,
-      'kafka-test-image',
-    ];
+    const kafkaAttempts = new Map();
+    SECURITY_POLICY.platformGate.kafkaImageConsumers.forEach((job, index) => {
+      kafkaAttempts.set(`${SECURITY_POLICY.platformGate.kafkaImageConsumerArtifactPrefix}-${job}`, String(index % 2 + 1));
+    });
+    SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceJobs.forEach((job, index) => {
+      kafkaAttempts.set(`${SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceArtifactPrefix}-${job}`, String(index % 2 + 1));
+    });
     const kafkaProducerArtifactId = fixture.input.kafkaProducerArtifactId;
-    const effectiveArtifactSelections = new Map(bases.map((base, index) => {
-      const isKafkaProducer = base === 'kafka-test-image';
-      return [base, {
-        artifactName: buildWorkflowArtifactName(base, {
-          ...fixtureArtifactIdentity,
-          runAttempt: isKafkaProducer ? '1' : fixtureArtifactIdentity.runAttempt,
-        }),
-        artifactId: isKafkaProducer ? kafkaProducerArtifactId : String(1000 + index),
-        producerAttempt: isKafkaProducer ? '1' : fixtureArtifactIdentity.runAttempt,
-        producerOutput: isKafkaProducer,
-        download: !isKafkaProducer,
-        downloadGroup: isKafkaProducer ? 'producer' : 'platform',
-      }];
-    }));
+    const effectiveArtifactSelections = effectivePlatformSelections({
+      attemptFor: (base) => base === 'kafka-test-image' ? '1' : kafkaAttempts.get(base) ?? fixtureArtifactIdentity.runAttempt,
+    });
     const kafkaArtifact = path.join(fixture.root, artifactName('kafka-image-consumers'), 'kafka-image-consumers.json');
     const summary = JSON.parse(fs.readFileSync(kafkaArtifact, 'utf8'));
     summary.producerRunAttempt = '1';
-    for (const consumer of summary.consumers) consumer.producerRunAttempt = '1';
+    for (const consumer of summary.consumers) {
+      consumer.producerRunAttempt = '1';
+      consumer.consumerRunAttempt = kafkaAttempts.get(`${SECURITY_POLICY.platformGate.kafkaImageConsumerArtifactPrefix}-${consumer.job}`);
+    }
     for (const consumer of summary.runtimeConsumers) {
       consumer.producerRunAttempt = '1';
-      consumer.runtimeJobAttempt = '2';
+      consumer.runtimeJobAttempt = kafkaAttempts.get(`${SECURITY_POLICY.platformGate.kafkaRuntimeEvidenceArtifactPrefix}-${consumer.job}`);
     }
     fs.writeFileSync(kafkaArtifact, `${JSON.stringify(summary)}\n`);
 
     const evidence = buildPlatformSecurityEvidence({
       ...fixture.input,
       testedGitSha: sha,
+      runAttempt: '3',
       kafkaProducerAttempt: '1',
       effectiveArtifactSelections,
     });
-    assert.equal(evidence.finalDecision, 'PASS');
-    assert.equal(evidence.run.attempt, 2);
+    assert.equal(evidence.finalDecision, 'PASS', evidence.failures.join('\n'));
+    assert.equal(evidence.run.attempt, 3);
 
+    const contradictoryConsumer = structuredClone(summary);
+    contradictoryConsumer.consumers[0].consumerRunAttempt = '3';
+    fs.writeFileSync(kafkaArtifact, `${JSON.stringify(contradictoryConsumer)}\n`);
+    const consumerMismatch = buildPlatformSecurityEvidence({
+      ...fixture.input, testedGitSha: sha, runAttempt: '3', kafkaProducerAttempt: '1', effectiveArtifactSelections,
+    });
+    assert.equal(consumerMismatch.finalDecision, 'FAIL');
+    assert.ok(consumerMismatch.failures.some((failure) => failure.includes('Kafka consumer does not match')));
+
+    const contradictoryRuntime = structuredClone(summary);
+    contradictoryRuntime.runtimeConsumers[0].runtimeJobAttempt = '3';
+    fs.writeFileSync(kafkaArtifact, `${JSON.stringify(contradictoryRuntime)}\n`);
+    const runtimeMismatch = buildPlatformSecurityEvidence({
+      ...fixture.input, testedGitSha: sha, runAttempt: '3', kafkaProducerAttempt: '1', effectiveArtifactSelections,
+    });
+    assert.equal(runtimeMismatch.finalDecision, 'FAIL');
+    assert.ok(runtimeMismatch.failures.some((failure) => failure.includes('Kafka runtime consumer does not match')));
+
+    fs.writeFileSync(kafkaArtifact, `${JSON.stringify(summary)}\n`);
     const rejected = buildPlatformSecurityEvidence({
       ...fixture.input,
       testedGitSha: sha,
+      runAttempt: '3',
       kafkaProducerArtifactId: '987655',
       kafkaProducerAttempt: '1',
       effectiveArtifactSelections,
     });
     assert.equal(rejected.finalDecision, 'FAIL');
     assert.ok(rejected.failures.some((failure) => failure.includes('authenticated effective producer selection')));
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('rejects a missing authenticated Kafka consumer metadata selector instead of using the gate attempt', () => {
+  const fixture = createEvidenceFixture();
+  try {
+    const missingBase = `${SECURITY_POLICY.platformGate.kafkaImageConsumerArtifactPrefix}-backend`;
+    const evidence = buildPlatformSecurityEvidence({
+      ...fixture.input,
+      testedGitSha: sha,
+      runAttempt: '3',
+      effectiveArtifactSelections: effectivePlatformSelections({
+        attemptFor: () => '2', missingBases: [missingBase],
+      }),
+    });
+    assert.equal(evidence.finalDecision, 'FAIL');
+    assert.ok(evidence.failures.some((failure) => failure.includes(`Required Kafka execution ${missingBase}`)));
+    assert.ok(evidence.failures.some((failure) => failure.includes(`Required producer ${missingBase} has no authenticated effective execution selection`)));
   } finally {
     fixture.cleanup();
   }
