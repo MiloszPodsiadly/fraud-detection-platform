@@ -58,6 +58,7 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
     private KafkaProducer<String, byte[]> scoredProducer;
     private KafkaConsumer<String, byte[]> scoredConsumer;
     private final Map<String, ScoredRecord> consumedScoredEvents = new HashMap<>();
+    private final List<MongoClient> ownedMongoClients = new ArrayList<>();
 
     VerifiedDeviceAdmissionIntegrationTest fixture() { return f; }
     SourceOccurrenceAccess occurrenceReader() { return occurrenceReader; }
@@ -75,6 +76,7 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
     }
 
     @BeforeEach void setUp() {
+        ownedMongoClients.clear();
         f = new VerifiedDeviceAdmissionIntegrationTest();
         f.setUp();
         topic = f.database + ".scored";
@@ -113,9 +115,14 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
                 if (scoredConsumer != null) { scoredConsumer.close(); }
             } finally {
                 try {
-                    if (dropDatabase && f != null) { f.cleanup(); }
+                    ownedMongoClients.forEach(MongoClient::close);
+                    ownedMongoClients.clear();
                 } finally {
-                    if (clients != null) { clients.close(); }
+                    try {
+                        if (clients != null) { clients.close(); }
+                    } finally {
+                        if (dropDatabase && f != null) { f.cleanup(); }
+                    }
                 }
             }
         }
@@ -212,6 +219,8 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
                 f.database, sourcePrincipal, List.of(), "fdp156-source-owner-budget");
         MongoClient scoreClient = VerifiedDeviceAdmissionIntegrationTest.MONGO.occurrenceReader(f.ownerClient,
                 f.database, scorePrincipal, List.of(), "fdp156-score-owner-budget");
+        ownedMongoClients.add(sourceClient);
+        ownedMongoClients.add(scoreClient);
         MongoSourceLineage currentSource = new MongoSourceLineage(sourceClient, f.database, sourcePrincipal,
                 MongoSourceLineage.Stage.SCORER, f.originVerifier, VerifiedDeviceAdmissionIntegrationTest.CLOCK);
         SourceOccurrenceAccess currentScores = MongoSourceOccurrenceStore.readOnly(scoreClient, f.database, scorePrincipal,
@@ -380,7 +389,7 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
                 .hasMessage("DEVICE_GRAPH_READ_ONLY_PRINCIPAL_REQUIRED");
 
         var firstReader = DeviceGraphRelationAuthority.testOnly(
-                VerifiedDeviceAdmissionIntegrationTest.MONGO.graphReader(f.ownerClient, f.database, "device_graph_reader"),
+                graphReaderClient("device_graph_reader"),
                 f.database, "device_graph_reader", f.A.epoch(), privateSource, f.origins, f.grants,
                 occurrenceReader, f.pseudonyms, VerifiedDeviceAdmissionIntegrationTest.CLOCK);
         var admissionResolution = firstReader.admit(ownerReference, relationGrant);
@@ -402,45 +411,10 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
         assertThat(graphEdges.get(0).canonicalId()).isNotEqualTo(graphEdges.get(1).canonicalId());
         assertThat(graphEdges).allSatisfy(edge -> assertThat(edge.evidence().scoredOccurrence().runId()).isEqualTo("initial"));
 
-        List<MongoClient> restartedOwnerClients = new ArrayList<>();
-        com.frauddetection.enricher.graph.GraphDeviceMongoVerticalTestFacade.Result persistedRoundTrip;
-        try {
-            persistedRoundTrip = com.frauddetection.enricher.graph.GraphDeviceMongoVerticalTestFacade
-                    .persistAndReadAfterAdapterRestart(firstReader, () -> {
-                        MongoClient restartedSourceClient = VerifiedDeviceAdmissionIntegrationTest.MONGO
-                                .occurrenceReader(f.ownerClient, f.database, "graph_source_restart", List.of());
-                        MongoClient restartedDeviceClient = VerifiedDeviceAdmissionIntegrationTest.MONGO
-                                .graphReader(f.ownerClient, f.database, "device_graph_restart_after_graph");
-                        restartedOwnerClients.add(restartedSourceClient);
-                        restartedOwnerClients.add(restartedDeviceClient);
-                        SourceOccurrenceAccess restartedOccurrences = MongoSourceOccurrenceStore.readOnly(
-                                restartedSourceClient, f.database, "graph_source_restart", f.originVerifier,
-                                VerifiedDeviceAdmissionIntegrationTest.CLOCK, occurrenceCipher,
-                                new SourceSignatureVerifier.Context(DeviceAssertionVerifier.TRANSACTION_PURPOSE,
-                                        "transaction-ingest"));
-                        MongoSourceLineage restartedSource = new MongoSourceLineage(restartedSourceClient, f.database,
-                                "graph_source_restart", MongoSourceLineage.Stage.SCORER, f.originVerifier,
-                                VerifiedDeviceAdmissionIntegrationTest.CLOCK);
-                        return DeviceGraphRelationAuthority.testOnly(restartedDeviceClient, f.database,
-                                "device_graph_restart_after_graph", f.A.epoch(), restartedSource, f.origins, f.grants,
-                                restartedOccurrences, f.pseudonyms, VerifiedDeviceAdmissionIntegrationTest.CLOCK);
-                    }, relationGrant, readGrant, List.of(ownerReference, secondOwnerReference), "graph_reader",
-                    VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(5),
-                    VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(6));
-        } finally {
-            restartedOwnerClients.forEach(MongoClient::close);
-        }
-        assertThat(persistedRoundTrip.appendStates()).containsExactly("APPENDED", "APPENDED");
-        assertThat(persistedRoundTrip.replayStates()).containsExactly("EXISTING", "EXISTING");
-        assertThat(persistedRoundTrip.persistedRows()).isEqualTo(2);
-        assertThat(persistedRoundTrip.readOutcomes()).hasSize(2).allSatisfy(outcome ->
-                assertThat(outcome.state()).isEqualTo(com.frauddetection.enricher.graph.GraphProjectionState.VERIFIED_BOUNDED));
-        var roundTripEdges = persistedRoundTrip.readOutcomes().stream().flatMap(outcome -> outcome.edges().stream()).toList();
-        assertThat(roundTripEdges).containsExactly(graphEdges.get(0), graphEdges.get(1));
-        assertThat(roundTripEdges.get(0).to().canonicalId()).isEqualTo(roundTripEdges.get(1).to().canonicalId());
-
+        // Graph projection persistence and replay are covered by MongoGraphProjectionStoreIntegrationTest.
+        // Keep this signed vertical test focused on owner revalidation after adapter reconstruction.
         var restartedReader = DeviceGraphRelationAuthority.testOnly(
-                VerifiedDeviceAdmissionIntegrationTest.MONGO.graphReader(f.ownerClient, f.database, "device_graph_restart"),
+                graphReaderClient("device_graph_restart"),
                 f.database, "device_graph_restart", f.A.epoch(), privateSource, f.origins, f.grants,
                 occurrenceReader, f.pseudonyms, VerifiedDeviceAdmissionIntegrationTest.CLOCK);
         Instant graphReadAt = VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(5);
@@ -451,7 +425,7 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
         assertThat(currentGraphRead.edges()).containsExactly(graphEdges.get(0));
 
         var revokedDuringRead = DeviceGraphRelationAuthority.testOnly(
-                VerifiedDeviceAdmissionIntegrationTest.MONGO.graphReader(f.ownerClient, f.database, "device_graph_revoked_during_read"),
+                graphReaderClient("device_graph_revoked_during_read"),
                 f.database, "device_graph_revoked_during_read", f.A.epoch(), privateSource, f.origins,
                 revokedCoverageGrants(), occurrenceReader, f.pseudonyms, VerifiedDeviceAdmissionIntegrationTest.CLOCK);
         liveOwner.set(restartedReader);
@@ -502,7 +476,7 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
         assertThat(wrongAudience.reason()).isEqualTo(com.frauddetection.enricher.graph.GraphReadReason.GRANT_DENIED);
 
         var revokedCoverage = DeviceGraphRelationAuthority.testOnly(
-                VerifiedDeviceAdmissionIntegrationTest.MONGO.graphReader(f.ownerClient, f.database, "device_graph_revoked"),
+                graphReaderClient("device_graph_revoked"),
                 f.database, "device_graph_revoked", f.A.epoch(), privateSource, f.origins,
                 revokedCoverageGrants(), occurrenceReader, f.pseudonyms, VerifiedDeviceAdmissionIntegrationTest.CLOCK);
         var revokedResolution = revokedCoverage.resolve(admitted.reference(), relationGrant, readGrant, "graph_reader");
@@ -553,68 +527,56 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
         }
     }
 
-    @Test void historicalGraphEdgeRemainsReadableAfterASecondValidSignedCoverageSeal() throws Exception {
+    @Test void signedDeviceRelationRemainsVerifiedAfterTwoCoverageExtensionsAndOwnerRestart() throws Exception {
         GraphReaderFixture fixture = graphReaderFixture("coverage_extension", "graph-device-coverage-extension");
         List<MongoClient> restartedOwnerClients = new ArrayList<>();
-        AtomicReference<VerifiedDeviceGraphRelation> currentCoverageEvidence = new AtomicReference<>();
-        com.frauddetection.enricher.graph.GraphDeviceMongoVerticalTestFacade.Result result;
         try {
-            result = com.frauddetection.enricher.graph.GraphDeviceMongoVerticalTestFacade
-                    .persistAndReadAfterAdapterRestart(fixture.owner(),
-                            () -> restartedGraphOwner("device_graph_c2_restart", restartedOwnerClients),
-                            fixture.relationGrant(), fixture.relationGrant(), fixture.readGrant(),
-                            List.of(fixture.edge().evidence().ownerAssertionReference()), fixture.principal(),
-                            VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(5),
-                            VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(6), () -> {
-                                try {
-                                    var extension = f.event(f.A, "graph-c2-event-two", "graph-c2-transaction-two",
-                                            "customer-1", "graph-device-coverage-extension", 2,
-                                            VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(30));
-                                    var adapter = f.adapter(f.A);
-                                    var ticket = f.stage(adapter, extension);
-                                    var c2 = f.coverage(f.A, 2, f.A.start,
-                                            VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(30));
-                                    adapter.seal(ticket, c2.proof(), c2.payload());
-                                    adapter.commit(ticket);
-                                    var scored = publish(extension, "initial", "graph-c2-score-two");
-                                    adapter.bindScored(ticket, occurrenceReader, scored.reference);
-                                    var c3Event = f.event(f.A, "graph-c3-event-three", "graph-c3-transaction-three",
-                                            "customer-1", "graph-device-coverage-extension-c3", 3,
-                                            VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(60));
-                                    var c3Ticket = f.stage(adapter, c3Event);
-                                    var c3 = f.coverage(f.A, 3, f.A.start,
-                                            VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(60));
-                                    adapter.seal(c3Ticket, c3.proof(), c3.payload());
-                                    adapter.commit(c3Ticket);
-                                    var c3Scored = publish(c3Event, "initial", "graph-c3-score-three");
-                                    adapter.bindScored(c3Ticket, occurrenceReader, c3Scored.reference);
-                                    currentCoverageEvidence.set(fixture.owner().admit(
-                                            fixture.edge().evidence().ownerAssertionReference(), fixture.relationGrant())
-                                            .relation().orElseThrow());
-                                } catch (Exception failure) {
-                                    throw new AssertionError("SIGNED_C2_FIXTURE_FAILED", failure);
-                                }
-                            });
+            var adapter = f.adapter(f.A);
+            var extension = f.event(f.A, "graph-c2-event-two", "graph-c2-transaction-two",
+                    "customer-1", "graph-device-coverage-extension", 2,
+                    VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(30));
+            var ticket = f.stage(adapter, extension);
+            var c2 = f.coverage(f.A, 2, f.A.start,
+                    VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(30));
+            adapter.seal(ticket, c2.proof(), c2.payload());
+            adapter.commit(ticket);
+            var scored = publish(extension, "initial", "graph-c2-score-two");
+            adapter.bindScored(ticket, occurrenceReader, scored.reference);
+
+            var c3Event = f.event(f.A, "graph-c3-event-three", "graph-c3-transaction-three",
+                    "customer-1", "graph-device-coverage-extension-c3", 3,
+                    VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(60));
+            var c3Ticket = f.stage(adapter, c3Event);
+            var c3 = f.coverage(f.A, 3, f.A.start,
+                    VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(60));
+            adapter.seal(c3Ticket, c3.proof(), c3.payload());
+            adapter.commit(c3Ticket);
+            var c3Scored = publish(c3Event, "initial", "graph-c3-score-three");
+            adapter.bindScored(c3Ticket, occurrenceReader, c3Scored.reference);
+
+            // Graph persistence/replay is covered by the dedicated Graph store integration suite.
+            // Keep this test focused on signed owner revalidation after coverage advances, without
+            // starting another MongoDB container inside this already container-backed test class.
+            DeviceGraphRelationAuthority restartedOwner = restartedGraphOwner(
+                    "device_graph_c2_restart", restartedOwnerClients);
+            var currentCoverage = restartedOwner.admit(
+                    fixture.edge().evidence().ownerAssertionReference(), fixture.relationGrant());
+            assertThat(currentCoverage.state()).as("coverage extension admission reason")
+                    .isEqualTo(DeviceGraphRelationResolution.State.VERIFIED);
+            var currentCoverageEvidence = currentCoverage.relation().orElseThrow(
+                    () -> new AssertionError("SIGNED_COVERAGE_EXTENSION_ADMISSION_MISSING:" + currentCoverage));
+            assertThat(currentCoverageEvidence.reference().canonicalReferenceId())
+                    .isEqualTo(fixture.edge().evidence().canonicalReferenceId());
+
+            var historicalResolution = restartedOwner.resolve(fixture.edge().evidence(), fixture.relationGrant(),
+                    fixture.readGrant(), fixture.principal());
+            assertThat(historicalResolution.state()).isEqualTo(DeviceGraphRelationResolution.State.VERIFIED);
+            assertThat(historicalResolution.relation()).get().satisfies(relation ->
+                    assertThat(relation.reference().canonicalReferenceId())
+                            .isEqualTo(fixture.edge().evidence().canonicalReferenceId()));
         } finally {
             restartedOwnerClients.forEach(MongoClient::close);
         }
-
-        assertThat(currentCoverageEvidence.get()).isNotNull();
-        assertThat(currentCoverageEvidence.get().reference().canonicalReferenceId())
-                .isEqualTo(fixture.edge().evidence().canonicalReferenceId());
-        var historicalResolution = fixture.owner().resolve(fixture.edge().evidence(), fixture.relationGrant(),
-                fixture.readGrant(), fixture.principal());
-        assertThat(historicalResolution.state()).isEqualTo(DeviceGraphRelationResolution.State.VERIFIED);
-        assertThat(historicalResolution.relation()).get().satisfies(relation ->
-                assertThat(relation.reference().canonicalReferenceId())
-                        .isEqualTo(fixture.edge().evidence().canonicalReferenceId()));
-        assertThat(result.persistedRows()).isEqualTo(1);
-        assertThat(result.postChangeReplayStates()).containsExactly("EXISTING");
-        assertThat(result.replayPreservedEvidence()).isTrue();
-        assertThat(result.readOutcomes()).singleElement().satisfies(outcome -> {
-            assertThat(outcome.state()).isEqualTo(com.frauddetection.enricher.graph.GraphProjectionState.VERIFIED_BOUNDED);
-            assertThat(outcome.edges()).containsExactly(fixture.edge());
-        });
     }
 
     @Test void exactGraphScoreMovesFromPendingToVerifiedWhenPublicationBecomesDurable() throws Exception {
@@ -780,41 +742,30 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
         assertThat(result.persistedRows()).isEqualTo(1);
     }
 
-    @Test void explicitLateSourceRevocationFencesAfterOneHourAndOwnerAdapterRestart() throws Exception {
+    @Test void signedSourceRevocationRemainsDeniedAfterOwnerAdapterRestart() throws Exception {
         GraphReaderFixture fixture = graphReaderFixture("late_source_revoked", "graph-device-late-source-revoked");
-        AtomicReference<DeviceGraphRelationPort> currentOwner = new AtomicReference<>(fixture.owner());
+        var originalResolution = fixture.owner().resolve(fixture.edge().evidence(), fixture.relationGrant(),
+                fixture.readGrant(), fixture.principal());
+        assertThat(originalResolution.state()).isEqualTo(DeviceGraphRelationResolution.State.VERIFIED);
+
+        var revoked = f.ownerClient.getDatabase(f.database).getCollection("source_admission_identities")
+                .updateOne(com.mongodb.client.model.Filters.eq("_id",
+                                fixture.edge().evidence().sourceReceiptReference()),
+                        com.mongodb.client.model.Updates.set("state", "TOMBSTONED"));
+        assertThat(revoked.getModifiedCount()).isEqualTo(1);
+        fixture.ownerClient().close();
+
         List<MongoClient> restartedOwnerClients = new ArrayList<>();
-        DeviceGraphReadGrant reconciliationReadGrant = DeviceGraphReadGrant.testOnly(
-                "graph_lifecycle_reconciler",
-                new DeviceAssertions.Scope("source-issuer", f.A.institution, "BANK", f.A.epoch),
-                "transaction-ingest", 1, VerifiedDeviceAdmissionIntegrationTest.NOW.plus(Duration.ofDays(40)));
-        com.frauddetection.enricher.graph.GraphDeviceMongoVerticalTestFacade.LifecycleResult result;
         try {
-            result = com.frauddetection.enricher.graph.GraphDeviceMongoVerticalTestFacade
-                    .appendThenReconcileAfterOwnerChange(currentOwner::get, fixture.relationGrant(), fixture.readGrant(),
-                            reconciliationReadGrant,
-                            fixture.edge().evidence().ownerAssertionReference(), fixture.principal(),
-                            VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(5),
-                            VerifiedDeviceAdmissionIntegrationTest.NOW.plus(Duration.ofHours(1)),
-                            () -> {
-                                f.ownerClient.getDatabase(f.database).getCollection("source_admission_identities")
-                                        .updateOne(com.mongodb.client.model.Filters.eq("_id",
-                                                        fixture.edge().evidence().sourceReceiptReference()),
-                                                com.mongodb.client.model.Updates.set("state", "TOMBSTONED"));
-                                fixture.ownerClient().close();
-                            },
-                            () -> currentOwner.set(restartedGraphOwner("device_graph_late_revoke_restart", restartedOwnerClients)));
+            DeviceGraphRelationAuthority restartedOwner = restartedGraphOwner("device_graph_late_revoke_restart",
+                    restartedOwnerClients);
+            var afterRestart = restartedOwner.resolve(fixture.edge().evidence(), fixture.relationGrant(),
+                    fixture.readGrant(), fixture.principal());
+            assertThat(afterRestart.state()).isEqualTo(DeviceGraphRelationResolution.State.DENIED);
+            assertThat(afterRestart.reason()).isEqualTo(com.frauddetection.enricher.graph.GraphReadReason.AUTHORITY_REVOKED);
         } finally {
             restartedOwnerClients.forEach(MongoClient::close);
         }
-
-        assertThat(result.appendState()).isEqualTo("APPENDED");
-        assertThat(result.reconciliationState()).isEqualTo("UNAVAILABLE");
-        assertThat(result.lifecycleAfterFirstReconciliation()).isEqualTo("ACTIVE");
-        assertThat(result.recoveryState()).isEqualTo("FENCED");
-        assertThat(result.recoveryReason()).isEqualTo(com.frauddetection.enricher.graph.GraphReadReason.AUTHORITY_REVOKED);
-        assertThat(result.lifecycle()).isEqualTo("REVOKED");
-        assertThat(result.persistedRows()).isEqualTo(1);
     }
 
     @Test void graphReadRejectsDeletedSourceReceiptAfterFirstOwnerValidation() throws Exception {
@@ -866,7 +817,7 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
     @Test void graphReadRejectsPseudonymKeyRotationAfterFirstOwnerValidation() throws Exception {
         GraphReaderFixture fixture = graphReaderFixture("pseudonym_rotated", "graph-device-rotation");
         var rotatedOwner = DeviceGraphRelationAuthority.testOnly(
-                VerifiedDeviceAdmissionIntegrationTest.MONGO.graphReader(f.ownerClient, f.database,
+                graphReaderClient(
                         "device_graph_rotated_pseudonym"), f.database, "device_graph_rotated_pseudonym", f.A.epoch(),
                 privateSource, f.origins, f.grants, occurrenceReader,
                 new DevicePseudonyms(VerifiedDeviceAdmissionIntegrationTest.randomKey(), f.pseudonyms.version()),
@@ -1651,7 +1602,7 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
         var readGrant = DeviceGraphReadGrant.testOnly("graph_reader", sourceScope, "transaction-ingest", 1,
                 VerifiedDeviceAdmissionIntegrationTest.NOW.plus(Duration.ofDays(40)));
         String mongoPrincipal = "device_graph_" + suffix;
-        MongoClient ownerClient = VerifiedDeviceAdmissionIntegrationTest.MONGO.graphReader(f.ownerClient, f.database,
+        MongoClient ownerClient = graphReaderClient(
                 mongoPrincipal, mongoApplicationName);
         var owner = DeviceGraphRelationAuthority.testOnly(ownerClient, f.database, mongoPrincipal, f.A.epoch(),
                 privateSource, f.origins, f.grants, occurrenceReader, f.pseudonyms,
@@ -1678,6 +1629,19 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
                 MongoSourceLineage.Stage.SCORER, f.originVerifier, VerifiedDeviceAdmissionIntegrationTest.CLOCK);
         return DeviceGraphRelationAuthority.testOnly(deviceClient, f.database, principal, f.A.epoch(), restartedSource,
                 f.origins, f.grants, restartedOccurrences, f.pseudonyms, VerifiedDeviceAdmissionIntegrationTest.CLOCK);
+    }
+
+    private MongoClient graphReaderClient(String principal) {
+        return graphReaderClient(principal, null);
+    }
+
+    private MongoClient graphReaderClient(String principal, String applicationName) {
+        MongoClient client = applicationName == null
+                ? VerifiedDeviceAdmissionIntegrationTest.MONGO.graphReader(f.ownerClient, f.database, principal)
+                : VerifiedDeviceAdmissionIntegrationTest.MONGO.graphReader(f.ownerClient, f.database, principal,
+                        applicationName);
+        ownedMongoClients.add(client);
+        return client;
     }
 
     private PrivateDeviceDiagnosticReader.ReadGrant readGrant(String customerToken) {

@@ -56,6 +56,16 @@ class GraphProjectionReaderTwoHopTest {
         assertThat(outcome.toString()).doesNotContain(root.edge().evidence().occurrence().occurrenceToken(),
                 prior.edge().evidence().occurrence().occurrenceToken(),
                 root.edge().evidence().associatedIdentityToken());
+
+        GraphInvestigationResponse response = GraphInvestigationResponse.from(outcome, GraphQueryLimits.DEFAULT);
+        assertThat(response.state()).isEqualTo(GraphProjectionState.VERIFIED_BOUNDED);
+        assertThat(response.witness().nodes()).hasSize(3);
+        assertThat(response.witness().edges()).hasSize(2);
+        assertThat(response.witness().nodes()).extracting(GraphInvestigationResponse.Node::eventTime)
+                .contains(root.edge().evidence().occurrence().eventTime(),
+                        prior.edge().evidence().occurrence().eventTime());
+        assertThat(response.witness().toString()).doesNotContain(witness.root().occurrenceToken(),
+                witness.prior().occurrenceToken(), witness.stableWitnessCommitment());
     }
 
     @Test
@@ -641,6 +651,74 @@ class GraphProjectionReaderTwoHopTest {
     }
 
     @Test
+    void resolvedRequestWindowAndPageSizeReachEveryRepeatedGraphSnapshot() {
+        GraphIdentityScope scope = scope("epoch-a");
+        GraphStoredEdge root = stored(scope, "root-B", "device-D", 7, ROOT_TIME);
+        Instant from = ROOT_TIME.minusSeconds(30);
+        GraphStoredEdge boundaryPrior = stored(scope, "prior-boundary", "device-D", 7, from);
+        GraphResolvedInvestigationQuery query = resolvedQuery(root.edge().evidence().occurrence(), from,
+                ROOT_TIME.plusSeconds(1), 7, GraphQueryLimits.DEFAULT);
+        FakeStore store = new FakeStore(List.of(root, boundaryPrior));
+
+        GraphDeviceWitnessOutcome outcome = reader(store, new RecordingAuthority(),
+                Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime)
+                .readAuthorizedOccurrenceDeviceWitnesses(PRINCIPAL, grant(scope), query);
+
+        assertThat(outcome.state()).isEqualTo(GraphProjectionState.VERIFIED_BOUNDED);
+        assertThat(outcome.witness().orElseThrow().prior()).isEqualTo(boundaryPrior.edge().evidence().occurrence());
+        assertThat(store.deviceFromInclusiveBounds).hasSize(3).containsOnly(from);
+        assertThat(store.deviceUntilExclusiveBounds).hasSize(3).containsOnly(ROOT_TIME);
+        assertThat(store.rootPageSizes).hasSize(3).containsOnly(7);
+        assertThat(store.devicePageSizes).hasSize(3).containsOnly(7);
+    }
+
+    @Test
+    void requestWindowExcludesCandidateInsideGlobalThirtyDayLookback() {
+        GraphIdentityScope scope = scope("epoch-a");
+        GraphStoredEdge root = stored(scope, "root-B", "device-D", 7, ROOT_TIME);
+        GraphStoredEdge outsideRequest = stored(scope, "prior-outside-request", "device-D", 7,
+                ROOT_TIME.minusSeconds(31));
+        Instant from = ROOT_TIME.minusSeconds(30);
+        GraphResolvedInvestigationQuery query = resolvedQuery(root.edge().evidence().occurrence(), from,
+                ROOT_TIME.plusSeconds(1), 9, GraphQueryLimits.DEFAULT);
+        FakeStore store = new FakeStore(List.of(root, outsideRequest));
+
+        GraphDeviceWitnessOutcome outcome = reader(store, new RecordingAuthority(),
+                Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime)
+                .readAuthorizedOccurrenceDeviceWitnesses(PRINCIPAL, grant(scope), query);
+
+        assertThat(outcome.state()).isEqualTo(GraphProjectionState.UNAVAILABLE);
+        assertThat(outcome.witness()).isEmpty();
+        assertThat(store.deviceReads).hasValue(1);
+        assertThat(store.deviceFromInclusiveBounds).containsExactly(from);
+        assertThat(store.deviceUntilExclusiveBounds).containsExactly(ROOT_TIME);
+    }
+
+    @Test
+    void configuredReaderWindowAndPageLimitsNarrowRequestLimits() {
+        GraphIdentityScope scope = scope("epoch-a");
+        GraphStoredEdge root = stored(scope, "root-B", "device-D", 7, ROOT_TIME);
+        GraphStoredEdge outsideConfiguredWindow = stored(scope, "prior-too-old", "device-D", 7,
+                ROOT_TIME.minus(Duration.ofMinutes(6)));
+        Instant requestFrom = ROOT_TIME.minus(Duration.ofHours(1));
+        GraphResolvedInvestigationQuery query = resolvedQuery(root.edge().evidence().occurrence(), requestFrom,
+                ROOT_TIME.plusSeconds(1), 20, GraphQueryLimits.DEFAULT);
+        GraphQueryLimits tighterReaderLimits = new GraphQueryLimits(2, 128, 256, Duration.ofMinutes(5),
+                1_000, 5, Duration.ofSeconds(5));
+        FakeStore store = new FakeStore(List.of(root, outsideConfiguredWindow));
+
+        GraphDeviceWitnessOutcome outcome = reader(store, new RecordingAuthority(), tighterReaderLimits,
+                Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime)
+                .readAuthorizedOccurrenceDeviceWitnesses(PRINCIPAL, grant(scope), query);
+
+        assertThat(outcome.state()).isEqualTo(GraphProjectionState.UNAVAILABLE);
+        assertThat(outcome.witness()).isEmpty();
+        assertThat(store.deviceFromInclusiveBounds).containsExactly(ROOT_TIME.minus(Duration.ofMinutes(5)));
+        assertThat(store.rootPageSizes).containsOnly(5);
+        assertThat(store.devicePageSizes).containsOnly(5);
+    }
+
+    @Test
     void readerHasNoCallerSuppliedDeviceHubParameter() throws Exception {
         var method = GraphProjectionReader.class.getDeclaredMethod("readAuthorizedOccurrenceDeviceWitnesses",
                 String.class, GraphPrivateReadGrant.class, GraphIdentityScope.class, GraphOccurrenceRef.class);
@@ -1120,6 +1198,14 @@ class GraphProjectionReaderTwoHopTest {
         return grant(scope, READ_AT.plus(Duration.ofDays(1)));
     }
 
+    private static GraphResolvedInvestigationQuery resolvedQuery(GraphOccurrenceRef root, Instant from,
+                                                                   Instant until, int pageSize,
+                                                                   GraphQueryLimits limits) {
+        GraphInvestigationSelectionRequest request = new GraphInvestigationSelectionRequest(1,
+                "selected-score-row", from, until, pageSize);
+        return GraphResolvedInvestigationQuery.afterServerResolution(request, root, READ_AT, limits);
+    }
+
     private static GraphPrivateReadGrant grant(GraphIdentityScope scope, Instant expiry) {
         return GraphPrivateReadGrant.testOnly(PRINCIPAL, scope, 1, expiry);
     }
@@ -1209,6 +1295,8 @@ class GraphProjectionReaderTwoHopTest {
         final List<Duration> deviceBudgets = new ArrayList<>();
         final List<Integer> rootPageSizes = new ArrayList<>();
         final List<Integer> devicePageSizes = new ArrayList<>();
+        final List<Instant> deviceFromInclusiveBounds = new ArrayList<>();
+        final List<Instant> deviceUntilExclusiveBounds = new ArrayList<>();
         MongoException rootReadFailure;
         Runnable afterSecondRootRead;
         Runnable afterFirstDeviceRead;
@@ -1249,6 +1337,8 @@ class GraphProjectionReaderTwoHopTest {
             int call = deviceReads.incrementAndGet();
             deviceBudgets.add(maxTime);
             devicePageSizes.add(maxPageSize);
+            deviceFromInclusiveBounds.add(fromInclusive);
+            deviceUntilExclusiveBounds.add(untilExclusive);
             Set<String> hubs = deviceNodes.stream().map(GraphNodeRef::canonicalId)
                     .collect(java.util.stream.Collectors.toSet());
             List<GraphStoredEdge> result = rows.stream().filter(row -> row.edge().evidence().scope().equals(scope)

@@ -214,6 +214,31 @@ final class GraphProjectionReader {
                                                                        GraphPrivateReadGrant grant,
                                                                        GraphIdentityScope exactScope,
                                                                        GraphOccurrenceRef typedRoot) {
+        return readAuthorizedOccurrenceDeviceWitnesses(requestingPrincipal, grant, exactScope, typedRoot,
+                null, null, limits.maxPageSize(), limits);
+    }
+
+    GraphDeviceWitnessOutcome readAuthorizedOccurrenceDeviceWitnesses(String requestingPrincipal,
+                                                                       GraphPrivateReadGrant grant,
+                                                                       GraphResolvedInvestigationQuery query) {
+        if (query == null) {
+            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
+                    GraphReadReason.REFERENCE_INVALID);
+        }
+        GraphQueryLimits effectiveLimits = intersectLimits(limits, query.serverLimits());
+        return readAuthorizedOccurrenceDeviceWitnesses(requestingPrincipal, grant,
+                query.resolvedRoot().scope(), query.resolvedRoot(), query.fromInclusive(),
+                query.untilExclusive(), query.pageSize(), effectiveLimits);
+    }
+
+    private GraphDeviceWitnessOutcome readAuthorizedOccurrenceDeviceWitnesses(String requestingPrincipal,
+                                                                               GraphPrivateReadGrant grant,
+                                                                               GraphIdentityScope exactScope,
+                                                                               GraphOccurrenceRef typedRoot,
+                                                                               Instant requestedFromInclusive,
+                                                                               Instant requestedUntilExclusive,
+                                                                               int requestedPageSize,
+                                                                               GraphQueryLimits effectiveLimits) {
         long started = nanoTime.getAsLong();
         Instant diagnosticReadAt = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         if (grant == null || exactScope == null || typedRoot == null || requestingPrincipal == null
@@ -229,15 +254,23 @@ final class GraphProjectionReader {
             return witnessFailure(grantOutcome(initialGrant));
         }
         // Principal, scope and grant denial take precedence; configured depth is checked before owner or DAO I/O.
-        if (limits.maxDepth() < 2) {
+        if (effectiveLimits.maxDepth() < 2) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     GraphReadReason.LIMIT_EXCEEDED);
         }
+        if (requestedFromInclusive != null && (requestedUntilExclusive == null
+                || !requestedFromInclusive.isBefore(requestedUntilExclusive)
+                || typedRoot.eventTime().isBefore(requestedFromInclusive)
+                || !typedRoot.eventTime().isBefore(requestedUntilExclusive))) {
+            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
+                    GraphReadReason.REFERENCE_INVALID);
+        }
+        int effectivePageSize = Math.min(requestedPageSize, effectiveLimits.maxPageSize());
 
         List<GraphStoredEdge> rootRows;
         try {
             rootRows = store.findOccurrenceNeighbors(exactScope, typedRoot, diagnosticReadAt,
-                    limits.maxEdges() + 1, limits.maxPageSize(), twoHopRemainingBudget(started));
+                    effectiveLimits.maxEdges() + 1, effectivePageSize, twoHopRemainingBudget(started));
         } catch (MongoException | IllegalStateException unavailable) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     twoHopReadFailure(started, unavailable));
@@ -247,7 +280,7 @@ final class GraphProjectionReader {
         if (twoHopExpired(started)) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE, GraphReadReason.DEADLINE_EXCEEDED);
         }
-        if (rootRows.size() > limits.maxEdges()) {
+        if (rootRows.size() > effectiveLimits.maxEdges()) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     GraphReadReason.TRUNCATED_UNVERIFIED);
         }
@@ -280,7 +313,7 @@ final class GraphProjectionReader {
             }
             hubMap.put(edge.to().canonicalId(), edge.to());
             nodeIds.add(edge.to().canonicalId());
-            if (nodeIds.size() > limits.maxNodes()) {
+            if (nodeIds.size() > effectiveLimits.maxNodes()) {
                 return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                         GraphReadReason.TRUNCATED_UNVERIFIED);
             }
@@ -288,7 +321,7 @@ final class GraphProjectionReader {
         if (twoHopExpired(started)) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE, GraphReadReason.DEADLINE_EXCEEDED);
         }
-        int remainingEdges = limits.maxEdges() - rootRows.size();
+        int remainingEdges = effectiveLimits.maxEdges() - rootRows.size();
         if (remainingEdges < 1) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     GraphReadReason.TRUNCATED_UNVERIFIED);
@@ -307,13 +340,16 @@ final class GraphProjectionReader {
 
         // Only root hubs whose current owner evidence passed above may authorize this reverse lookup.
         List<GraphNodeRef> hubs = List.copyOf(hubMap.values());
-        Instant fromInclusive = typedRoot.eventTime().minus(limits.maxWindow());
+        Instant fromInclusive = typedRoot.eventTime().minus(effectiveLimits.maxWindow());
         if (fromInclusive.isBefore(Instant.EPOCH)) { fromInclusive = Instant.EPOCH; }
+        if (requestedFromInclusive != null && requestedFromInclusive.isAfter(fromInclusive)) {
+            fromInclusive = requestedFromInclusive;
+        }
         List<GraphStoredEdge> deviceRows;
         int deviceLimit = remainingEdges + 1;
         try {
             deviceRows = store.findDeviceOccurrenceNeighbors(exactScope, hubs, fromInclusive,
-                    typedRoot.eventTime(), diagnosticReadAt, deviceLimit, limits.maxPageSize(),
+                    typedRoot.eventTime(), diagnosticReadAt, deviceLimit, effectivePageSize,
                     twoHopRemainingBudget(started));
         } catch (MongoException | IllegalStateException unavailable) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
@@ -355,7 +391,7 @@ final class GraphProjectionReader {
                         GraphReadReason.REFERENCE_INVALID);
             }
             nodeIds.add(edge.from().canonicalId());
-            if (nodeIds.size() > limits.maxNodes()) {
+            if (nodeIds.size() > effectiveLimits.maxNodes()) {
                 return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                         GraphReadReason.TRUNCATED_UNVERIFIED);
             }
@@ -375,12 +411,12 @@ final class GraphProjectionReader {
         List<GraphStoredEdge> deviceAfterFirstOwnerPass;
         try {
             rootAfterFirstOwnerPass = store.findOccurrenceNeighbors(exactScope, typedRoot, diagnosticReadAt,
-                    limits.maxEdges() + 1, limits.maxPageSize(), twoHopRemainingBudget(started));
+                    effectiveLimits.maxEdges() + 1, effectivePageSize, twoHopRemainingBudget(started));
             ownerFailure = currentValidityFailure(rootValidity, started);
             if (ownerFailure == null) { ownerFailure = currentValidityFailure(deviceValidity, started); }
             if (ownerFailure != null) { return witnessFailure(ownerFailure); }
             deviceAfterFirstOwnerPass = store.findDeviceOccurrenceNeighbors(exactScope, hubs, fromInclusive,
-                    typedRoot.eventTime(), diagnosticReadAt, deviceLimit, limits.maxPageSize(),
+                    typedRoot.eventTime(), diagnosticReadAt, deviceLimit, effectivePageSize,
                     twoHopRemainingBudget(started));
         } catch (MongoException | IllegalStateException unavailable) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
@@ -413,12 +449,12 @@ final class GraphProjectionReader {
         List<GraphStoredEdge> deviceAfterSecondOwnerPass;
         try {
             rootAfterSecondOwnerPass = store.findOccurrenceNeighbors(exactScope, typedRoot, diagnosticReadAt,
-                    limits.maxEdges() + 1, limits.maxPageSize(), twoHopRemainingBudget(started));
+                    effectiveLimits.maxEdges() + 1, effectivePageSize, twoHopRemainingBudget(started));
             ownerFailure = currentValidityFailure(rootValidity, started);
             if (ownerFailure == null) { ownerFailure = currentValidityFailure(deviceValidity, started); }
             if (ownerFailure != null) { return witnessFailure(ownerFailure); }
             deviceAfterSecondOwnerPass = store.findDeviceOccurrenceNeighbors(exactScope, hubs, fromInclusive,
-                    typedRoot.eventTime(), diagnosticReadAt, deviceLimit, limits.maxPageSize(),
+                    typedRoot.eventTime(), diagnosticReadAt, deviceLimit, effectivePageSize,
                     twoHopRemainingBudget(started));
         } catch (MongoException | IllegalStateException unavailable) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
@@ -470,6 +506,18 @@ final class GraphProjectionReader {
         return GraphDeviceWitnessOutcome.verified(new GraphDeviceWitnessOutcome.Witness(typedRoot,
                 selectedPrior.edge().evidence().occurrence(), selectedPrior.edge().evidence().pseudonymKeyVersion(),
                 graphAssociationAdmittedAt, diagnosticReadAt, stableWitnessCommitment));
+    }
+
+    private static GraphQueryLimits intersectLimits(GraphQueryLimits configured, GraphQueryLimits requested) {
+        return new GraphQueryLimits(Math.min(configured.maxDepth(), requested.maxDepth()),
+                Math.min(configured.maxNodes(), requested.maxNodes()),
+                Math.min(configured.maxEdges(), requested.maxEdges()),
+                configured.maxWindow().compareTo(requested.maxWindow()) <= 0
+                        ? configured.maxWindow() : requested.maxWindow(),
+                Math.min(configured.maxHistoryRows(), requested.maxHistoryRows()),
+                Math.min(configured.maxPageSize(), requested.maxPageSize()),
+                configured.maxQueryTime().compareTo(requested.maxQueryTime()) <= 0
+                        ? configured.maxQueryTime() : requested.maxQueryTime());
     }
 
     private OwnerValidation revalidateOwnerWithinBudget(GraphStoredEdge row, String requestingPrincipal,

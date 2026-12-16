@@ -23,6 +23,7 @@ import { alertRecommendationPresentation } from "../transactions/alertRecommenda
 import { EvidenceFields, InvestigationSection, InvestigationSectionNavigation } from "./InvestigationPresentation.jsx";
 import { presentRulesMlComparison } from "../evidence/scoringEvidenceAdapters.js";
 import { RulesMlComparison } from "./AlertScoringEvidence.jsx";
+import { GraphInvestigationWorkspace } from "../graphInvestigation/GraphInvestigationWorkspace.js";
 
 const STATUS_COPY: Readonly<Record<EngineStatus, string>> = {
   AVAILABLE: "Engine Intelligence is available for this transaction.",
@@ -137,6 +138,7 @@ function TransactionRiskIntelligenceDetail({
     signals: `${sectionIdPrefix}-risk-signals`,
     scoring: `${sectionIdPrefix}-scoring-comparison`,
     merchant: `${sectionIdPrefix}-merchant-context`,
+    graph: `${sectionIdPrefix}-graph-investigation`,
     evidence: `${sectionIdPrefix}-evidence`,
     feedback: `${sectionIdPrefix}-feedback`
   };
@@ -147,6 +149,7 @@ function TransactionRiskIntelligenceDetail({
         { id: sectionIds.signals, label: "Risk signals" },
         { id: sectionIds.scoring, label: "Scoring comparison" },
         { id: sectionIds.merchant, label: "Merchant context" },
+        { id: sectionIds.graph, label: "Transaction connections" },
         { id: sectionIds.evidence, label: "Evidence" },
         { id: sectionIds.feedback, label: "Feedback" }
       ]} label="Transaction investigation sections" />
@@ -193,6 +196,10 @@ function TransactionRiskIntelligenceDetail({
       </InvestigationSection>
 
       <MerchantInvestigationSection detail={detail} id={sectionIds.merchant} />
+
+      <InvestigationSection id={sectionIds.graph} title="Transaction connections" eyebrow="Read-only availability">
+        <GraphInvestigationWorkspace state={{ status: "not-enabled" }} />
+      </InvestigationSection>
 
       <InvestigationSection id={sectionIds.evidence} title="Evidence and provenance" eyebrow="Exact source references">
         <details className="technicalEvidenceDisclosure">
@@ -252,7 +259,7 @@ function MerchantInvestigationSection({ detail, id }: { detail: ScoredTransactio
         Merchant details supplied with this transaction are context only. They do not establish independently verified merchant identity or merchant risk.
       </p>
       <p className="sectionCopy">
-        This bounded local evidence table is not a graph view. It lists only direct fields returned for this scoring occurrence; it performs no arbitrary traversal or cross-customer discovery.
+        This bounded evidence table shows direct context returned for this transaction record. It does not search for connections or reveal relationships across customers.
       </p>
       <div className="tableWrap investigationTableViewport" role="region" aria-label="Direct transaction context" tabIndex={0}>
         <table className="alertTable">

@@ -76,6 +76,33 @@ describe("TransactionRiskIntelligencePanel", () => {
     expect(transactionRiskIntelligencePanelId("txn/unsafe id:1")).toBe("transaction-risk-intelligence-txn-unsafe-id-1");
   });
 
+  it("keeps connection review disabled after exact occurrence detail loads and performs no graph request", () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const scoringOccurrenceToken = "a".repeat(64);
+    useScoredTransactionDetail.mockReturnValue({
+      detail: availableDetail({ scoringOccurrenceToken }),
+      isLoading: false,
+      error: null
+    });
+
+    renderPanel({ scoringOccurrenceToken });
+
+    const navigation = screen.getByRole("navigation", { name: "Transaction investigation sections" });
+    expect(within(navigation).getByRole("link", { name: "Transaction connections" })).toHaveAttribute(
+      "href",
+      "#transaction-risk-intelligence-txn-available-1-graph-investigation"
+    );
+    expect(screen.getByRole("heading", { name: "Connection review not enabled" })).toBeInTheDocument();
+    expect(screen.getByText(/Connection review is currently unavailable\. No search was performed/)).toBeInTheDocument();
+    expect(screen.queryByText("Verified historical connection")).not.toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(useScoredTransactionDetail).toHaveBeenCalledWith(expect.objectContaining({
+      transactionId: "txn-available-1",
+      expectedScoringOccurrenceToken: scoringOccurrenceToken,
+      enabled: true
+    }));
+  });
+
   it("renders transaction summary and alertRecommended safe wording", () => {
     renderPanel();
 
@@ -220,7 +247,7 @@ describe("TransactionRiskIntelligencePanel", () => {
     expect(within(table).getByRole("row", { name: /Correlation reference/ })).toHaveTextContent("corr-available-1");
     expect(within(table).getByRole("row", { name: /Merchant name/ })).toHaveTextContent("Northwind Books");
     expect(within(table).getByText("Transaction detail merchantInfo")).toBeInTheDocument();
-    expect(merchant).toHaveTextContent("no arbitrary traversal or cross-customer discovery");
+    expect(merchant).toHaveTextContent("does not search for connections or reveal relationships across customers");
     expect(merchant).not.toHaveTextContent("Device ID");
   });
 
