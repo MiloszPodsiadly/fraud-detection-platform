@@ -6,6 +6,7 @@ import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.math.BigDecimal;
 import java.util.Map;
 import java.util.Objects;
 
@@ -45,11 +46,13 @@ final class GraphInvestigationResponseCodec {
         try {
             Map<?, ?> envelope = MAPPER.readValue(encoded, Map.class);
             Object version = envelope.get("contractVersion");
-            if (!(version instanceof Number number)
-                    || number.intValue() != GraphInvestigationResponse.CONTRACT_VERSION
-                    || number.doubleValue() != GraphInvestigationResponse.CONTRACT_VERSION) {
+            if (!isIntegralNumber(version)
+                    || new BigDecimal(version.toString()).compareTo(
+                    BigDecimal.valueOf(GraphInvestigationResponse.CONTRACT_VERSION)) != 0) {
                 throw new IllegalArgumentException("GRAPH_RESPONSE_VERSION_UNSUPPORTED");
             }
+            validateIntegerLimits(envelope.get("limits"));
+            validateWireTimestamps(envelope.get("witness"));
             GraphInvestigationResponse response = MAPPER.readValue(encoded, GraphInvestigationResponse.class);
             if (response.contractVersion() != GraphInvestigationResponse.CONTRACT_VERSION) {
                 throw new IllegalArgumentException("GRAPH_RESPONSE_VERSION_UNSUPPORTED");
@@ -60,5 +63,44 @@ final class GraphInvestigationResponseCodec {
         } catch (RuntimeException failure) {
             throw new IllegalArgumentException("GRAPH_RESPONSE_DECODING_FAILED");
         }
+    }
+
+    private static void validateIntegerLimits(Object value) {
+        if (!(value instanceof Map<?, ?> limits)) { return; }
+        for (String field : new String[]{"maxDepth", "maxNodes", "maxEdges", "maxWindowMillis",
+                "maxHistoryRows", "maxPageSize", "maxQueryTimeMillis"}) {
+            if (!isIntegralNumber(limits.get(field))) {
+                throw new IllegalArgumentException("GRAPH_RESPONSE_LIMITS_INVALID");
+            }
+        }
+    }
+
+    private static boolean isIntegralNumber(Object value) {
+        if (!(value instanceof Number number)) { return false; }
+        try {
+            return new BigDecimal(number.toString()).stripTrailingZeros().scale() <= 0;
+        } catch (NumberFormatException invalid) {
+            return false;
+        }
+    }
+
+    private static void validateWireTimestamps(Object value) {
+        if (!(value instanceof Map<?, ?> witness)) { return; }
+        validateTimestamp(witness.get("associationObservedAt"));
+        validateTimestamp(witness.get("readAt"));
+        Object rawNodes = witness.get("nodes");
+        if (!(rawNodes instanceof Iterable<?> nodes)) { return; }
+        for (Object rawNode : nodes) {
+            if (!(rawNode instanceof Map<?, ?> node)) { continue; }
+            Object eventTime = node.get("eventTime");
+            if (eventTime != null) { validateTimestamp(eventTime); }
+        }
+    }
+
+    private static void validateTimestamp(Object value) {
+        if (!(value instanceof String text)) {
+            throw new IllegalArgumentException("GRAPH_RESPONSE_TIMESTAMP_INVALID");
+        }
+        GraphInvestigationResponse.validateWireInstantText(text);
     }
 }

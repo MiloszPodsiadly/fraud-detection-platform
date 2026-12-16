@@ -303,7 +303,7 @@ public final class GraphDeviceMongoVerticalTestFacade {
                 if (liveSessionCallback != null) {
                     LiveTwoHopReadSession session = new LiveTwoHopReadSession(restartedReader, requestingPrincipal,
                             graphGrant, evidence.scope(), rootOccurrence, ownerRevalidations, admitSignedConflict,
-                            graphCommands, ownerProbe, readClockNow);
+                            graphCommands, ownerProbe, readClockNow, ownerAvailable, readLimits);
                     liveSessionCallback.accept(session);
                     session.admitSignedConflictIfNeeded();
                 } else {
@@ -622,13 +622,16 @@ public final class GraphDeviceMongoVerticalTestFacade {
         private final GraphCommandProbe graphCommands;
         private final OwnerReadProbe ownerProbe;
         private final AtomicReference<Instant> readClockNow;
+        private final AtomicBoolean ownerAvailable;
+        private final GraphQueryLimits readLimits;
         private final AtomicBoolean conflictAdmitted = new AtomicBoolean();
 
         private LiveTwoHopReadSession(GraphProjectionReader reader, String principal,
                                       GraphPrivateReadGrant grant, GraphIdentityScope scope,
                                       GraphOccurrenceRef rootOccurrence, AtomicInteger ownerRevalidations,
                                       Runnable signedConflictAdmission, GraphCommandProbe graphCommands,
-                                      OwnerReadProbe ownerProbe, AtomicReference<Instant> readClockNow) {
+                                      OwnerReadProbe ownerProbe, AtomicReference<Instant> readClockNow,
+                                      AtomicBoolean ownerAvailable, GraphQueryLimits readLimits) {
             this.reader = reader;
             this.principal = principal;
             this.grant = grant;
@@ -639,6 +642,8 @@ public final class GraphDeviceMongoVerticalTestFacade {
             this.graphCommands = graphCommands;
             this.ownerProbe = ownerProbe;
             this.readClockNow = readClockNow;
+            this.ownerAvailable = ownerAvailable;
+            this.readLimits = readLimits;
         }
 
         public TwoHopRead readCurrent() { return readAs(principal); }
@@ -650,6 +655,63 @@ public final class GraphDeviceMongoVerticalTestFacade {
                         requestingPrincipal, grant, scope, rootOccurrence));
             } finally {
                 ownerProbe.endRead();
+            }
+        }
+
+        /** Runs the authenticated owner-backed Graph reader through query binding and the actual response codec. */
+        public byte[] readInvestigationResponse() {
+            return readInvestigationResponse(false);
+        }
+
+        /** Exercises the same live read path while the signed owner bridge reports a controlled outage. */
+        public byte[] readUnavailableInvestigationResponse() {
+            return readInvestigationResponse(true);
+        }
+
+        /** Runs the authenticated Graph read with a request window that excludes the signed prior occurrence. */
+        public byte[] readInvestigationResponseWithNarrowedWindow() {
+            return readInvestigationResponse(false, rootOccurrence.eventTime().minusMillis(500), rootOccurrence);
+        }
+
+        /** Binds a real signed Graph result to a same-time but different request root and requires fail-closed output. */
+        public byte[] readInvestigationResponseWithMismatchedRootBinding() {
+            GraphOccurrenceRef mismatchedRoot = new GraphOccurrenceRef(scope,
+                    GraphCanonical.digest("signed-graph-binding-negative", rootOccurrence.occurrenceToken()),
+                    rootOccurrence.eventTime());
+            return readInvestigationResponse(false, rootOccurrence.eventTime().minusSeconds(30), mismatchedRoot);
+        }
+
+        private byte[] readInvestigationResponse(boolean ownerUnavailable) {
+            return readInvestigationResponse(ownerUnavailable, rootOccurrence.eventTime().minusSeconds(30), rootOccurrence);
+        }
+
+        private byte[] readInvestigationResponse(boolean ownerUnavailable, Instant fromInclusive,
+                                                 GraphOccurrenceRef bindingRoot) {
+            boolean previouslyAvailable = ownerAvailable.getAndSet(!ownerUnavailable);
+            try {
+                Instant rootTime = rootOccurrence.eventTime();
+                Instant resolvedAt = readClockNow.get();
+                GraphInvestigationSelectionRequest selection = new GraphInvestigationSelectionRequest(
+                        GraphInvestigationSelectionRequest.CONTRACT_VERSION, "signed-fixture-root",
+                        fromInclusive, rootTime.plusMillis(1), 1);
+                GraphResolvedInvestigationQuery originalQuery = GraphResolvedInvestigationQuery.afterServerResolution(
+                        selection, rootOccurrence, resolvedAt, readLimits);
+                GraphResolvedInvestigationQuery query = originalQuery.withRemainingBudget(readLimits.maxQueryTime());
+                GraphResolvedInvestigationQuery bindingQuery = bindingRoot.equals(rootOccurrence) ? query
+                        : GraphResolvedInvestigationQuery.afterServerResolution(selection, bindingRoot, resolvedAt,
+                                readLimits).withRemainingBudget(readLimits.maxQueryTime());
+                GraphDeviceWitnessOutcome outcome;
+                ownerProbe.beginRead();
+                try {
+                    outcome = reader.readAuthorizedOccurrenceDeviceWitnesses(principal, grant, query);
+                } finally {
+                    ownerProbe.endRead();
+                }
+                GraphDeviceWitnessOutcome bound = bindingQuery.bindVerifiedOutcome(outcome);
+                return new GraphInvestigationResponseCodec().encode(
+                        GraphInvestigationResponse.from(bound, bindingQuery.serverLimits()));
+            } finally {
+                ownerAvailable.set(previouslyAvailable);
             }
         }
 

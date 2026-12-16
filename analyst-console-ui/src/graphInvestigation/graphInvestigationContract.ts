@@ -85,8 +85,10 @@ const limitKeys = ["maxDepth", "maxNodes", "maxEdges", "maxWindowMillis", "maxHi
 const witnessKeys = ["rootReference", "nodes", "edges", "associationObservedAt", "readAt"];
 const nodeKeys = ["renderId", "kind", "eventTime"];
 const edgeKeys = ["fromRenderId", "toRenderId", "kind"];
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const instantPattern = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/;
+// Render identifiers use UUID.randomUUID(): canonical lowercase RFC 4122 UUIDv4 only.
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+// UTC seconds with optional canonical millisecond, microsecond, or nanosecond precision.
+const instantPattern = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:[0-5]\d)(?:\.(\d{3}|\d{6}|\d{9}))?Z$/;
 
 /** Validates the bounded server DTO and returns a fresh object containing only contract fields. */
 export function validateGraphInvestigationResponse(value: unknown): GraphInvestigationValidation {
@@ -113,7 +115,10 @@ export function validateGraphInvestigationResponse(value: unknown): GraphInvesti
   if (!limits) return { valid: false, reason: "INVALID_CONTRACT" };
 
   if (value.state !== "VERIFIED_BOUNDED") {
-    if (value.witness !== null || value.reason === "NONE") return { valid: false, reason: "INVALID_CONTRACT" };
+    if (value.witness !== null || value.reason === "NONE"
+      || (value.state === "CONFLICT" && value.reason !== "CONFLICTING_EVIDENCE")) {
+      return { valid: false, reason: "INVALID_CONTRACT" };
+    }
     return {
       valid: true,
       response: {
@@ -195,7 +200,9 @@ function parseWitness(value: unknown, limits: GraphInvestigationServerLimits): G
   if (!root || !device || !prior || root.renderId !== value.rootReference
     || !isInstant(value.associationObservedAt) || !isInstant(value.readAt)
     || compareInstants(prior.eventTime!, root.eventTime!) >= 0
+    || instantDistanceExceeds(prior.eventTime!, root.eventTime!, limits.maxWindowMillis)
     || compareInstants(root.eventTime!, value.readAt) > 0
+    || compareInstants(root.eventTime!, value.associationObservedAt) > 0
     || compareInstants(value.associationObservedAt, value.readAt) > 0) return null;
 
   const edges: GraphInvestigationEdge[] = [];
@@ -249,6 +256,23 @@ function compareInstants(left: string, right: string): number {
   const normalizedLeft = normalize(left);
   const normalizedRight = normalize(right);
   return normalizedLeft < normalizedRight ? -1 : normalizedLeft > normalizedRight ? 1 : 0;
+}
+
+function instantDistanceExceeds(earlier: string, later: string, maximumMillis: number): boolean {
+  const earlierNanos = epochNanos(earlier);
+  const laterNanos = epochNanos(later);
+  return earlierNanos === null || laterNanos === null
+    || laterNanos - earlierNanos > BigInt(maximumMillis) * 1_000_000n;
+}
+
+function epochNanos(value: string): bigint | null {
+  const match = instantPattern.exec(value);
+  if (!match) return null;
+  const epochMillis = Date.parse(`${match[1]}Z`);
+  if (!Number.isFinite(epochMillis)) return null;
+  const epochSeconds = Math.trunc(epochMillis / 1_000);
+  const fraction = BigInt((match[2] ?? "").padEnd(9, "0"));
+  return BigInt(epochSeconds) * 1_000_000_000n + fraction;
 }
 
 function isUuid(value: unknown): value is string {

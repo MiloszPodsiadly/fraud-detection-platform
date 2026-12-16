@@ -1,9 +1,13 @@
 package com.frauddetection.enricher.graph;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** Safe, request-scoped view of a verified retrospective witness. Not wired to a runtime endpoint. */
 public record GraphInvestigationResponse(int contractVersion,
@@ -13,6 +17,12 @@ public record GraphInvestigationResponse(int contractVersion,
                                          ServerLimits limits,
                                          Witness witness) {
     public static final int CONTRACT_VERSION = 1;
+    // Wire IDs are the canonical lowercase RFC 4122 UUIDv4 strings emitted by UUID.randomUUID().
+    private static final Pattern CANONICAL_RENDER_ID = Pattern.compile(
+            "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$");
+    // UTC Z timestamps retain seconds and canonical 3/6/9 digit fractions without rounding.
+    private static final Pattern WIRE_INSTANT = Pattern.compile(
+            "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:[0-5]\\d(?:\\.(?:\\d{3}|\\d{6}|\\d{9}))?Z$");
 
     public GraphInvestigationResponse {
         Objects.requireNonNull(state, "GRAPH_RESPONSE_STATE_REQUIRED");
@@ -30,6 +40,12 @@ public record GraphInvestigationResponse(int contractVersion,
         if (witness != null && (limits.maxDepth() < 2 || witness.nodes().size() > limits.maxNodes()
                 || witness.edges().size() > limits.maxEdges())) {
             throw new IllegalArgumentException("GRAPH_RESPONSE_LIMIT_EXCEEDED");
+        }
+        if (state == GraphProjectionState.CONFLICT && reason != GraphReadReason.CONFLICTING_EVIDENCE) {
+            throw new IllegalArgumentException("GRAPH_RESPONSE_STATE_REASON_INVALID");
+        }
+        if (witness != null) {
+            witness.validateWindow(limits.maxWindowMillis());
         }
     }
 
@@ -91,6 +107,7 @@ public record GraphInvestigationResponse(int contractVersion,
             if (kind == NodeKind.DEVICE_PSEUDONYM ? eventTime != null : eventTime == null) {
                 throw new IllegalArgumentException("GRAPH_RESPONSE_NODE_TIME_INVALID");
             }
+            if (eventTime != null) { requireWireInstant(eventTime); }
         }
 
         @Override public String toString() { return "Node[redacted]"; }
@@ -117,16 +134,25 @@ public record GraphInvestigationResponse(int contractVersion,
             edges = List.copyOf(Objects.requireNonNull(edges, "GRAPH_RESPONSE_EDGES_REQUIRED"));
             Objects.requireNonNull(associationObservedAt, "GRAPH_RESPONSE_ASSOCIATION_TIME_REQUIRED");
             Objects.requireNonNull(readAt, "GRAPH_RESPONSE_READ_TIME_REQUIRED");
+            requireWireInstant(associationObservedAt);
+            requireWireInstant(readAt);
             Node root = onlyNode(nodes, NodeKind.ROOT_OCCURRENCE);
             Node device = onlyNode(nodes, NodeKind.DEVICE_PSEUDONYM);
             Node prior = onlyNode(nodes, NodeKind.PRIOR_OCCURRENCE);
-            if (nodes.size() != 3 || edges.size() != 2 || !rootReference.equals(root.renderId())
+            Set<String> renderIds = new HashSet<>();
+            for (Node node : nodes) { renderIds.add(node.renderId()); }
+            if (nodes.size() != 3 || edges.size() != 2 || renderIds.size() != 3
+                    || !rootReference.equals(root.renderId())) {
+                throw new IllegalArgumentException("GRAPH_RESPONSE_WITNESS_INVALID");
+            }
+            Set<Edge> expectedEdges = new HashSet<>();
+            expectedEdges.add(new Edge(root.renderId(), device.renderId(), EdgeKind.OCCURRENCE_ASSOCIATED_WITH_DEVICE));
+            expectedEdges.add(new Edge(prior.renderId(), device.renderId(), EdgeKind.OCCURRENCE_ASSOCIATED_WITH_DEVICE));
+            Set<Edge> actualEdges = new HashSet<>(edges);
+            if (actualEdges.size() != 2 || !actualEdges.equals(expectedEdges)
                     || !prior.eventTime().isBefore(root.eventTime())
                     || root.eventTime().isAfter(readAt) || associationObservedAt.isAfter(readAt)
-                    || !edges.contains(new Edge(root.renderId(), device.renderId(),
-                    EdgeKind.OCCURRENCE_ASSOCIATED_WITH_DEVICE))
-                    || !edges.contains(new Edge(prior.renderId(), device.renderId(),
-                    EdgeKind.OCCURRENCE_ASSOCIATED_WITH_DEVICE))) {
+                    || associationObservedAt.isBefore(root.eventTime())) {
                 throw new IllegalArgumentException("GRAPH_RESPONSE_WITNESS_INVALID");
             }
         }
@@ -139,14 +165,47 @@ public record GraphInvestigationResponse(int contractVersion,
             return matches.getFirst();
         }
 
+        private void validateWindow(long maxWindowMillis) {
+            Node root = onlyNode(nodes, NodeKind.ROOT_OCCURRENCE);
+            Node prior = onlyNode(nodes, NodeKind.PRIOR_OCCURRENCE);
+            if (Duration.between(prior.eventTime(), root.eventTime())
+                    .compareTo(Duration.ofMillis(maxWindowMillis)) > 0) {
+                throw new IllegalArgumentException("GRAPH_RESPONSE_WITNESS_WINDOW_INVALID");
+            }
+        }
+
         @Override public String toString() { return "Witness[redacted]"; }
     }
 
     private static void requireRenderId(String value) {
+        if (value == null || !CANONICAL_RENDER_ID.matcher(value).matches()) {
+            throw new IllegalArgumentException("GRAPH_RESPONSE_RENDER_ID_INVALID");
+        }
         try {
-            UUID.fromString(Objects.requireNonNull(value, "GRAPH_RESPONSE_RENDER_ID_REQUIRED"));
+            UUID parsed = UUID.fromString(value);
+            if (!parsed.toString().equals(value) || parsed.version() != 4 || parsed.variant() != 2) {
+                throw new IllegalArgumentException("GRAPH_RESPONSE_RENDER_ID_INVALID");
+            }
         } catch (IllegalArgumentException invalid) {
             throw new IllegalArgumentException("GRAPH_RESPONSE_RENDER_ID_INVALID");
+        }
+    }
+
+    private static void requireWireInstant(Instant value) {
+        if (value == null) {
+            throw new IllegalArgumentException("GRAPH_RESPONSE_TIMESTAMP_INVALID");
+        }
+        validateWireInstantText(value.toString());
+    }
+
+    static void validateWireInstantText(String value) {
+        if (value == null || !WIRE_INSTANT.matcher(value).matches()) {
+            throw new IllegalArgumentException("GRAPH_RESPONSE_TIMESTAMP_INVALID");
+        }
+        try {
+            Instant.parse(value);
+        } catch (RuntimeException invalid) {
+            throw new IllegalArgumentException("GRAPH_RESPONSE_TIMESTAMP_INVALID");
         }
     }
 

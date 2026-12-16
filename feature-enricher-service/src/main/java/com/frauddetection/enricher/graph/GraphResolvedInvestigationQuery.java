@@ -38,5 +38,49 @@ record GraphResolvedInvestigationQuery(GraphOccurrenceRef resolvedRoot,
                 resolvedAt, request.requestedPageSize(), serverLimits);
     }
 
+    GraphResolvedInvestigationQuery withRemainingBudget(Duration remainingBudget) {
+        Objects.requireNonNull(remainingBudget, "GRAPH_QUERY_REMAINING_BUDGET_REQUIRED");
+        if (remainingBudget.isZero() || remainingBudget.isNegative()) {
+            throw new IllegalArgumentException("GRAPH_QUERY_DEADLINE_EXCEEDED");
+        }
+        Duration queryTime = serverLimits.maxQueryTime().compareTo(remainingBudget) <= 0
+                ? serverLimits.maxQueryTime() : remainingBudget;
+        if (queryTime.toMillis() < 1) {
+            throw new IllegalArgumentException("GRAPH_QUERY_DEADLINE_EXCEEDED");
+        }
+        GraphQueryLimits narrowedLimits = new GraphQueryLimits(serverLimits.maxDepth(), serverLimits.maxNodes(),
+                serverLimits.maxEdges(), serverLimits.maxWindow(), serverLimits.maxHistoryRows(),
+                serverLimits.maxPageSize(), queryTime);
+        return new GraphResolvedInvestigationQuery(resolvedRoot, fromInclusive, untilExclusive, resolvedAt,
+                pageSize, narrowedLimits);
+    }
+
+    GraphDeviceWitnessOutcome bindVerifiedOutcome(GraphDeviceWitnessOutcome outcome) {
+        Objects.requireNonNull(outcome, "GRAPH_INVESTIGATION_OUTCOME_REQUIRED");
+        if (outcome.state() != GraphProjectionState.VERIFIED_BOUNDED) {
+            return outcome;
+        }
+
+        GraphDeviceWitnessOutcome.Witness witness = outcome.witness().orElseThrow();
+        GraphOccurrenceRef root = witness.root();
+        GraphOccurrenceRef prior = witness.prior();
+        boolean invalid = !root.equals(resolvedRoot)
+                || !root.scope().equals(prior.scope())
+                || root.eventTime().isBefore(fromInclusive)
+                || !root.eventTime().isBefore(untilExclusive)
+                || prior.eventTime().isBefore(fromInclusive)
+                || !prior.eventTime().isBefore(root.eventTime())
+                || Duration.between(prior.eventTime(), root.eventTime()).compareTo(serverLimits.maxWindow()) > 0
+                || root.eventTime().isAfter(resolvedAt)
+                || witness.diagnosticReadAt().isBefore(resolvedAt)
+                || witness.diagnosticReadAt().isBefore(root.eventTime())
+                || witness.graphAssociationAdmittedAt().isBefore(root.eventTime())
+                || witness.graphAssociationAdmittedAt().isAfter(witness.diagnosticReadAt());
+        return invalid
+                ? GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
+                        GraphReadReason.REFERENCE_INVALID)
+                : outcome;
+    }
+
     @Override public String toString() { return "GraphResolvedInvestigationQuery[bounded,redacted]"; }
 }

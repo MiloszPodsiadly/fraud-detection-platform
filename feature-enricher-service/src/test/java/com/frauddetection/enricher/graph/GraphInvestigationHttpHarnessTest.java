@@ -17,9 +17,22 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
@@ -61,6 +74,89 @@ class GraphInvestigationHttpHarnessTest {
         assertThat(response.semantics()).isEqualTo(GraphInvestigationResponse.EvidenceSemantics.RETROSPECTIVE_ONLY);
         assertThat(response.witness().nodes()).hasSize(3);
         assertThat(response.witness().edges()).hasSize(2);
+    }
+
+    @Test
+    void rejectsPositiveOutcomeForDifferentOccurrenceEvenWhenEventTimeMatches() throws Exception {
+        GraphOccurrenceRef staleRoot = new GraphOccurrenceRef(root.scope(), token("different-occurrence"), ROOT_TIME);
+        mockMvc = mvc(principal -> true, (name, hint, remaining) -> Optional.of(root),
+                (name, query, remaining) -> verifiedOutcome(staleRoot), limits,
+                Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime);
+
+        var result = mockMvc.perform(post(PATH).principal(principal("analyst"))
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY))
+                .andReturn();
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(503);
+        GraphInvestigationResponse response = new GraphInvestigationResponseCodec()
+                .decode(result.getResponse().getContentAsByteArray());
+        assertThat(response.state()).isEqualTo(GraphProjectionState.UNAVAILABLE);
+        assertThat(response.reason()).isEqualTo(GraphReadReason.REFERENCE_INVALID);
+        assertThat(response.witness()).isNull();
+    }
+
+    @Test
+    void rejectsPositiveOutcomesFromEveryDifferentIdentityScopeDimension() throws Exception {
+        GraphIdentityScope scope = root.scope();
+        List<GraphIdentityScope> differentScopes = List.of(
+                new GraphIdentityScope(token("different-issuer"), scope.institutionToken(), scope.sourceToken(),
+                        scope.sourceEpochToken(), scope.identityVersion()),
+                new GraphIdentityScope(scope.sourceIssuerToken(), token("different-institution"), scope.sourceToken(),
+                        scope.sourceEpochToken(), scope.identityVersion()),
+                new GraphIdentityScope(scope.sourceIssuerToken(), scope.institutionToken(), token("different-source"),
+                        scope.sourceEpochToken(), scope.identityVersion()),
+                new GraphIdentityScope(scope.sourceIssuerToken(), scope.institutionToken(), scope.sourceToken(),
+                        token("different-epoch"), scope.identityVersion()),
+                new GraphIdentityScope(scope.sourceIssuerToken(), scope.institutionToken(), scope.sourceToken(),
+                        scope.sourceEpochToken(), scope.identityVersion() + 1));
+
+        for (GraphIdentityScope differentScope : differentScopes) {
+            GraphOccurrenceRef staleRoot = new GraphOccurrenceRef(differentScope, token("same-selection-hint"), ROOT_TIME);
+            mockMvc = mvc(principal -> true, (name, hint, remaining) -> Optional.of(root),
+                    (name, query, remaining) -> verifiedOutcome(staleRoot), limits,
+                    Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime);
+
+            var result = mockMvc.perform(post(PATH).principal(principal("analyst"))
+                            .contentType(MediaType.APPLICATION_JSON).content(BODY))
+                    .andReturn();
+            GraphInvestigationResponse response = new GraphInvestigationResponseCodec()
+                    .decode(result.getResponse().getContentAsByteArray());
+
+            assertThat(result.getResponse().getStatus()).isEqualTo(503);
+            assertThat(response.state()).isEqualTo(GraphProjectionState.UNAVAILABLE);
+            assertThat(response.reason()).isEqualTo(GraphReadReason.REFERENCE_INVALID);
+            assertThat(response.witness()).isNull();
+        }
+    }
+
+    @Test
+    void acceptsInclusiveLowerBoundaryAndRejectsPriorOneMillisecondBeforeIt() throws Exception {
+        Instant from = ROOT_TIME.minusSeconds(3_600);
+        String body = selectionJson("selected-score-row", from.toString(), READ_AT.toString(), 20);
+        GraphOccurrenceRef atBoundary = occurrence("prior-at-boundary", from);
+        GraphOccurrenceRef outsideBoundary = occurrence("prior-before-boundary", from.minusMillis(1));
+        AtomicInteger reads = new AtomicInteger();
+        mockMvc = mvc(principal -> true, (name, hint, remaining) -> Optional.of(root),
+                (name, query, remaining) -> {
+                    reads.incrementAndGet();
+                    return verifiedOutcome(root, reads.get() == 1 ? atBoundary : outsideBoundary);
+                }, limits, Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime);
+
+        var inclusive = mockMvc.perform(post(PATH).principal(principal("analyst"))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andReturn();
+        var outside = mockMvc.perform(post(PATH).principal(principal("analyst"))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andReturn();
+
+        assertThat(inclusive.getResponse().getStatus()).isEqualTo(200);
+        GraphInvestigationResponse accepted = new GraphInvestigationResponseCodec()
+                .decode(inclusive.getResponse().getContentAsByteArray());
+        assertThat(accepted.state()).isEqualTo(GraphProjectionState.VERIFIED_BOUNDED);
+        assertThat(outside.getResponse().getStatus()).isEqualTo(503);
+        GraphInvestigationResponse rejected = new GraphInvestigationResponseCodec()
+                .decode(outside.getResponse().getContentAsByteArray());
+        assertThat(rejected.witness()).isNull();
     }
 
     @Test
@@ -125,7 +221,13 @@ class GraphInvestigationHttpHarnessTest {
                     readerBudget.set(remaining.toNanos());
                     assertThat(query.resolvedRoot()).isEqualTo(root);
                     assertThat(query.pageSize()).isEqualTo(20);
-                    assertThat(query.serverLimits()).isEqualTo(limits);
+                    assertThat(query.serverLimits().maxDepth()).isEqualTo(limits.maxDepth());
+                    assertThat(query.serverLimits().maxNodes()).isEqualTo(limits.maxNodes());
+                    assertThat(query.serverLimits().maxEdges()).isEqualTo(limits.maxEdges());
+                    assertThat(query.serverLimits().maxWindow()).isEqualTo(limits.maxWindow());
+                    assertThat(query.serverLimits().maxHistoryRows()).isEqualTo(limits.maxHistoryRows());
+                    assertThat(query.serverLimits().maxPageSize()).isEqualTo(limits.maxPageSize());
+                    assertThat(query.serverLimits().maxQueryTime()).isEqualTo(remaining);
                     return verified;
                 }, limits, Clock.fixed(READ_AT, ZoneOffset.UTC), ticker::get);
 
@@ -214,6 +316,140 @@ class GraphInvestigationHttpHarnessTest {
         assertThat(reads).hasValue(0);
     }
 
+    @Test
+    void callerReturnsAtTheSharedDeadlineAndDiscardsALatePositiveReaderResult() throws Exception {
+        CountDownLatch readerEntered = new CountDownLatch(1);
+        CountDownLatch allowLateCompletion = new CountDownLatch(1);
+        CountDownLatch lateCompletion = new CountDownLatch(1);
+        AtomicInteger latePositiveResults = new AtomicInteger();
+        GraphQueryLimits shortDeadline = limits(Duration.ofMillis(750));
+        mockMvc = mvc(principal -> true, (principal, hint, remaining) -> Optional.of(root),
+                (principal, query, remaining) -> {
+                    readerEntered.countDown();
+                    boolean released = false;
+                    while (!released) {
+                        try {
+                            released = allowLateCompletion.await(2, TimeUnit.SECONDS);
+                        } catch (InterruptedException cancelled) {
+                            // Simulate synchronous I/O that observes cancellation late; caller still has a hard cutoff.
+                        }
+                    }
+                    latePositiveResults.incrementAndGet();
+                    lateCompletion.countDown();
+                    return verified;
+                }, shortDeadline, Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime);
+
+        long started = System.nanoTime();
+        var timedOut = mockMvc.perform(post(PATH).principal(principal("analyst"))
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY))
+                .andReturn();
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertThat(readerEntered.await(1, TimeUnit.SECONDS)).isTrue();
+        assertThat(timedOut.getResponse().getStatus()).isEqualTo(504);
+        assertThat(timedOut.getResponse().getContentAsByteArray()).isEmpty();
+        assertThat(elapsedMillis).isLessThan(3_000);
+
+        allowLateCompletion.countDown();
+        assertThat(lateCompletion.await(1, TimeUnit.SECONDS)).isTrue();
+        assertThat(latePositiveResults).hasValue(1);
+        assertThat(timedOut.getResponse().getStatus()).isEqualTo(504);
+        assertThat(timedOut.getResponse().getContentAsByteArray()).isEmpty();
+    }
+
+    @Test
+    void boundedHttpReadPoolRejectsSaturationWithoutQueueingOrReturningPositiveEvidence() throws Exception {
+        int workerCount = 8;
+        CountDownLatch entered = new CountDownLatch(workerCount);
+        CountDownLatch release = new CountDownLatch(1);
+        List<Future<?>> occupyingReads = new ArrayList<>();
+        try {
+            for (int index = 0; index < workerCount; index++) {
+                occupyingReads.add(TestOnlyController.REQUEST_READ_WORKERS.submit(() -> {
+                    entered.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }));
+            }
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            AtomicInteger resolutions = new AtomicInteger();
+            AtomicInteger reads = new AtomicInteger();
+            mockMvc = mvc(principal -> true, (name, hint, remaining) -> {
+                        resolutions.incrementAndGet();
+                        return Optional.of(root);
+                    }, (name, query, remaining) -> {
+                        reads.incrementAndGet();
+                        return verified;
+                    }, limits, Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime);
+
+            var saturated = mockMvc.perform(post(PATH).principal(principal("analyst"))
+                            .contentType(MediaType.APPLICATION_JSON).content(BODY))
+                    .andReturn();
+
+            assertThat(saturated.getResponse().getStatus()).isEqualTo(503);
+            assertThat(saturated.getResponse().getContentAsByteArray()).isEmpty();
+            assertThat(resolutions).hasValue(0);
+            assertThat(reads).hasValue(0);
+        } finally {
+            release.countDown();
+            for (Future<?> read : occupyingReads) { read.cancel(true); }
+        }
+    }
+
+    @Test
+    void interruptedHttpCallerCancelsTheWorkerAndReturnsNoPositiveBody() throws Exception {
+        CountDownLatch readerEntered = new CountDownLatch(1);
+        CountDownLatch releaseReader = new CountDownLatch(1);
+        AtomicReference<org.springframework.test.web.servlet.MvcResult> result = new AtomicReference<>();
+        AtomicBoolean callerInterruptPreserved = new AtomicBoolean();
+        mockMvc = mvc(principal -> true, (principal, hint, remaining) -> Optional.of(root),
+                (principal, query, remaining) -> {
+                    readerEntered.countDown();
+                    try {
+                        releaseReader.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return verified;
+                    }
+                    return verified;
+                }, limits, Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime);
+        Thread caller = new Thread(() -> {
+            try {
+                result.set(mockMvc.perform(post(PATH).principal(principal("analyst"))
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY)).andReturn());
+                callerInterruptPreserved.set(Thread.currentThread().isInterrupted());
+            } catch (Exception failure) {
+                throw new AssertionError(failure);
+            }
+        }, "graph-http-interrupted-test-caller");
+        caller.setDaemon(true);
+
+        try {
+            caller.start();
+            assertThat(readerEntered.await(1, TimeUnit.SECONDS)).isTrue();
+            caller.interrupt();
+            caller.join(1_000);
+
+            assertThat(caller.isAlive()).isFalse();
+            assertThat(result.get()).isNotNull();
+            assertThat(result.get().getResponse().getStatus()).isEqualTo(503);
+            assertThat(result.get().getResponse().getContentAsByteArray()).isEmpty();
+            assertThat(callerInterruptPreserved).isTrue();
+        } finally {
+            releaseReader.countDown();
+            caller.interrupt();
+        }
+    }
+
+    private static GraphQueryLimits limits(Duration maxQueryTime) {
+        return new GraphQueryLimits(GraphQueryLimits.DEFAULT.maxDepth(), GraphQueryLimits.DEFAULT.maxNodes(),
+                GraphQueryLimits.DEFAULT.maxEdges(), GraphQueryLimits.DEFAULT.maxWindow(),
+                GraphQueryLimits.DEFAULT.maxHistoryRows(), GraphQueryLimits.DEFAULT.maxPageSize(), maxQueryTime);
+    }
+
     private void assertTypedOutcome(GraphDeviceWitnessOutcome outcome, int expectedStatus, boolean typedBody)
             throws Exception {
         mockMvc = mvc(principal -> true, (principal, hint, remaining) -> Optional.of(root),
@@ -262,9 +498,14 @@ class GraphInvestigationHttpHarnessTest {
     }
 
     private static GraphDeviceWitnessOutcome verifiedOutcome(GraphOccurrenceRef root) {
-        GraphOccurrenceRef prior = occurrence("prior-occurrence", ROOT_TIME.minusSeconds(60));
+        GraphOccurrenceRef prior = new GraphOccurrenceRef(root.scope(), token("prior-occurrence"),
+                root.eventTime().minusSeconds(60));
+        return verifiedOutcome(root, prior);
+    }
+
+    private static GraphDeviceWitnessOutcome verifiedOutcome(GraphOccurrenceRef root, GraphOccurrenceRef prior) {
         return GraphDeviceWitnessOutcome.verified(new GraphDeviceWitnessOutcome.Witness(root, prior, 19,
-                ROOT_TIME.plusMillis(1), READ_AT, "c".repeat(64)));
+                root.eventTime().plusMillis(1), READ_AT, "c".repeat(64)));
     }
 
     private static String token(String value) { return GraphCanonical.digest("http-harness-test", value); }
@@ -283,6 +524,17 @@ class GraphInvestigationHttpHarnessTest {
     @RestController
     @RequestMapping(PATH)
     private static final class TestOnlyController {
+        private static final int MAX_REQUEST_READ_WORKERS = 8;
+        private static final AtomicInteger WORKER_SEQUENCE = new AtomicInteger();
+        private static final ThreadPoolExecutor REQUEST_READ_WORKERS = new ThreadPoolExecutor(0,
+                MAX_REQUEST_READ_WORKERS, 30, TimeUnit.SECONDS, new SynchronousQueue<>(), task -> {
+                    Thread worker = new Thread(task, "graph-test-http-read-" + WORKER_SEQUENCE.incrementAndGet());
+                    worker.setDaemon(true);
+                    return worker;
+                }, new ThreadPoolExecutor.AbortPolicy());
+
+        static { REQUEST_READ_WORKERS.allowCoreThreadTimeOut(true); }
+
         private final Predicate<String> authorization;
         private final OccurrenceResolver resolver;
         private final GraphReadPort reader;
@@ -305,7 +557,6 @@ class GraphInvestigationHttpHarnessTest {
 
         @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
         ResponseEntity<byte[]> investigate(@RequestBody(required = false) byte[] body, Principal principal) {
-            RemainingBudget budget = new RemainingBudget(limits.maxQueryTime(), nanoTime);
             if (principal == null || principal.getName() == null || principal.getName().isBlank()) {
                 return empty(401);
             }
@@ -325,16 +576,19 @@ class GraphInvestigationHttpHarnessTest {
             } catch (RuntimeException invalid) {
                 return empty(400);
             }
+
+            // The one monotonic budget starts at the authorized request boundary and is shared by every read stage.
+            RemainingBudget budget = new RemainingBudget(limits.maxQueryTime(), nanoTime);
             if (budget.expired()) {
                 return empty(504);
             }
 
-            final Optional<GraphOccurrenceRef> resolved;
-            try {
-                resolved = resolver.resolve(principal.getName(), request.occurrenceSelectionHint(), budget.remaining());
-            } catch (RuntimeException unavailable) {
-                return empty(budget.expired() ? 504 : 503);
-            }
+            BoundedCall<Optional<GraphOccurrenceRef>> resolution = callBounded(() -> {
+                if (budget.expired()) { throw new RequestDeadlineExpired(); }
+                return resolver.resolve(principal.getName(), request.occurrenceSelectionHint(), budget.remaining());
+            }, budget);
+            if (resolution.failureStatus() != 0) { return empty(resolution.failureStatus()); }
+            Optional<GraphOccurrenceRef> resolved = resolution.value();
             if (budget.expired()) {
                 return empty(504);
             }
@@ -342,39 +596,47 @@ class GraphInvestigationHttpHarnessTest {
                 return empty(404);
             }
 
-            final GraphResolvedInvestigationQuery query;
+            final GraphResolvedInvestigationQuery originalQuery;
             try {
-                query = GraphResolvedInvestigationQuery.afterServerResolution(request, resolved.get(),
+                originalQuery = GraphResolvedInvestigationQuery.afterServerResolution(request, resolved.get(),
                         clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS), limits);
             } catch (RuntimeException invalid) {
                 return empty(400);
             }
+            final GraphResolvedInvestigationQuery query;
+            try {
+                query = originalQuery.withRemainingBudget(budget.remaining());
+            } catch (RuntimeException expired) {
+                return empty(budget.remaining().toMillis() < 1 ? 504 : 400);
+            }
             if (budget.expired()) {
                 return empty(504);
             }
-            final GraphDeviceWitnessOutcome outcome;
-            try {
-                outcome = reader.read(principal.getName(), query, budget.remaining());
-            } catch (RuntimeException unavailable) {
-                return empty(budget.expired() ? 504 : 503);
-            }
+            BoundedCall<GraphDeviceWitnessOutcome> read = callBounded(() -> {
+                if (budget.expired()) { throw new RequestDeadlineExpired(); }
+                return reader.read(principal.getName(), query, budget.remaining());
+            }, budget);
+            if (read.failureStatus() != 0) { return empty(read.failureStatus()); }
+            GraphDeviceWitnessOutcome outcome = read.value();
             if (budget.expired()) {
                 return empty(504);
             }
             if (outcome == null) {
                 return empty(503);
             }
-            if (outcome.state() == GraphProjectionState.DENIED) {
+            GraphDeviceWitnessOutcome boundOutcome = query.bindVerifiedOutcome(outcome);
+            if (boundOutcome.state() == GraphProjectionState.DENIED) {
                 return empty(404);
             }
 
             final byte[] response;
             try {
-                response = responseCodec.encode(GraphInvestigationResponse.from(outcome, limits));
+                response = responseCodec.encode(GraphInvestigationResponse.from(boundOutcome, query.serverLimits()));
             } catch (RuntimeException invalid) {
                 return empty(503);
             }
-            int status = outcome.reason() == GraphReadReason.DEADLINE_EXCEEDED ? 504 : switch (outcome.state()) {
+            if (budget.expired()) { return empty(504); }
+            int status = boundOutcome.reason() == GraphReadReason.DEADLINE_EXCEEDED ? 504 : switch (boundOutcome.state()) {
                 case VERIFIED_BOUNDED -> 200;
                 case CONFLICT -> 409;
                 case PENDING, UNAVAILABLE -> 503;
@@ -383,6 +645,40 @@ class GraphInvestigationHttpHarnessTest {
             return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
                     .header("Pragma", "no-cache").contentType(MediaType.APPLICATION_JSON).body(response);
         }
+
+        private static <T> BoundedCall<T> callBounded(Callable<T> work, RemainingBudget budget) {
+            long remainingNanos = budget.remainingNanos();
+            if (remainingNanos <= 0) { return BoundedCall.failed(504); }
+            final Future<T> future;
+            try {
+                future = REQUEST_READ_WORKERS.submit(work);
+            } catch (RejectedExecutionException saturated) {
+                return BoundedCall.failed(budget.expired() ? 504 : 503);
+            }
+            try {
+                T value = future.get(remainingNanos, TimeUnit.NANOSECONDS);
+                return budget.expired() ? BoundedCall.failed(504) : BoundedCall.success(value);
+            } catch (TimeoutException expired) {
+                future.cancel(true);
+                return BoundedCall.failed(504);
+            } catch (InterruptedException interrupted) {
+                future.cancel(true);
+                Thread.currentThread().interrupt();
+                return BoundedCall.failed(budget.expired() ? 504 : 503);
+            } catch (ExecutionException unavailable) {
+                return BoundedCall.failed(budget.expired() ? 504 : 503);
+            } catch (RuntimeException unavailable) {
+                future.cancel(true);
+                return BoundedCall.failed(budget.expired() ? 504 : 503);
+            }
+        }
+
+        private record BoundedCall<T>(T value, int failureStatus) {
+            private static <T> BoundedCall<T> success(T value) { return new BoundedCall<>(value, 0); }
+            private static <T> BoundedCall<T> failed(int status) { return new BoundedCall<>(null, status); }
+        }
+
+        private static final class RequestDeadlineExpired extends RuntimeException { }
 
         private ResponseEntity<byte[]> empty(int status) {
             return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
@@ -400,9 +696,11 @@ class GraphInvestigationHttpHarnessTest {
         }
 
         private Duration remaining() {
-            return Duration.ofNanos(Math.max(0, deadlineNanos - nanoTime.getAsLong()));
+            return Duration.ofNanos(remainingNanos());
         }
 
-        private boolean expired() { return remaining().isZero(); }
+        private long remainingNanos() { return Math.max(0, deadlineNanos - nanoTime.getAsLong()); }
+
+        private boolean expired() { return remainingNanos() == 0; }
     }
 }

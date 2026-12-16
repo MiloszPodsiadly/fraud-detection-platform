@@ -3,6 +3,7 @@ package com.frauddetection.enricher.graph;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -126,6 +127,23 @@ class GraphInvestigationContractTest {
                 READ_AT, limits.maxPageSize(), limits);
         assertThat(valid.resolvedRoot()).isEqualTo(root);
         assertThat(valid.toString()).doesNotContain("root-occurrence-token");
+    }
+
+    @Test
+    void remainingRequestBudgetCanOnlyNarrowTheGraphReadTimeout() {
+        GraphOccurrenceRef root = occurrence("root-occurrence-token", ROOT_TIME);
+        GraphResolvedInvestigationQuery original = request(root, ROOT_TIME.minusSeconds(60),
+                ROOT_TIME.plusSeconds(1), READ_AT, 10, GraphQueryLimits.DEFAULT);
+
+        GraphResolvedInvestigationQuery narrowed = original.withRemainingBudget(Duration.ofMillis(125));
+
+        assertThat(narrowed.serverLimits().maxQueryTime()).isEqualTo(Duration.ofMillis(125));
+        assertThat(narrowed.serverLimits().maxWindow()).isEqualTo(original.serverLimits().maxWindow());
+        assertThat(narrowed.resolvedRoot()).isEqualTo(original.resolvedRoot());
+        assertThatThrownBy(() -> original.withRemainingBudget(Duration.ofNanos(999_999)))
+                .hasMessage("GRAPH_QUERY_DEADLINE_EXCEEDED");
+        assertThatThrownBy(() -> original.withRemainingBudget(Duration.ZERO))
+                .hasMessage("GRAPH_QUERY_DEADLINE_EXCEEDED");
     }
 
     @Test
