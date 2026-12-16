@@ -47,6 +47,7 @@ class VerifiedDeviceAdmissionIntegrationTest {
     List<DeviceAssertionVerifier.Grant> grants;
     MongoClient ownerClient;
     MongoClient deviceClient;
+    MongoClient enricherClient;
     MongoClient sourceReaderClient;
     MongoSourceLineage owner, enricher, reader;
     SourceSignatureVerifier originVerifier;
@@ -66,14 +67,25 @@ class VerifiedDeviceAdmissionIntegrationTest {
         owner = new MongoSourceLineage(ownerClient, database, "source_owner", MongoSourceLineage.Stage.INGEST, originVerifier, CLOCK);
         var cipher = new SourceEnrichedPublicationCipher("test-only-key", Map.of("test-only-key", Base64.getEncoder().encodeToString(randomKey())));
         SourceEnrichedBusinessIdentityMigration.migrate(ownerClient.getDatabase(database), cipher, CLOCK);
-        enricher = new MongoSourceLineage(MONGO.consumer(ownerClient, database, true), database, "enricher", MongoSourceLineage.Stage.ENRICHER, originVerifier, CLOCK, cipher);
+        enricherClient = MONGO.consumer(ownerClient, database, true);
+        enricher = new MongoSourceLineage(enricherClient, database, "enricher", MongoSourceLineage.Stage.ENRICHER, originVerifier, CLOCK, cipher);
         sourceReaderClient = MONGO.consumer(ownerClient, database, false);
         reader = new MongoSourceLineage(sourceReaderClient, database, "scorer", MongoSourceLineage.Stage.SCORER, originVerifier, CLOCK);
     }
     @AfterEach void cleanup() {
         MongoClient cleanupClient = MONGO.ownerForCleanup();
-        try { cleanupClient.getDatabase(database).drop(); }
+        try {
+            closeClients();
+            cleanupClient.getDatabase(database).drop();
+        }
         finally { cleanupClient.close(); }
+    }
+
+    void closeClients() {
+        if (enricherClient != null) { enricherClient.close(); }
+        if (sourceReaderClient != null) { sourceReaderClient.close(); }
+        if (deviceClient != null) { deviceClient.close(); }
+        if (ownerClient != null) { ownerClient.close(); }
     }
 
 
