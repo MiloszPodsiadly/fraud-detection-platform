@@ -4,7 +4,7 @@ import { validateGraphInvestigationResponse } from "./graphInvestigationContract
 import "./graphInvestigationWorkspace.css";
 
 export type GraphInvestigationWorkspaceState =
-  | { status: "initial" }
+  | { status: "not-enabled" }
   | { status: "loading" }
   | { status: "verified"; response: unknown }
   | { status: "denied" }
@@ -30,10 +30,10 @@ export function GraphInvestigationWorkspace({ state }: GraphInvestigationWorkspa
 
 function GraphStatePanel({ status }: { status: Exclude<GraphInvestigationWorkspaceState, { status: "verified" }>["status"] }) {
   const content = {
-    initial: ["Transaction connections", "Choose an authorized scored transaction to review verified historical links."],
+    "not-enabled": ["Connection review not enabled", "Connection review is currently unavailable. No search was performed."],
     loading: ["Preparing connection review", "The current authorized transaction is being checked."],
     denied: ["Investigation access denied", "The current session is not authorized to view this evidence. No connection evidence is shown."],
-    unavailable: ["Connection evidence unavailable", "A transaction connection review is currently unavailable. No search was performed, so this status does not indicate whether a relationship exists."],
+    unavailable: ["Connection review could not be completed", "An investigation read was attempted but could not be completed. This status does not indicate whether a relationship exists."],
     incomplete: ["Evidence is incomplete", "The response is incomplete or exceeds the verified review limits. No partial results are shown."],
     "expired-conflict": ["Evidence requires review", "The evidence has expired or contains a conflict. No association is presented."],
     timeout: ["Investigation timed out", "The bounded evidence check did not complete in time. No results are shown."]

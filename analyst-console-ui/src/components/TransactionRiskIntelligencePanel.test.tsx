@@ -76,7 +76,7 @@ describe("TransactionRiskIntelligencePanel", () => {
     expect(transactionRiskIntelligencePanelId("txn/unsafe id:1")).toBe("transaction-risk-intelligence-txn-unsafe-id-1");
   });
 
-  it("renders unavailable connection review only after exact occurrence detail is loaded", () => {
+  it("keeps connection review disabled after exact occurrence detail loads and performs no graph request", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
     const scoringOccurrenceToken = "a".repeat(64);
     useScoredTransactionDetail.mockReturnValue({
@@ -92,8 +92,8 @@ describe("TransactionRiskIntelligencePanel", () => {
       "href",
       "#transaction-risk-intelligence-txn-available-1-graph-investigation"
     );
-    expect(screen.getByRole("heading", { name: "Connection evidence unavailable" })).toBeInTheDocument();
-    expect(screen.getByText(/No search was performed/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Connection review not enabled" })).toBeInTheDocument();
+    expect(screen.getByText(/Connection review is currently unavailable\. No search was performed/)).toBeInTheDocument();
     expect(screen.queryByText("Verified historical connection")).not.toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(useScoredTransactionDetail).toHaveBeenCalledWith(expect.objectContaining({

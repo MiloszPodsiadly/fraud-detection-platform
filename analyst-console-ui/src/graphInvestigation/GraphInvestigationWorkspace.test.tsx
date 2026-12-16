@@ -40,10 +40,10 @@ describe("GraphInvestigationWorkspace with synthetic test fixtures", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it.each([
-    ["initial", "Transaction connections", "Choose an authorized scored transaction"],
+    ["not-enabled", "Connection review not enabled", "No search was performed"],
     ["loading", "Preparing connection review", "current authorized transaction"],
     ["denied", "Investigation access denied", "No connection evidence is shown"],
-    ["unavailable", "Connection evidence unavailable", "No search was performed"],
+    ["unavailable", "Connection review could not be completed", "read was attempted but could not be completed"],
     ["incomplete", "Evidence is incomplete", "No partial results are shown"],
     ["expired-conflict", "Evidence requires review", "No association is presented"],
     ["timeout", "Investigation timed out", "did not complete in time"]
@@ -99,6 +99,44 @@ describe("GraphInvestigationWorkspace with synthetic test fixtures", () => {
 
     rerender(<GraphInvestigationWorkspace state={{ status: "verified", response: syntheticVerifiedResponse }} />);
     expect(screen.getByRole("heading", { name: "Selected transaction" })).toBeInTheDocument();
+  });
+
+  it.each(["not-enabled", "loading", "denied", "unavailable", "incomplete", "expired-conflict", "timeout"] as const)(
+    "clears a verified witness and its selected node when the state changes to %s",
+    (status) => {
+      const { rerender } = render(<GraphInvestigationWorkspace state={{ status: "verified", response: syntheticVerifiedResponse }} />);
+      fireEvent.click(screen.getByRole("button", { name: /Earlier transaction.*Historical record/ }));
+      rerender(<GraphInvestigationWorkspace state={{ status }} />);
+
+      expect(screen.queryByRole("table")).not.toBeInTheDocument();
+      expect(screen.queryByText("Verified historical connection")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Earlier transaction.*Historical record/ })).not.toBeInTheDocument();
+      expect(screen.queryByText(syntheticVerifiedResponse.witness!.rootReference)).not.toBeInTheDocument();
+    }
+  );
+
+  it("resets node selection when a new request-scoped root replaces the current witness", () => {
+    const { rerender } = render(<GraphInvestigationWorkspace state={{ status: "verified", response: syntheticVerifiedResponse }} />);
+    fireEvent.click(screen.getByRole("button", { name: /Earlier transaction.*Historical record/ }));
+    const nextRootId = "a476269d-66c4-462c-a6e5-80bdd5dd6a8f";
+    const nextResponse: GraphInvestigationResponse = {
+      ...syntheticVerifiedResponse,
+      witness: {
+        ...syntheticVerifiedResponse.witness!,
+        rootReference: nextRootId,
+        nodes: syntheticVerifiedResponse.witness!.nodes.map((node) => node.kind === "ROOT_OCCURRENCE"
+          ? { ...node, renderId: nextRootId }
+          : node),
+        edges: syntheticVerifiedResponse.witness!.edges.map((edge) => edge.fromRenderId === syntheticVerifiedResponse.witness!.rootReference
+          ? { ...edge, fromRenderId: nextRootId }
+          : edge)
+      }
+    };
+
+    rerender(<GraphInvestigationWorkspace state={{ status: "verified", response: nextResponse }} />);
+
+    expect(screen.getByRole("heading", { name: "Selected transaction" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Earlier transaction" })).not.toBeInTheDocument();
   });
 
   it("does not render a partial witness when an alleged verified response is invalid", () => {

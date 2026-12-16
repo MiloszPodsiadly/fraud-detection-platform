@@ -198,7 +198,7 @@ function TransactionRiskIntelligenceDetail({
       <MerchantInvestigationSection detail={detail} id={sectionIds.merchant} />
 
       <InvestigationSection id={sectionIds.graph} title="Transaction connections" eyebrow="Read-only availability">
-        <GraphInvestigationWorkspace state={{ status: "unavailable" }} />
+        <GraphInvestigationWorkspace state={{ status: "not-enabled" }} />
       </InvestigationSection>
 
       <InvestigationSection id={sectionIds.evidence} title="Evidence and provenance" eyebrow="Exact source references">
