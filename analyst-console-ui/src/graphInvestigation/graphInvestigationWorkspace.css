@@ -1,0 +1,220 @@
+.graphInvestigation {
+  display: grid;
+  gap: 1.15rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-feature);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  padding: clamp(1rem, 2vw, 1.6rem);
+  box-shadow: var(--shadow-soft);
+}
+
+.graphInvestigationState {
+  min-height: 15rem;
+  align-content: center;
+  justify-items: start;
+  background: var(--color-surface);
+}
+
+.graphInvestigationState h2,
+.graphInvestigationHeader h2,
+.graphInvestigationSectionHeading h3,
+.graphInvestigationDetails h3 {
+  margin: 0;
+  color: var(--color-text-strong);
+}
+
+.graphInvestigationState > p:last-child,
+.graphInvestigationSummary,
+.graphInvestigationChronology,
+.graphInvestigationDetailsCopy {
+  max-width: 62ch;
+  margin: 0;
+  color: var(--color-text-secondary);
+}
+
+.graphInvestigationEyebrow {
+  margin: 0 0 0.3rem;
+  color: var(--color-accent);
+  font-size: var(--font-size-caption);
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.graphInvestigationHeader,
+.graphInvestigationSectionHeading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.graphInvestigationHeader h2 { font-size: clamp(1.35rem, 2vw, 1.8rem); }
+.graphInvestigationSummary { margin-top: 0.35rem; }
+
+.graphInvestigationStatus,
+.graphInvestigationBound {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  padding: 0.45rem 0.75rem;
+  font-size: var(--font-size-caption);
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.graphInvestigationStatusMark {
+  display: grid;
+  width: 1.25rem;
+  height: 1.25rem;
+  place-items: center;
+  border: 1px solid var(--color-accent);
+  border-radius: 50%;
+  color: var(--color-accent);
+  font-size: 0.75rem;
+}
+
+.graphInvestigationContext {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+  border-block: 1px solid var(--color-border);
+  padding-block: 0.8rem;
+}
+
+.graphInvestigationContext > div,
+.graphInvestigationDetailList > div {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.graphInvestigationLabel,
+.graphInvestigationDetailList dt {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption);
+  font-weight: 700;
+}
+
+.graphInvestigationContext strong,
+.graphInvestigationContext time { color: var(--color-text-primary); font-size: 0.9rem; }
+
+.graphInvestigationBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(15rem, 0.33fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.graphInvestigationMain { display: grid; gap: 1rem; min-width: 0; }
+.graphInvestigationCanvas,
+.graphInvestigationRelations,
+.graphInvestigationDetails {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+  padding: 1rem;
+}
+
+.graphInvestigationSectionHeading h3,
+.graphInvestigationDetails h3 { font-size: 1.05rem; }
+
+.graphInvestigationTopology {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 2.2rem minmax(0, 1fr) 2.2rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 1.2rem;
+}
+
+.graphInvestigationTopologyItem { display: contents; }
+
+.graphInvestigationNode {
+  display: grid;
+  min-width: 0;
+  min-height: 8.5rem;
+  align-content: start;
+  justify-items: start;
+  gap: 0.35rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-muted);
+  color: var(--color-text-primary);
+  padding: 0.8rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.graphInvestigationNode:hover,
+.graphInvestigationNodeSelected {
+  border-color: var(--color-accent);
+  background: var(--surface-accent);
+}
+
+.graphInvestigationNode:focus-visible,
+.graphInvestigationTableSelect:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 3px;
+}
+
+.graphInvestigationNodeMarker {
+  display: grid;
+  width: 1.65rem;
+  height: 1.65rem;
+  place-items: center;
+  border: 1px solid var(--color-accent);
+  border-radius: 0.45rem;
+  background: var(--color-surface);
+  color: var(--color-accent);
+  font-weight: 800;
+}
+
+.graphInvestigationNodeLabel { font-weight: 800; line-height: 1.25; }
+.graphInvestigationNodeType,
+.graphInvestigationNode time,
+.graphInvestigationNodeSelectedText { color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.graphInvestigationNodeSelectedText { font-weight: 800; }
+.graphInvestigationArrow { justify-self: center; color: var(--color-accent); font-size: 1.5rem; font-weight: 800; }
+.graphInvestigationChronology { margin-top: 0.85rem; font-size: 0.84rem; }
+
+.graphInvestigationTableWrap { overflow-x: auto; }
+.graphInvestigationTable { width: 100%; border-collapse: collapse; margin-top: 0.75rem; text-align: left; }
+.graphInvestigationTable th,
+.graphInvestigationTable td { border-bottom: 1px solid var(--color-border); padding: 0.65rem 0.55rem; vertical-align: middle; }
+.graphInvestigationTable th { color: var(--color-text-muted); font-size: var(--font-size-caption); letter-spacing: 0.04em; text-transform: uppercase; }
+.graphInvestigationTable td { color: var(--color-text-primary); }
+.graphInvestigationRelationType,
+.graphInvestigationRelationDetail { display: block; }
+.graphInvestigationRelationType { font-weight: 750; }
+.graphInvestigationRelationDetail { margin-top: 0.15rem; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.graphInvestigationTableSelect { border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-accent); padding: 0.35rem; font: inherit; font-weight: 750; text-align: left; text-decoration: underline; text-underline-offset: 0.15em; }
+
+.graphInvestigationDetails { align-self: stretch; background: var(--color-surface-muted); }
+.graphInvestigationDetailsCopy { margin-top: 0.5rem; font-size: 0.88rem; }
+.graphInvestigationDetailList { display: grid; gap: 0.8rem; margin: 1rem 0; }
+.graphInvestigationDetailList dd { margin: 0; color: var(--color-text-primary); font-weight: 700; overflow-wrap: anywhere; }
+.graphInvestigationDisclaimer { margin: 1rem 0 0; border-top: 1px solid var(--color-border); padding-top: 0.85rem; color: var(--color-text-secondary); font-weight: 800; }
+.graphInvestigationFooter { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.4rem 1rem; border-top: 1px solid var(--color-border); padding-top: 0.8rem; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.graphInvestigationSrOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+
+@media (max-width: 760px) {
+  .graphInvestigationBody { grid-template-columns: minmax(0, 1fr); }
+  .graphInvestigationContext { grid-template-columns: minmax(0, 1fr); }
+  .graphInvestigationHeader { flex-direction: column; }
+  .graphInvestigationTopology { grid-template-columns: minmax(0, 1fr); }
+  .graphInvestigationTopologyItem { display: grid; justify-items: stretch; gap: 0.3rem; }
+  .graphInvestigationArrow { transform: rotate(90deg); }
+  .graphInvestigationTable { min-width: 34rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graphInvestigation *,
+  .graphInvestigation *::before,
+  .graphInvestigation *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+}

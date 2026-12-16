@@ -2,6 +2,25 @@
 
 **Status:** disabled, test-only candidate. No production grant issuer, Spring bean, route, writer/reader registration, or scorer registry entry exists.
 
+## FDP-159 implementation boundary (2026-12-15)
+
+**G00 decision:** `TRACK A LIMITED TO TEST HARNESS`. This branch adds a bounded internal request/response contract and a test-scope HTTP composition, plus a transaction-detail presentation whose production state remains unavailable. It does not add a production Graph endpoint, resolver, grant issuer, live Graph query path, scorer bridge, or Engine Intelligence expansion. The test controller at `/__test/graph-investigations` exists only under `feature-enricher-service/src/test/java`; no production controller owns that path. The UI does not call it or perform a Graph fetch.
+
+| Surface | Current supported behavior | Blocked or deferred behavior |
+|---|---|---|
+| Transaction detail | After the exact scored-occurrence detail is loaded, the console can show a read-only “Transaction connections” section. Runtime state is explicitly unavailable and performs no Graph request. | No live Graph result is presented in the application. |
+| Investigation view | Positive, denied, incomplete, conflict, unavailable, and timeout presentations are exercised with synthetic component fixtures. The validated positive shape contains one root occurrence, one scoped-device pseudonym, one earlier occurrence, and two bounded edges. | Fixtures do not represent customer data and are not a production demo or authority source. |
+| HTTP and JSON contract | Strict, bounded request/response codecs and the authorized request ordering are exercised by a test-only Spring MVC harness. The selection value is an untrusted hint; principal, grant, scope, and resolver are injected test seams. | The harness does not establish production authentication, purpose/audience, service identity, or an approved cross-service boundary. Its route is not shipped as a controller. |
+| Signed Graph evidence | The separate Testcontainers owner test verifies a genuine signed, bounded retrospective association and negative owner-conflict/revocation behavior using test infrastructure. | Passing integration tests do not create production authority or enable a runtime caller. |
+| Scoring and public events | Existing scoring registration, canonical event contract, and Engine Intelligence v2 remain unchanged; `graph.primary` remains outside the production registry. | No Graph score, risk contribution, alert, recommendation, EI v3 field, or automatic action is emitted. |
+| Fraud cases | No case link is included. | Case integration is deferred until the case owner can resolve an exact scored occurrence without ambiguity under the same authorization boundary. |
+
+The cross-store reads used by the existing test-only owner path are not atomic. A revocation after the final authority check can race with a read result; the result remains retrospective and must not be cached or described as scoring-time knowledge. This code review and any code merge do not grant production or legal authorization.
+
+### External activation gates
+
+Live access remains blocked until all of these are evidenced and independently approved: a lawful and documented investigation purpose; an owner-approved production grant issuer and exact-occurrence resolver; a least-privilege authenticated service boundary; approved retention, deletion, and expiry policy; deployment approval and independent security review; representative data-quality, latency, and resource evidence; and a live signed integration test that proves conflict and revocation handling through the actual production boundary. FDP-ME-095 readiness remains test-only, and this branch does not close the wider masterplan. The normative R2 source document was not present in the repository workspace during this review; this boundary follows the constraints recorded in the FDP-159 prompt pack and must be checked against R2 before institutional activation.
+
 **Reviewed baseline:** `65a2c69964785b81135acedf35eb1b9e8b08bcbc` (2026-11-23). Its main CI, Docker Compose CI, and SBOM checks passed, but do not cover the current changes.
 
 ## Decision and trust boundary
@@ -24,14 +43,14 @@ All local commands below ran on Windows 11, Eclipse Adoptium Java 21.0.10+7-LTS,
 
 | Finding and code location | Before | Repair, regression, command | Observed result |
 |---|---|---|---|
-| Maven test-fixture boundary — module POMs and signed Graph fixtures | Docker-style package could not resolve `feature-enricher-service:jar:tests:0.0.1-SNAPSHOT`. | Removed unconditional test-JAR lifecycle/dependency. The signed scorer E2E uses a test-JAR dependency and attachment only in the explicit `graph-signed-e2e` profile; default test compilation excludes that one profile-bound class. | Default `-Dmaven.test.skip=true package` and `-DskipTests package` exit 0. The opt-in profile builds and runs the scorer test. Root `pom.xml` owns `maven-jar-plugin.version=3.4.2` in `pluginManagement`. |
+| Signed scorer E2E lifecycle | An earlier scorer-to-Graph integration experiment was unstable and has been removed. | Do not restore or count the removed scorer E2E or its historical Surefire reports as current evidence. No `graph-signed-e2e` Maven profile or scorer test source exists in this checkout. The supported signed proof retained here is the owner-level Testcontainers test in `feature-enricher-service`. | The retained owner test passes independently; it proves signed bounded owner evidence and conflict/outage behavior, not a scorer bridge. Default production packaging is verified separately below. |
 | Runtime isolation — `FraudEngineContractRuntimeIsolationTest.existingScoringRuntimeDoesNotWireSignalEngineFoundation` | Main CI reported one isolation failure: Graph candidate source was not in the narrow exception list. | Allowlisted only `GraphRiskSignalEngine.java`; asserted no Graph/scorer runtime wiring, no `graph.primary`, and no Spring stereotype on the package-private candidate. | Focused guard 14/14; full `common-events` Maven test command exits 0. |
 | Two-hop depth fence — `GraphProjectionReader.readAuthorizedOccurrenceDeviceWitnesses` | A configured `maxDepth=1` still allowed the two-hop method to read. | Check depth after principal/scope/grant decisions and before owner/DAO I/O. | 21/21 two-hop and 13/13 one-hop reader tests. |
-| Fresh scorer authority — `GraphRiskEvidenceAccess.requireOccurrence`, `GraphRiskSignalEngine.evaluateScoped` | The scorer ignored the result of its second owner-authority check and could map an earlier positive DTO. | Return and map a fresh typed authority result; deny a changed positive witness. A live signed Source/Device/Kafka/Mongo Graph-to-scorer E2E evaluates before and after a real owner conflict. | Scorer Graph contracts 22/22; signed owner regression 1/1; live signed Graph-to-scorer test 1/1. No production provider or scorer wiring. |
+| Scoring boundary | An earlier scorer-to-Graph E2E experiment was unstable and was removed. | This branch keeps Graph investigation separate from scoring. The package-private Graph scorer classes remain unregistered, no Graph signal contributes to a score, and the final G06 diff does not modify scorer code. | No scorer-level Graph conflict/revocation proof is claimed for this checkout. The retained signed owner test is not scorer evidence. |
 | Dense Mongo access — `MongoGraphProjectionStore.findDeviceOccurrenceNeighbors`, `deviceNeighborFilter` | Multi-hub planner evidence did not cover the maximum root-derived hub shape. | Authenticated Mongo `explain(EXECUTION_STATS)` uses the production filter/sort/index/limit/batch/time path and chunks at 16; test asserts bounded index ranges. | MongoDB 7.0: 2 hubs returned/docs/keys = 6/6/6; 16 = 48/48/48; 127 used 8 chunks, aggregate = 48/48/48. All selected `graph_device_neighbors`, with no `COLLSCAN` or blocking `SORT`. The 127-hub case is planner-only, not a positive witness under the node ceiling. |
 | Dense storage bounds — `MongoGraphProjectionStoreIntegrationTest` | Node ceiling, edge sentinel, and dense authenticated Mongo boundaries lacked a complete separation. | Authenticated Graph reader/store with an explicitly synthetic owner authority tests 126/127/255/256/257 prior rows and 256 versus 257 eligible edges. | Class 23/23; boundary outcomes fail closed with no partial witness. Signed-owner evidence is covered separately. |
 | Cursor and query bounds — `GraphProjectionDao`, `GraphProjectionReader`, `MongoGraphProjectionStore` | Mongo cursor batch used the default page size instead of a stricter configured limit. | Pass the effective page ceiling through all initial and repeated snapshots; command-listener test covers `find` and `getMore` at 1/10/100. | Six repeated `find` commands honor each batch size; at size 1 all six `getMore` commands also use 1. Schema/planner class 18/18 after index-bound assertions. |
-| Documentation accuracy — this ADR and the Graph boundary document | Earlier text described separate scorer/owner proofs as the final evidence and duplicated implementation history. | Corrected the existing documents and retained the current architecture boundary and reproducible local measurements. | The final branch handoff reports CI for the pushed HEAD; baseline runs are not treated as evidence for this change. |
+| Documentation accuracy — this ADR and the Graph boundary document | Earlier text described separate scorer/owner proofs as the final evidence and duplicated implementation history. | Corrected the existing documents and retained the current architecture boundary and reproducible local measurements. | Required CI must run against the exact submitted commit. Baseline runs and local working-tree checks do not establish final branch status. |
 
 ### Executed Maven commands
 
@@ -64,7 +83,7 @@ These local measurements used Windows 11, Java 21.0.10, Maven 3.9.14, Docker Des
 
 | Finding | Implementation and test | Local result |
 |---|---|---|
-| Signed Graph evidence reaches the scorer | `GraphRiskSignalEngineSignedMongoE2ETest.actualScorerReadsFreshSignedGraphEvidenceAndRejectsOwnerConflictInTheSameLiveSession`; one live signed Source/Device, Kafka `INITIAL_RUN`, authenticated Mongo Graph, and scorer session. | 1/1, 0 skipped. First evaluation was a bounded retrospective positive; a real signed Source conflict in the same session made the revalidation and next evaluation non-positive. The test recorded 4 scorer reads, 2 scorer revalidations, and 28 Graph owner revalidations; unrelated principal/context and forged positive controls were denied. MongoDB 7.0 and Kafka 3.8.0. |
+| Signed Graph owner evidence | `SignedGraphTwoHopAuthorityIntegrationTest.freshOwnerReadRejectsConflictAfterPriorPositiveReadAndSurvivesTransientOutage`; authenticated signed Source/Device/Kafka owner evidence is read through the Graph owner test facade. | Current report: 1/1 passed. It asserts a bounded retrospective positive, fail-closed owner outage, recovery, and a conflicting owner read with no positive prior occurrence. This test does not invoke or validate the scorer. |
 | Dense one-hub bounds | `MongoGraphProjectionWorkloadTest.singleHubDenseTwoHopMeasuresVerifiedAndTruncatedBounds`; synthetic in-memory owner, authenticated Mongo writer/reader, one exact scoped Device hub, 10 warmups and 100 measured reads per degree. | 100 priors verified 100/100; 500 and 1,000 priors truncated 100/100 with empty witnesses. The production query plan selected `graph_device_neighbors` and had no `COLLSCAN` or blocking `SORT`. Detailed data is below. |
 | Five-second owner read cutoff | `PrivateDeviceDiagnosticReaderIntegrationTest.graphOwnerMongoStallsAtDeviceSourceAndInitialScoreStagesRespectOneDeadline`; authenticated Mongo `failCommand` stalls Device, Source, and initial-score reads for 8 seconds. | 1/1, 0 skipped. Caller returned `DEADLINE_EXCEEDED` after 5,004 / 5,002 / 5,010 ms, with 1 / 5 / 15 Mongo read commands. The owner worker pool is capped at 8, uses a synchronous no-queue handoff, and drained after failpoint release. A synchronous Mongo call may continue occupying a bounded worker until the driver/server releases it; cancellation does not prove immediate server-side cancellation. |
 
@@ -88,16 +107,43 @@ The stall regression command was:
 mvn -B -o "-Dmaven.repo.local=$PWD\.m2repo" -pl feature-enricher-service -am "-Dtest=PrivateDeviceDiagnosticReaderIntegrationTest#graphOwnerMongoStallsAtDeviceSourceAndInitialScoreStagesRespectOneDeadline" "-Dsurefire.failIfNoSpecifiedTests=false" test
 ```
 
-The signed scorer E2E is a test source in the existing scorer module. Its shared signed fixture is packaged as a test JAR only by the explicit `graph-signed-e2e` profile; the default Maven reactor has no new module or unconditional test-JAR dependency. No production Graph API, bean, issuer, route, consumer, registry entry, score, or Engine Intelligence v2 change is introduced.
+The unstable signed scorer E2E and its proposed opt-in profile were removed; neither exists in the current POMs or source tree. Historical reports for that removed test are not current verification. The retained signed owner test remains under `feature-enricher-service` test sources and is excluded from production packaging. No production Graph HTTP endpoint, runtime Graph reader/writer bean, grant issuer, route, consumer, registry entry, score, or Engine Intelligence v2 change is introduced.
 
 ```text
-# Live signed E2E (one test, passed; no full reactor verify)
-mvn -B -o "-Dmaven.repo.local=$PWD\.m2repo" -Pgraph-signed-e2e -pl fraud-scoring-service -am "-Dtest=GraphRiskSignalEngineSignedMongoE2ETest" "-Dsurefire.failIfNoSpecifiedTests=false" verify
+# Signed owner-level Graph integration (one test, passed; no scorer invocation)
+mvn -B -o "-Dmaven.repo.local=$PWD\.m2repo" -pl feature-enricher-service -am "-Dtest=SignedGraphTwoHopAuthorityIntegrationTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
 # Default production package without test compilation
 mvn -B -o "-Dmaven.repo.local=$PWD\.m2repo" -pl fraud-scoring-service,feature-enricher-service -am "-Dmaven.test.skip=true" package
 # Default scorer package including test compilation
 mvn -B -o "-Dmaven.repo.local=$PWD\.m2repo" -pl fraud-scoring-service -am -DskipTests package
 ```
+
+## FDP-159 final local review evidence (2026-12-15)
+
+These commands were run against the uncommitted working tree based on `466a2897828e4c2dd7caa666b8530d11f31a5821`. They are local evidence and do not replace required checks for the exact submitted commit.
+
+| Boundary | Command / evidence | Result |
+|---|---|---|
+| Frontend regression | `npm.cmd test -- --reporter=default` | Exit 0; 135 files, 2,747 tests passed. |
+| Frontend typecheck and production bundle | `npm.cmd run typecheck`; `npm.cmd run build` | Both exit 0. Build reports the existing `RiskIntelligenceGlobe` chunk above 500 kB; no globe implementation was changed. |
+| Frontend authority and architecture guards | `check:authorities`, `check:workspace-api-client-boundary`, `check:auth-sensitive-api-boundary`, and all four `check:scope:*` scripts | All seven exit 0. |
+| Security regression suite | `node scripts/security/run-security-regression-tests.mjs` | Exit 0; 352 JavaScript tests passed, 1 skipped by its existing platform condition, and 4 Python tests passed. |
+| Graph contract, controller harness, reader boundary | `mvn -B -o "-Dmaven.repo.local=$PWD\.m2repo" -pl feature-enricher-service -am "-Dtest=GraphProjectionReaderTwoHopTest,GraphInvestigationContractTest,GraphInvestigationHttpHarnessTest" "-Dsurefire.failIfNoSpecifiedTests=false" test` | Exit 0; 53 tests, 0 failures/errors/skips. Confirms integer-valued contract-version parity and rejection of a two-hop witness under depth 1. |
+| Signed owner proof | `SignedGraphTwoHopAuthorityIntegrationTest` with Testcontainers 2.0.5 and authenticated Mongo/Kafka fixtures | Exit 0; 1 test passed, 0 failures/errors/skips. The test proves owner-level behavior only; the removed scorer E2E is not claimed. |
+| Full `feature-enricher-service` suite | `mvn -B -ntp -o -pl feature-enricher-service -am -Dsurefire.failIfNoSpecifiedTests=false test` | Surefire reported 483 tests, 2 failures, 0 errors, 10 skipped. The failures were signed Graph admission `OWNER_UNAVAILABLE` and the 1,000-row merchant coverage read returning `UNAVAILABLE`; the signed test log contained Mongo socket read timeouts. The Maven runner lost its final output, so its process exit code was not captured. |
+| Isolated diagnostic rerun of both full-suite failures | Same reactor selector with `-Dtest=SignedGraphTwoHopAuthorityIntegrationTest#freshOwnerReadRejectsConflictAfterPriorPositiveReadAndSurvivesTransientOutage,MerchantVerifiedSourceAdmissionEndToEndIntegrationTest#verifiedReadsHaveBoundedMerchantCoverageQueriesForOneHundredAndOneThousandDistinctRows` | Exit 0; 2 tests passed, 0 failures/errors/skips, `BUILD SUCCESS`. This one isolated pass does not erase the full-suite failure or establish full-suite stability. |
+| Removed scorer opt-in | The requested `graph-signed-e2e` profile and `GraphRiskSignalEngineSignedMongoE2ETest` source are absent because the user removed the unstable scorer E2E. | Not executed. Maven warned that the profile does not exist, then hit `Access is denied` reading a local Maven dependency during `source-persistence` compilation. No scorer test ran. The signed owner proof above is the retained supported integration test under G00. |
+| Backend security route boundary | CI-selected authorization, route-ownership, matcher-order, deny-by-default, SPA fallback, BFF CSRF/session tests, and metrics guard | Exit 0; 110 tests passed, 0 failures/errors/skips. |
+| Frontend API route boundary | CI-selected API client, auth provider, alerts, workspace reads, and fraud-case queue tests | Exit 0; 512 tests passed. |
+| Default production package boundary | `mvn ... -pl feature-enricher-service -am -Dmaven.test.skip=true package`; inspected the resulting module JAR | Exit 0. The JAR contains the internal contract types but not `GraphInvestigationHttpHarnessTest`, test fixtures, or a Graph controller. No live route or runtime reader is registered. |
+
+No browser screenshot of the fixture-only positive graph was captured during this review; component tests are not claimed as screenshot evidence. The production view remains unavailable and does not issue a Graph request. No full backend reactor verification, vulnerability scan/evidence aggregation, Docker Compose gate, or remote required CI run was completed against a commit containing this working tree. The merge gate therefore remains pending. The connected Google Drive source search was unavailable; the normative R2 document was not present locally, so this review used the scope constraints summarized in the FDP-159 prompt pack rather than claiming direct R2 verification.
+
+### G06 review decisions
+
+- **P0/P1:** No confirmed P0/P1 issue found in the reviewed local changes. This finding is limited to the inspected files and the executed tests; it is not a claim that final CI passed.
+- **P2:** Capture an actual fixture-only browser screenshot and perform visual review before treating the presentation evidence as complete. Review the existing large globe chunk separately; it is outside this Graph investigation change.
+- **Merge gate:** `NO-GO / PENDING` until the normative R2 source is available for direct comparison and required checks pass on the final submitted commit. No production activation is authorized by this code or its tests.
 
 ## Activation gates
 
