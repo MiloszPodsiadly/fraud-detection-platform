@@ -56,6 +56,16 @@ class GraphProjectionReaderTwoHopTest {
         assertThat(outcome.toString()).doesNotContain(root.edge().evidence().occurrence().occurrenceToken(),
                 prior.edge().evidence().occurrence().occurrenceToken(),
                 root.edge().evidence().associatedIdentityToken());
+
+        GraphInvestigationResponse response = GraphInvestigationResponse.from(outcome, GraphQueryLimits.DEFAULT);
+        assertThat(response.state()).isEqualTo(GraphProjectionState.VERIFIED_BOUNDED);
+        assertThat(response.witness().nodes()).hasSize(3);
+        assertThat(response.witness().edges()).hasSize(2);
+        assertThat(response.witness().nodes()).extracting(GraphInvestigationResponse.Node::eventTime)
+                .contains(root.edge().evidence().occurrence().eventTime(),
+                        prior.edge().evidence().occurrence().eventTime());
+        assertThat(response.witness().toString()).doesNotContain(witness.root().occurrenceToken(),
+                witness.prior().occurrenceToken(), witness.stableWitnessCommitment());
     }
 
     @Test
