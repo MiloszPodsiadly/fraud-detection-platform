@@ -3,8 +3,12 @@ package com.frauddetection.common.events.contract;
 import com.frauddetection.common.events.kafka.JacksonKafkaDeserializer;
 import com.frauddetection.common.events.kafka.JacksonKafkaSerializer;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
@@ -16,12 +20,24 @@ class TransactionScoredEngineIntelligenceByteBoundaryTest {
             new JacksonKafkaDeserializer<>(TransactionScoredEvent.class);
 
     @Test
-    void escapedFieldNameUsesExactUtf8ByteBoundary() {
-        int maximum = 16_384;
-        assertThatThrownBy(() -> deserializeWithNestedValueBytes(maximum, true))
-                .hasRootCauseMessage("ENGINE_INTELLIGENCE_UNSUPPORTED_CONTRACT_VERSION");
-        assertThatThrownBy(() -> deserializeWithNestedValueBytes(maximum + 1, false))
+    void escapedFieldNameUsesExactUtf8ByteBoundaryForValidNestedSummary() throws Exception {
+        assertThat(deserializeWithNestedSummaryBytes(16_383, true).engineIntelligence().contractVersion()).isEqualTo(2);
+        assertThat(deserializeWithNestedSummaryBytes(16_384, true).engineIntelligence().contractVersion()).isEqualTo(2);
+        assertThatThrownBy(() -> deserializeWithNestedSummaryBytes(16_385, true))
                 .hasRootCauseMessage("ENGINE_INTELLIGENCE_PAYLOAD_BYTES_INVALID");
+    }
+
+    @Test
+    void sharedRawDuplicateKeyCasesAreRejectedAtKafkaIngress() throws Exception {
+        JsonNode corpus = JsonMapper.builder().build().readTree(Files.readString(Path.of(
+                "src/test/resources/fixtures/engine-intelligence/engine_intelligence_strict_wire_cases.json")));
+
+        for (JsonNode wireCase : corpus.get("rawWireCases")) {
+            String json = "{\"engineIntelligence\":" + wireCase.get("nestedJson").textValue() + "}";
+            assertThatThrownBy(() -> deserializer.deserialize("transactions.scored", utf8(json)))
+                    .as(wireCase.get("caseId").textValue())
+                    .hasRootCauseMessage("ENGINE_INTELLIGENCE_JSON_INVALID");
+        }
     }
 
     @Test
@@ -101,21 +117,52 @@ class TransactionScoredEngineIntelligenceByteBoundaryTest {
                 .isEqualTo(event.engineIntelligence());
     }
 
-    private void deserializeWithNestedValueBytes(int nestedBytes, boolean escapedFieldName) {
-        String nested = nestedValueWithUtf8ByteSize(nestedBytes);
-        String fieldName = escapedFieldName ? "engine\\u0049ntelligence" : "engineIntelligence";
-        String json = "{\"" + fieldName + "\":" + nested + "}";
-        deserializer.deserialize("transactions.scored", utf8(json));
+    private TransactionScoredEvent deserializeWithNestedSummaryBytes(int nestedBytes, boolean escapedFieldName) throws Exception {
+        String nested = extractEngineIntelligence(fullFixture());
+        int closingBrace = nested.lastIndexOf('}');
+        String withNonAsciiUnknownV2Field = nested.substring(0, closingBrace)
+                + ",\"futureProducerNote\":\"żółć\"" + nested.substring(closingBrace);
+        int paddingLength = nestedBytes - utf8(withNonAsciiUnknownV2Field).length;
+        if (paddingLength < 0) {
+            throw new IllegalArgumentException("Nested fixture is larger than the requested boundary");
+        }
+        String padded = withNonAsciiUnknownV2Field.substring(0, withNonAsciiUnknownV2Field.lastIndexOf('}'))
+                + " ".repeat(paddingLength) + "}";
+        String fieldName = escapedFieldName ? "\"engine\\u0049ntelligence\"" : "\"engineIntelligence\"";
+        String outer = fullFixture();
+        int fieldStart = outer.indexOf("\"engineIntelligence\"");
+        int valueStart = outer.indexOf('{', fieldStart);
+        int valueEnd = matchingObjectEnd(outer, valueStart);
+        String json = outer.substring(0, fieldStart) + fieldName + ":" + padded + outer.substring(valueEnd + 1);
+        return deserializer.deserialize("transactions.scored", utf8(json));
     }
 
-    private String nestedValueWithUtf8ByteSize(int byteSize) {
-        String prefix = "{\"padding\":\"";
-        String suffix = "\"}";
-        int contentBytes = byteSize
-                - prefix.getBytes(StandardCharsets.UTF_8).length
-                - suffix.getBytes(StandardCharsets.UTF_8).length;
-        String content = "\u00e9".repeat(contentBytes / 2) + (contentBytes % 2 == 0 ? "" : "a");
-        return prefix + content + suffix;
+    private String extractEngineIntelligence(String outer) {
+        int fieldStart = outer.indexOf("\"engineIntelligence\"");
+        int valueStart = outer.indexOf('{', fieldStart);
+        int valueEnd = matchingObjectEnd(outer, valueStart);
+        return outer.substring(valueStart, valueEnd + 1);
+    }
+
+    private int matchingObjectEnd(String json, int objectStart) {
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int index = objectStart; index < json.length(); index++) {
+            char current = json.charAt(index);
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (current == '\\') escaped = true;
+                else if (current == '"') inString = false;
+            } else if (current == '"') {
+                inString = true;
+            } else if (current == '{') {
+                depth++;
+            } else if (current == '}' && --depth == 0) {
+                return index;
+            }
+        }
+        throw new IllegalArgumentException("Engine Intelligence JSON object is incomplete");
     }
 
     private void assertStableInvalid(String json) {

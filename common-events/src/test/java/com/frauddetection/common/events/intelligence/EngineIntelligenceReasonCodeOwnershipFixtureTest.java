@@ -61,10 +61,26 @@ class EngineIntelligenceReasonCodeOwnershipFixtureTest {
         assertThat(EngineIntelligenceReasonCodePolicy.isAllowedForEngine(
                 FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID, "ORCHESTRATOR_ENGINE_PUBLICATION_FAILURE"
         )).isTrue();
+
+        Map<?, ?> candidateCodes = (Map<?, ?>) fixture.get("expandedCandidateReasonCodes");
+        assertThat(codes(candidateCodes.get(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID)))
+                .containsExactlyInAnyOrderElementsOf(EngineIntelligenceReasonCodePolicy.merchantCandidateReasonCodes());
+        assertThat(codes(candidateCodes.get(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID)))
+                .containsExactlyInAnyOrderElementsOf(EngineIntelligenceReasonCodePolicy.graphCandidateReasonCodes());
+        for (String engineId : List.of(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+                FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID)) {
+            assertThat(EngineIntelligenceReasonCodePolicy.reasonCodesForEngine(3, engineId))
+                    .containsExactlyInAnyOrderElementsOf(codes(candidateCodes.get(engineId)));
+            assertThat(EngineIntelligenceReasonCodePolicy.reasonCodesForEngine(2, engineId)).isEmpty();
+        }
     }
 
     private Set<String> fixtureCodes(Map<?, ?> fixture, String field) {
         Object value = fixture.get(field);
+        return codes(value);
+    }
+
+    private Set<String> codes(Object value) {
         assertThat(value).isInstanceOf(List.class);
         List<?> codes = (List<?>) value;
         assertThat(codes).allSatisfy(code -> assertThat(code).isInstanceOf(String.class));

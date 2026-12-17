@@ -1,0 +1,36 @@
+{
+  "contractVersion": 3,
+  "generatedAt": "2026-06-18T10:00:00Z",
+  "engines": [
+    {
+      "engineId": "rules.primary",
+      "engineType": "RULES",
+      "status": "AVAILABLE",
+      "riskLevel": "HIGH",
+      "scoreBucket": "HIGH",
+      "reasonCodes": ["HIGH_VELOCITY"]
+    },
+    {
+      "engineId": "ml.python.primary",
+      "engineType": "ML_MODEL",
+      "status": "AVAILABLE",
+      "riskLevel": "LOW",
+      "scoreBucket": "LOW",
+      "reasonCodes": ["LOW_MODEL_RISK"],
+      "modelIdentity": {
+        "modelName": "python-logistic-fraud-model",
+        "modelVersion": "2026-06-18",
+        "featureContractVersion": "feature-contract-2026-06"
+      }
+    }
+  ],
+  "comparison": {
+    "comparisonType": "RULES_VS_ML",
+    "comparedEngineIds": ["rules.primary", "ml.python.primary"],
+    "agreementStatus": "DISAGREEMENT",
+    "riskMismatchStatus": "MATERIAL_RISK_MISMATCH",
+    "scoreDeltaBucket": "LARGE"
+  },
+  "diagnosticSignals": [],
+  "warnings": []
+}

@@ -27,11 +27,19 @@ to the public DTOs. It is called only for disabled-by-default producer diagnosti
 `transactions.scored` consumer boundary. Missing, malformed, retired, and future versions fail closed. Absence of this
 marker is not evidence that a record is safely historical and never selects a permissive parser.
 
-`EngineIntelligenceSummary.contractVersion` is required and equals `2` on the current wire. The producer uses this
-version even when optional engines are absent. Current readers reject nested v1, missing, and unknown versions. Rules
-and ML are required; Velocity and Device Risk are optional in canonical order. The comparator remains exactly
-`RULES_VS_ML` over `[rules.primary, ml.python.primary]`. The outer
+`EngineIntelligenceSummary.contractVersion` is required. The shipping producer emits v2, and the alert-service
+full-event readers accept the explicit v2 and expanded v3 contracts. V3 is currently exercised with synthetic shared
+fixtures; this does not assert that candidate engines ran or authorize a production candidate writer. Readers reject
+nested v1, missing, and unknown versions. Rules and ML are required in both versions. V2 optionally includes Velocity
+and Device Risk; v3 additionally allows the diagnostic-only Merchant Risk and Graph Risk identities in canonical
+order. The comparator remains exactly `RULES_VS_ML` over `[rules.primary, ml.python.primary]`. The outer
 `TransactionScoredEvent.eventContractVersion=2` is independent from this nested version.
+
+Alert-service Mongo projection writes preserve the incoming nested version alongside the exact source event identity,
+timestamp, and canonical payload fingerprint. Pending projection and projection-only redrive retain the original
+summary rather than reconstructing it as v2. The internal Mongo read model also validates using that stored version.
+Public REST/OpenAPI and Analyst Console v3 exposure is a separate G05 change; this document does not claim that
+boundary accepts or exposes v3 yet.
 
 ## Current-version acceptance and controlled cutover
 
@@ -70,14 +78,15 @@ bucket or detached from its summary. The exact field is not part of the public E
 
 ## Payload Limits
 
-The current nested contract allows at most four engines, five diagnostic signals, ten warning summaries, five reason
+The nested contract allows at most four v2 or six v3 engines, five diagnostic signals, ten warning summaries, five reason
 codes per engine, and 128 characters per bounded string. The summary is also capped at 16 KiB of serialized UTF-8,
 checked at byte-oriented ingress and egress before parsing or publishing.
 
-The one known identity set is `rules.primary`, `ml.python.primary`, `velocity.primary`, and `device.primary`, in that
-canonical order. Rules and ML are required; Velocity and Device Risk are optional diagnostics. Missing required engines
-or an unsupported nested version is corruption, not an operational representation. Operational failure is represented
-by a present engine result with a non-AVAILABLE status and bounded reason code, not by omitting the engine. Historical
+The v2 identity order is `rules.primary`, `ml.python.primary`, `velocity.primary`, and `device.primary`; v3 appends
+`merchant.primary` and `graph.primary`. Rules and ML are required in both versions. Candidate identities are
+diagnostic-only, use only their reviewed v3 reasons, and cannot alter score or decision semantics. Missing required
+engines or an unsupported nested version is corruption, not an operational representation. Operational failure is
+represented by a present engine result with a non-AVAILABLE status and bounded reason code, not by omitting the engine. Historical
 nested v1 records are not reinterpreted by current readers; see the code/deployment matrix in the
 [contract version decision](engine_intelligence_contract_version_adr.md).
 

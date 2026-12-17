@@ -1,0 +1,45 @@
+{
+  "purpose": "Synthetic Engine Intelligence contract examples for tests; fixtures do not assert that candidate engines executed.",
+  "authoritativeLocation": "common-events/src/test/resources/fixtures/engine-intelligence",
+  "expandedSummaryCases": [
+    {
+      "caseId": "baseline-rules-and-ml",
+      "fixture": "expanded/rules_ml_only.json",
+      "expectedEngineIds": ["rules.primary", "ml.python.primary"],
+      "expectedDiagnosticCount": 0
+    },
+    {
+      "caseId": "original-four-engine-order",
+      "fixture": "expanded/original_four_engines.json",
+      "expectedEngineIds": ["rules.primary", "ml.python.primary", "velocity.primary", "device.primary"],
+      "expectedDiagnosticCount": 1
+    },
+    {
+      "caseId": "merchant-candidate",
+      "fixture": "expanded/merchant_candidate.json",
+      "expectedEngineIds": ["rules.primary", "ml.python.primary", "merchant.primary"],
+      "expectedDiagnosticCount": 1
+    },
+    {
+      "caseId": "graph-candidate",
+      "fixture": "expanded/graph_candidate.json",
+      "expectedEngineIds": ["rules.primary", "ml.python.primary", "graph.primary"],
+      "expectedDiagnosticCount": 1
+    },
+    {
+      "caseId": "merchant-and-graph-candidates",
+      "fixture": "expanded/merchant_graph_candidates.json",
+      "expectedEngineIds": ["rules.primary", "ml.python.primary", "merchant.primary", "graph.primary"],
+      "expectedDiagnosticCount": 2
+    }
+  ],
+  "existingV2GoldenFixtures": [
+    "engine_intelligence_two_engine_golden.json",
+    "engine_intelligence_three_engine_golden.json"
+  ],
+  "engineRegistryFixture": "engine_registry_contract.json",
+  "reasonCodeOwnershipFixture": "engine_reason_code_ownership_contract.json",
+  "semanticMatrixFixture": "engine_intelligence_semantic_matrix.json",
+  "invalidCaseCorpus": "invalid_semantic_cases.json",
+  "strictWireCaseCorpus": "engine_intelligence_strict_wire_cases.json"
+}

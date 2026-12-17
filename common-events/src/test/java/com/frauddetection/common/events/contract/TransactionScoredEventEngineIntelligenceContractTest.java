@@ -2,6 +2,7 @@ package com.frauddetection.common.events.contract;
 
 import com.frauddetection.common.events.intelligence.EngineIntelligenceComparisonType;
 import com.frauddetection.common.events.kafka.JacksonKafkaDeserializer;
+import com.frauddetection.common.events.kafka.JacksonKafkaSerializer;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -51,6 +52,54 @@ class TransactionScoredEventEngineIntelligenceContractTest {
         assertThat(event.engineIntelligence().comparison().comparedEngineIds())
                 .containsExactly("rules.primary", "ml.python.primary");
         assertThat(event.engineIntelligence().engines().get(1).modelIdentity()).isNull();
+    }
+
+    @Test
+    void approvedExpandedSummaryRoundTripsThroughCanonicalOuterEventAndKafkaBytes() throws Exception {
+        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
+        ((ObjectNode) eventJson.get("engineIntelligence")).put("contractVersion", 3);
+
+        TransactionScoredEvent event = read(eventJson.toString());
+        assertThat(event.eventContractVersion()).isEqualTo(TransactionScoredEvent.CURRENT_CONTRACT_VERSION);
+        assertThat(event.engineIntelligence().contractVersion()).isEqualTo(3);
+
+        byte[] published = new JacksonKafkaSerializer<TransactionScoredEvent>()
+                .serialize("transactions.scored", event);
+        TransactionScoredEvent replayed = kafkaDeserializer.deserialize("transactions.scored", published);
+        assertThat(replayed.engineIntelligence()).isEqualTo(event.engineIntelligence());
+        assertThat(replayed.engineIntelligence().contractVersion()).isEqualTo(3);
+    }
+
+    @Test
+    void expandedSummaryCannotRepairInvalidOuterContractOrNestedVersion() throws Exception {
+        ObjectNode invalidOuter = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
+        ((ObjectNode) invalidOuter.get("engineIntelligence")).put("contractVersion", 3);
+        invalidOuter.put("eventContractVersion", 1);
+
+        assertThatThrownBy(() -> kafkaDeserializer.deserialize(
+                "transactions.scored", invalidOuter.toString().getBytes(StandardCharsets.UTF_8)))
+                .hasRootCauseMessage("TRANSACTION_SCORED_EVENT_CONTRACT_VERSION_UNSUPPORTED");
+
+        ObjectNode invalidNested = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
+        ((ObjectNode) invalidNested.get("engineIntelligence")).put("contractVersion", 4);
+        assertThatThrownBy(() -> kafkaDeserializer.deserialize(
+                "transactions.scored", invalidNested.toString().getBytes(StandardCharsets.UTF_8)))
+                .hasRootCauseMessage("ENGINE_INTELLIGENCE_UNSUPPORTED_CONTRACT_VERSION");
+
+        ObjectNode invalidMlOutcome = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
+        ((ObjectNode) invalidMlOutcome.get("engineIntelligence")).put("contractVersion", 3);
+        ObjectNode evidence = objectMapper.createObjectNode();
+        evidence.put("mlScore", 0.42);
+        evidence.put("mlRiskLevel", "LOW");
+        evidence.put("modelName", "python-logistic-fraud-model");
+        evidence.put("modelVersion", "2026-06-18");
+        evidence.put("featureContractVersion", "feature-contract-2026-06");
+        evidence.put("modelArtifactSha256", "a".repeat(64));
+        evidence.put("sourceExecutionTimestamp", "2026-06-18T10:00:00Z");
+        invalidMlOutcome.set("mlPredictionEvidence", evidence);
+        assertThatThrownBy(() -> kafkaDeserializer.deserialize(
+                "transactions.scored", invalidMlOutcome.toString().getBytes(StandardCharsets.UTF_8)))
+                .hasRootCauseMessage("ML_PREDICTION_EVIDENCE_REQUIRES_EXACTLY_ONE_OUTCOME");
     }
 
     @Test

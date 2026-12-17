@@ -2,10 +2,8 @@ package com.frauddetection.common.events.intelligence;
 
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.RecordComponent;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -20,9 +18,8 @@ class EngineIntelligenceNoDecisioningContractTest {
 
     @Test
     void publicDtosContainNoDecisioningFields() {
-        assertThat(EngineIntelligencePublicTypes.records().stream()
-                .flatMap(type -> Arrays.stream(type.getRecordComponents()))
-                .map(RecordComponent::getName)
+        assertThat(EngineIntelligencePublicTypes.dtos().stream()
+                .flatMap(type -> EngineIntelligencePublicTypes.propertyNames(type).stream())
                 .map(name -> name.toLowerCase(Locale.ROOT)))
                 .doesNotContainAnyElementsOf(FORBIDDEN);
     }

@@ -42,23 +42,31 @@ final class EngineIntelligenceValuePolicy {
     }
 
     static void requireEngineIdentity(String engineId, FraudEngineType engineType) {
+        requireEngineIdentity(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION, engineId, engineType);
+    }
+
+    static void requireEngineIdentity(int contractVersion, String engineId, FraudEngineType engineType) {
         requireBoundedSafeText(engineId, "ENGINE_INTELLIGENCE_ENGINE_ID_INVALID");
-        if (!FraudEngineIdentityContract.isKnownEngineId(engineId)) {
+        if (!FraudEngineIdentityContract.isKnownEngineId(contractVersion, engineId)) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_UNKNOWN_ENGINE_ID");
         }
-        if (!FraudEngineIdentityContract.hasExpectedType(engineId, engineType)) {
+        if (!FraudEngineIdentityContract.hasExpectedType(contractVersion, engineId, engineType)) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_ENGINE_TYPE_MISMATCH");
         }
     }
 
     static String requireReasonCode(String reasonCode) {
+        return requireReasonCode(reasonCode, FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
+    }
+
+    static String requireReasonCode(String reasonCode, int contractVersion) {
         if (reasonCode == null
                 || reasonCode.isBlank()
                 || reasonCode.length() > MAX_STRING_LENGTH
                 || reasonCode.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REASON_CODE_INVALID");
         }
-        if (!EngineIntelligenceReasonCodePolicy.isKnownReasonCode(reasonCode)) {
+        if (!EngineIntelligenceReasonCodePolicy.isKnownReasonCode(contractVersion, reasonCode)) {
             if (containsForbiddenText(reasonCode)) {
                 throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REASON_CODE_INVALID");
             }

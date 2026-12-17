@@ -2,8 +2,6 @@ package com.frauddetection.common.events.intelligence;
 
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.RecordComponent;
-import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,8 +42,7 @@ class EngineIntelligencePublicContractSafetyTest {
     @Test
     void publicDtosContainNoForbiddenFields() {
         assertThat(PUBLIC_DTOS.stream()
-                .flatMap(type -> Arrays.stream(type.getRecordComponents()))
-                .map(RecordComponent::getName))
+                .flatMap(type -> EngineIntelligencePublicTypes.propertyNames(type).stream()))
                 .doesNotContainAnyElementsOf(FORBIDDEN_FIELDS);
     }
 
@@ -59,12 +56,11 @@ class EngineIntelligencePublicContractSafetyTest {
     @Test
     void publicDtosDoNotReferenceAggregationPackage() {
         assertThat(PUBLIC_DTOS.stream()
-                .flatMap(type -> Arrays.stream(type.getRecordComponents()))
-                .map(component -> component.getGenericType().getTypeName()))
+                .flatMap(type -> EngineIntelligencePublicTypes.propertyTypes(type).stream()))
                 .noneMatch(type -> type.contains("com.frauddetection.scoring.orchestration.aggregation"));
     }
 
     private void assertFields(Class<?> type, String... fields) {
-        assertThat(Arrays.stream(type.getRecordComponents()).map(RecordComponent::getName)).containsExactly(fields);
+        assertThat(EngineIntelligencePublicTypes.propertyNames(type)).containsExactly(fields);
     }
 }

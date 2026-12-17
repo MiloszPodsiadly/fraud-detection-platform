@@ -30,5 +30,22 @@
       "requiredForComparison": false,
       "order": 3
     }
-  ]
+  ],
+  "expanded": {
+    "contractVersion": 3,
+    "maxEngineCount": 6,
+    "order": ["rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary"],
+    "comparison": {
+      "comparisonType": "RULES_VS_ML",
+      "comparedEngineIds": ["rules.primary", "ml.python.primary"]
+    },
+    "engines": [
+      { "engineId": "rules.primary", "engineType": "RULES", "requiredForComparison": true, "order": 0 },
+      { "engineId": "ml.python.primary", "engineType": "ML_MODEL", "requiredForComparison": true, "order": 1 },
+      { "engineId": "velocity.primary", "engineType": "VELOCITY", "requiredForComparison": false, "order": 2 },
+      { "engineId": "device.primary", "engineType": "DEVICE_RISK", "requiredForComparison": false, "order": 3 },
+      { "engineId": "merchant.primary", "engineType": "MERCHANT_RISK", "requiredForComparison": false, "order": 4, "diagnosticOnly": true },
+      { "engineId": "graph.primary", "engineType": "GRAPH_RISK", "requiredForComparison": false, "order": 5, "diagnosticOnly": true }
+    ]
+  }
 }

@@ -2,6 +2,10 @@ package com.frauddetection.scoring.orchestration.aggregation;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
+import com.frauddetection.common.events.kafka.JacksonKafkaDeserializer;
+import com.frauddetection.common.events.kafka.JacksonKafkaSerializer;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissionReason;
@@ -33,15 +37,30 @@ class ProducerEngineIntelligenceEnabledEventContractTest {
                                 )
                         ))
         );
-        JsonNode intelligence = tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build().valueToTree(
-                new TransactionScoredEventMapper().toEvent(
-                        request(), scoreResult(), Optional.of(summary),
-                        MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE, null
-                )
-        ).path("engineIntelligence");
+        TransactionScoredEvent event = new TransactionScoredEventMapper().toEvent(
+                request(), scoreResult(), Optional.of(summary),
+                MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE, null
+        );
+        byte[] wire = new JacksonKafkaSerializer<TransactionScoredEvent>().serialize("transactions.scored", event);
+        TransactionScoredEvent decoded = new JacksonKafkaDeserializer<>(TransactionScoredEvent.class)
+                .deserialize("transactions.scored", wire);
+        JsonNode intelligence = tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build()
+                .readTree(wire).path("engineIntelligence");
 
         assertThat(intelligence.isMissingNode()).isFalse();
-        assertThat(intelligence.path("contractVersion").intValue()).isEqualTo(2);
+        assertThat(intelligence.path("contractVersion").intValue())
+                .isEqualTo(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
+        assertThat(decoded.eventContractVersion()).isEqualTo(TransactionScoredEvent.CURRENT_CONTRACT_VERSION);
+        assertThat(decoded.engineIntelligence()).isEqualTo(summary);
+        assertThat(decoded.engineIntelligence().contractVersion())
+                .isEqualTo(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
+        assertThat(decoded.fraudScore()).isEqualTo(event.fraudScore());
+        assertThat(decoded.riskLevel()).isEqualTo(event.riskLevel());
+        assertThat(decoded.alertRecommended()).isEqualTo(event.alertRecommended());
+        assertThat(decoded.reasonCodes()).isEqualTo(event.reasonCodes());
+        assertThat(decoded.mlPredictionEvidence()).isNull();
+        assertThat(decoded.mlPredictionEvidenceOmissionReason())
+                .isEqualTo(MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE);
         assertThat(intelligence.path("engines")).hasSizeLessThanOrEqualTo(2);
         assertThat(intelligence.path("diagnosticSignals")).hasSizeLessThanOrEqualTo(5);
         assertThat(intelligence.path("warnings")).hasSizeLessThanOrEqualTo(10);

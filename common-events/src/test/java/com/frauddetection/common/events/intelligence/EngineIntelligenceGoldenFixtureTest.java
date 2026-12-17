@@ -74,6 +74,30 @@ class EngineIntelligenceGoldenFixtureTest {
     }
 
     @Test
+    void expandedRegistryFixtureMatchesExplicitVersionThreeDefinition() throws Exception {
+        JsonNode expanded = mapper.readTree(fixturePath("engine_registry_contract.json").toFile()).get("expanded");
+        FraudEngineIdentityContract.Definition definition = FraudEngineIdentityContract.definitionForVersion(3);
+
+        assertThat(expanded.get("contractVersion").intValue()).isEqualTo(definition.contractVersion());
+        assertThat(expanded.get("maxEngineCount").intValue()).isEqualTo(definition.maxEngineCount());
+        assertThat(StreamSupport.stream(expanded.get("order").spliterator(), false)
+                .map(JsonNode::textValue).toList()).containsExactlyElementsOf(definition.engineOrder());
+        assertThat(StreamSupport.stream(expanded.get("engines").spliterator(), false)
+                .map(engine -> engine.get("engineType").textValue()).toList())
+                .containsExactly(FraudEngineType.RULES.name(), FraudEngineType.ML_MODEL.name(),
+                        FraudEngineType.VELOCITY.name(), FraudEngineType.DEVICE_RISK.name(),
+                        FraudEngineType.MERCHANT_RISK.name(), FraudEngineType.GRAPH_RISK.name());
+        assertThat(definition.requiredEngineIds())
+                .containsExactlyInAnyOrder("rules.primary", "ml.python.primary");
+        assertThat(expanded.get("comparison").get("comparedEngineIds").get(0).textValue())
+                .isEqualTo("rules.primary");
+        assertThat(expanded.get("comparison").get("comparedEngineIds").get(1).textValue())
+                .isEqualTo("ml.python.primary");
+        assertThat(FraudEngineIdentityContract.engineOrder())
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
+    }
+
+    @Test
     void sharedInvalidSemanticCasesMarkedForCommonContractAreRejected() throws Exception {
         JsonNode cases = mapper.readTree(fixturePath("invalid_semantic_cases.json").toFile()).get("cases");
 
