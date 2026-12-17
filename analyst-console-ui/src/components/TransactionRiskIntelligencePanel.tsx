@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createAlertsApiClient } from "../api/alertsApi.js";
 import type {
-  EngineComparison, EngineDiagnosticSignal, EngineIntelligenceContractVersion, EngineResult, EngineWarning
+  EngineComparison, EngineDiagnosticSignal, EngineResult, EngineWarning
 } from "../engineIntelligence/engineIntelligenceContractTypes.js";
 import type { ScoredTransactionDetail } from "../transactions/transactionDetailContract.js";
 import type { FraudFeedbackLabel } from "../transactions/fraudFeedbackValidation.js";
@@ -180,14 +180,13 @@ function TransactionRiskIntelligenceDetail({
           <h4>Engine Intelligence Status</h4>
           <EvidenceFields items={[
             { label: "Status", value: intelligence.status },
-            { label: "Contract version", value: nullableText(intelligence.contractVersion) },
             { label: "Generated at", value: timestampValue(intelligence.generatedAt) }
           ]} emptyLabel="Not available" />
           <p className="sectionCopy">{STATUS_COPY[intelligence.status] || STATUS_COPY.UNAVAILABLE}</p>
         </section>
         <ComparisonSummary comparison={intelligence.comparison} />
         <AnalystRecommendationPanel recommendation={detail.analystRecommendation} />
-        <EngineResults engines={intelligence.engines} contractVersion={intelligence.contractVersion} />
+        <EngineResults engines={intelligence.engines} />
         <DiagnosticSignals diagnosticSignals={intelligence.diagnosticSignals} />
         <Warnings warnings={intelligence.warnings} />
       </InvestigationSection>
@@ -210,7 +209,6 @@ function TransactionRiskIntelligenceDetail({
             { label: "Scoring occurrence token", value: <code className="detailEntityId">{detail.scoringOccurrenceToken}</code> },
             { label: "Transaction event time", value: timestampValue(detail.transactionTimestamp) },
             { label: "Scored at", value: timestampValue(detail.scoredAt) },
-            { label: "Engine contract version", value: nullableText(intelligence.contractVersion) },
             { label: "Engine evidence generated at", value: timestampValue(intelligence.generatedAt) }
           ]} emptyLabel="Not available" />
         </details>
@@ -539,9 +537,8 @@ function ComparisonSummary({ comparison }: { comparison: EngineComparison | null
   );
 }
 
-function EngineResults({ engines, contractVersion }: {
+function EngineResults({ engines }: {
   engines: readonly EngineResult[];
-  contractVersion: EngineIntelligenceContractVersion | null;
 }) {
   return (
     <BoundedEngineResultsView
@@ -554,7 +551,6 @@ function EngineResults({ engines, contractVersion }: {
       emptyCopy="No bounded engine results are available in the projected diagnostics."
       FieldComponent={Field}
       ReasonCodesComponent={() => null}
-      contractVersion={contractVersion}
       ariaLabel="Engine Results"
     />
   );

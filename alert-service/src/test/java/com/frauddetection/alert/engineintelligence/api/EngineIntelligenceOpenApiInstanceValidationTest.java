@@ -74,7 +74,6 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                         Instant.parse("2026-06-18T10:00:01Z"),
                         "a".repeat(64)
                 ),
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-18T10:00:02Z"),
                 null,
                 null,
@@ -109,36 +108,25 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
     }
 
     @Test
-    void instanceValidationAcceptsThreeEngineResponse() {
-        assertValid("EngineIntelligenceResponse", threeEngineResponse());
+    void instanceValidationAcceptsCanonicalSixEngineResponseAndCandidateDiagnostics() {
+        assertValid("EngineIntelligenceResponse", canonicalResponse());
+        assertValid("EngineIntelligenceResponse", candidateResponse());
     }
 
     @Test
-    void instanceValidationAcceptsCurrentFourEngineDeviceResponse() {
-        assertValid("EngineIntelligenceResponse", v2DeviceResponse());
-    }
-
-    @Test
-    void instanceValidationAcceptsExpandedCandidateDiagnosticsWithoutCalibratedValues() {
-        assertValid("EngineIntelligenceResponse", v3CandidateResponse());
-    }
-
-    @Test
-    void instanceValidationAcceptsActualReadModelShapeForBothSupportedVersions() {
-        assertValid("EngineIntelligenceReadModel", v2ReadModel());
-        assertValid("EngineIntelligenceReadModel", v3ReadModel());
-        assertInvalid("EngineIntelligenceReadModel", mutate(v3ReadModel(), instance -> instance.put("contractVersion", 2)));
-        assertInvalid("EngineIntelligenceReadModel", mutate(v3ReadModel(), instance ->
+    void instanceValidationAcceptsOneCanonicalReadModelAndRejectsLegacyFields() {
+        assertValid("EngineIntelligenceReadModel", canonicalReadModel());
+        assertInvalid("EngineIntelligenceReadModel", mutate(canonicalReadModel(), instance -> instance.put("contractVersion", 2)));
+        assertInvalid("EngineIntelligenceReadModel", mutate(canonicalReadModel(), instance ->
                 engines(instance).get(4).put("riskLevel", "LOW")));
-        assertInvalid("EngineIntelligenceReadModel", mutate(v3ReadModel(), instance ->
-                engines(instance).get(4).put("riskLevel", null)));
-        assertInvalid("EngineIntelligenceReadModel", mutate(v3ReadModel(), instance ->
+        assertInvalid("EngineIntelligenceReadModel", mutate(canonicalReadModel(), instance ->
                 engines(instance).get(5).put("modelIdentity", Map.of(
                         "modelName", "forbidden-model",
                         "modelVersion", "forbidden-version",
                         "featureContractVersion", "forbidden-contract"))));
-        assertInvalid("EngineIntelligenceReadModel", mutate(v3ReadModel(), instance ->
+        assertInvalid("EngineIntelligenceReadModel", mutate(canonicalReadModel(), instance ->
                 map(list(instance.get("diagnosticSignals")).getFirst()).put("riskLevel", null)));
+        assertInvalid("EngineIntelligenceReadModel", mutate(canonicalReadModel(), instance -> engines(instance).removeLast()));
     }
 
     @Test
@@ -177,23 +165,16 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
         assertInvalid("EngineIntelligenceResponse", mutate(canonicalResponse(), instance -> engine(instance, 1).remove("modelIdentity")));
         assertInvalid("EngineIntelligenceResponse", mutate(EngineIntelligenceResponse.unavailable(), instance -> instance.put("generatedAt", "2026-06-18T10:00:02Z")));
         assertInvalid("EngineIntelligenceResponse", mutate(canonicalResponse(), instance -> engine(instance, 0).put("engineId", "unknown.primary")));
-        assertInvalid("EngineIntelligenceResponse", mutate(canonicalResponse(), instance -> comparison(instance).put("scoreDeltaBucket", "SMALL")));
-        assertInvalid("EngineIntelligenceResponse", mutate(threeEngineResponse(), instance -> engines(instance).add(engineMap(
-                "velocity.primary",
-                "VELOCITY",
-                "AVAILABLE",
-                "HIGH",
-                "HIGH",
-                List.of("RAPID_TRANSFER_BURST_SIGNAL")
-        ))));
-        assertInvalid("EngineIntelligenceResponse", mutate(v3CandidateResponse(), instance -> instance.put("contractVersion", 2)));
-        assertInvalid("EngineIntelligenceResponse", mutate(v3CandidateResponse(), instance ->
+        assertInvalid("EngineIntelligenceResponse", mutate(canonicalResponse(), instance -> comparison(instance).put("scoreDeltaBucket", "LARGE")));
+        assertInvalid("EngineIntelligenceResponse", mutate(canonicalResponse(), instance -> engines(instance).removeLast()));
+        assertInvalid("EngineIntelligenceResponse", mutate(candidateResponse(), instance -> instance.put("contractVersion", 2)));
+        assertInvalid("EngineIntelligenceResponse", mutate(candidateResponse(), instance ->
                 engines(instance).get(4).put("riskLevel", "LOW")));
-        assertInvalid("EngineIntelligenceResponse", mutate(v3CandidateResponse(), instance ->
+        assertInvalid("EngineIntelligenceResponse", mutate(candidateResponse(), instance ->
                 engines(instance).get(5).put("scoreBucket", "LOW")));
-        assertInvalid("EngineIntelligenceResponse", mutate(v3CandidateResponse(), instance ->
+        assertInvalid("EngineIntelligenceResponse", mutate(candidateResponse(), instance ->
                 map(list(instance.get("diagnosticSignals")).getFirst()).put("signalCategory", "FRAUD_SIGNAL")));
-        assertInvalid("EngineIntelligenceResponse", mutate(v3CandidateResponse(), instance ->
+        assertInvalid("EngineIntelligenceResponse", mutate(candidateResponse(), instance ->
                 engines(instance).get(4).put("reasonCodes", List.of("GRAPH_OWNER_CONFLICT"))));
     }
 
@@ -293,26 +274,18 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
         if (!Boolean.TRUE.equals(instance.get("available"))) {
             return errors;
         }
-        Object versionValue = instance.get("contractVersion");
-        int version = versionValue instanceof Number number ? number.intValue() : 0;
-        if (version != EngineIntelligenceSummary.CONTRACT_VERSION
-                && version != FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION) {
-            errors.add("read model contract version must be explicitly supported");
-            return errors;
-        }
         List<Map<String, Object>> readModelEngines = engines(instance);
         if (!Integer.valueOf(readModelEngines.size()).equals(instance.get("engineCount"))) {
             errors.add("read model engine count must match its rows");
         }
-        FraudEngineIdentityContract.Definition versionDefinition = FraudEngineIdentityContract.definitionForVersion(version);
         Map<String, Map<String, Object>> enginesById = new LinkedHashMap<>();
         int previousOrder = -1;
         for (Map<String, Object> engine : readModelEngines) {
             String engineId = String.valueOf(engine.get("engineId"));
-            int currentOrder = FraudEngineIdentityContract.orderOf(version, engineId);
+            int currentOrder = FraudEngineIdentityContract.orderOf(engineId);
             if (currentOrder == Integer.MAX_VALUE || currentOrder <= previousOrder
                     || enginesById.put(engineId, engine) != null) {
-                errors.add("read model engine identities must use unique versioned canonical order");
+                errors.add("read model engine identities must use unique canonical order");
             }
             previousOrder = currentOrder;
             if (("merchant.primary".equals(engineId) || "graph.primary".equals(engineId))
@@ -322,9 +295,9 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                 errors.add("candidate read model rows must remain uncalibrated");
             }
         }
-        if (readModelEngines.size() > versionDefinition.maxEngineCount()
-                || !enginesById.keySet().containsAll(versionDefinition.requiredEngineIds())) {
-            errors.add("read model rows must satisfy versioned engine membership and bounds");
+        if (readModelEngines.size() != FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_ENGINES
+                || !enginesById.keySet().equals(FraudEngineIdentityContract.definition().engineTypes().keySet())) {
+            errors.add("read model rows must contain the exact canonical engine inventory");
         }
         List<Object> diagnosticSignals = list(instance.get("diagnosticSignals"));
         if (!Integer.valueOf(diagnosticSignals.size()).equals(instance.get("diagnosticSignalCount"))) {
@@ -347,48 +320,6 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
     private EngineIntelligenceResponse canonicalResponse() {
         return new EngineIntelligenceResponse(
                 EngineIntelligenceResponseStatus.AVAILABLE,
-                EngineIntelligenceSummary.CONTRACT_VERSION,
-                Instant.parse("2026-06-18T10:00:02Z"),
-                comparisonResponse(
-                        EngineIntelligenceAgreementStatus.DISAGREEMENT,
-                        EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
-                        EngineIntelligenceScoreDeltaBucket.LARGE
-                ),
-                List.of(
-                        engineResponse(
-                                FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
-                                FraudEngineType.RULES,
-                                EngineIntelligenceEngineStatusResponse.AVAILABLE,
-                                RiskLevel.CRITICAL,
-                                EngineIntelligenceScoreBucket.HIGH,
-                                List.of("HIGH_VELOCITY")
-                        ),
-                        engineResponse(
-                                FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
-                                FraudEngineType.ML_MODEL,
-                                EngineIntelligenceEngineStatusResponse.AVAILABLE,
-                                RiskLevel.LOW,
-                                EngineIntelligenceScoreBucket.LOW,
-                                List.of("LOW_MODEL_RISK")
-                        )
-                ),
-                List.of(signalResponse(
-                        FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
-                        FraudEngineType.RULES,
-                        EngineIntelligenceEngineStatusResponse.AVAILABLE,
-                        EngineIntelligenceSignalCategory.FRAUD_SIGNAL,
-                        RiskLevel.CRITICAL,
-                        EngineIntelligenceScoreBucket.HIGH,
-                        "HIGH_VELOCITY"
-                )),
-                List.of()
-        );
-    }
-
-    private EngineIntelligenceResponse threeEngineResponse() {
-        return new EngineIntelligenceResponse(
-                EngineIntelligenceResponseStatus.AVAILABLE,
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-18T10:00:02Z"),
                 comparisonResponse(
                         EngineIntelligenceAgreementStatus.AGREEMENT,
@@ -396,19 +327,28 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                         EngineIntelligenceScoreDeltaBucket.NONE
                 ),
                 List.of(
-                        engineResponse("rules.primary", FraudEngineType.RULES, EngineIntelligenceEngineStatusResponse.AVAILABLE, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW, List.of("HIGH_VELOCITY")),
-                        engineResponse("ml.python.primary", FraudEngineType.ML_MODEL, EngineIntelligenceEngineStatusResponse.AVAILABLE, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW, List.of("ML_MODEL_SIGNAL")),
-                        engineResponse("velocity.primary", FraudEngineType.VELOCITY, EngineIntelligenceEngineStatusResponse.AVAILABLE, RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH, List.of("RAPID_PLN_20K_BURST"))
+                        engineResponse("rules.primary", FraudEngineType.RULES, EngineIntelligenceEngineStatusResponse.AVAILABLE,
+                                RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW, List.of("HIGH_VELOCITY")),
+                        engineResponse("ml.python.primary", FraudEngineType.ML_MODEL, EngineIntelligenceEngineStatusResponse.AVAILABLE,
+                                RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW, List.of("ML_MODEL_SIGNAL")),
+                        engineResponse("velocity.primary", FraudEngineType.VELOCITY, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineResponse("device.primary", FraudEngineType.DEVICE_RISK, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineResponse("merchant.primary", FraudEngineType.MERCHANT_RISK, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineResponse("graph.primary", FraudEngineType.GRAPH_RISK, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of())
                 ),
-                List.of(signalResponse("velocity.primary", FraudEngineType.VELOCITY, EngineIntelligenceEngineStatusResponse.AVAILABLE, EngineIntelligenceSignalCategory.FRAUD_SIGNAL, RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH, "RAPID_PLN_20K_BURST")),
+                List.of(signalResponse("rules.primary", FraudEngineType.RULES, EngineIntelligenceEngineStatusResponse.AVAILABLE,
+                        EngineIntelligenceSignalCategory.FRAUD_SIGNAL, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW, "HIGH_VELOCITY")),
                 List.of()
         );
     }
 
-    private EngineIntelligenceResponse v2DeviceResponse() {
+    private EngineIntelligenceResponse candidateResponse() {
         return new EngineIntelligenceResponse(
                 EngineIntelligenceResponseStatus.DEGRADED,
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-18T10:00:02Z"),
                 comparisonResponse(
                         EngineIntelligenceAgreementStatus.DISAGREEMENT,
@@ -417,180 +357,77 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                 ),
                 List.of(
                         engineResponse("rules.primary", FraudEngineType.RULES, EngineIntelligenceEngineStatusResponse.AVAILABLE,
-                                RiskLevel.CRITICAL, EngineIntelligenceScoreBucket.HIGH, List.of("HIGH_VELOCITY")),
+                                RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH, List.of("HIGH_VELOCITY")),
                         engineResponse("ml.python.primary", FraudEngineType.ML_MODEL, EngineIntelligenceEngineStatusResponse.AVAILABLE,
                                 RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW, List.of("LOW_MODEL_RISK")),
                         engineResponse("velocity.primary", FraudEngineType.VELOCITY, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
-                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of("VELOCITY_FEATURES_UNAVAILABLE")),
-                        engineResponse("device.primary", FraudEngineType.DEVICE_RISK, EngineIntelligenceEngineStatusResponse.DEGRADED,
-                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of("DEVICE_SCORE_NOT_CALIBRATED"))
-                ),
-                List.of(signalResponse("device.primary", FraudEngineType.DEVICE_RISK,
-                        EngineIntelligenceEngineStatusResponse.DEGRADED, EngineIntelligenceSignalCategory.OPERATIONAL_SIGNAL,
-                        null, EngineIntelligenceScoreBucket.UNAVAILABLE, "DEVICE_SCORE_NOT_CALIBRATED")),
-                List.of()
-        );
-    }
-
-    private EngineIntelligenceResponse v3CandidateResponse() {
-        int version = FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
-        return new EngineIntelligenceResponse(
-                EngineIntelligenceResponseStatus.DEGRADED,
-                version,
-                Instant.parse("2026-06-18T10:00:02Z"),
-                comparisonResponse(
-                        EngineIntelligenceAgreementStatus.DISAGREEMENT,
-                        EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
-                        EngineIntelligenceScoreDeltaBucket.LARGE
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineResponse("device.primary", FraudEngineType.DEVICE_RISK, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineResponse("merchant.primary", FraudEngineType.MERCHANT_RISK, EngineIntelligenceEngineStatusResponse.DEGRADED,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of("MERCHANT_FIRST_OBSERVED_IN_WINDOW")),
+                        engineResponse("graph.primary", FraudEngineType.GRAPH_RISK, EngineIntelligenceEngineStatusResponse.UNAVAILABLE,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of("GRAPH_PROVIDER_NOT_CONFIGURED"))
                 ),
                 List.of(
-                        versionedEngineResponse(version, "rules.primary", FraudEngineType.RULES,
-                                EngineIntelligenceEngineStatusResponse.AVAILABLE, RiskLevel.HIGH,
-                                EngineIntelligenceScoreBucket.HIGH, List.of("HIGH_VELOCITY")),
-                        versionedEngineResponse(version, "ml.python.primary", FraudEngineType.ML_MODEL,
-                                EngineIntelligenceEngineStatusResponse.AVAILABLE, RiskLevel.LOW,
-                                EngineIntelligenceScoreBucket.LOW, List.of("LOW_MODEL_RISK")),
-                        versionedEngineResponse(version, "velocity.primary", FraudEngineType.VELOCITY,
-                                EngineIntelligenceEngineStatusResponse.AVAILABLE, RiskLevel.MEDIUM,
-                                EngineIntelligenceScoreBucket.MEDIUM, List.of("RAPID_PLN_20K_BURST")),
-                        versionedEngineResponse(version, "device.primary", FraudEngineType.DEVICE_RISK,
-                                EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE, null,
-                                EngineIntelligenceScoreBucket.UNAVAILABLE, List.of("DEVICE_SCORE_NOT_CALIBRATED")),
-                        versionedEngineResponse(version, "merchant.primary", FraudEngineType.MERCHANT_RISK,
-                                EngineIntelligenceEngineStatusResponse.DEGRADED, null,
-                                EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of("MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_FIRST_OBSERVED_IN_WINDOW")),
-                        versionedEngineResponse(version, "graph.primary", FraudEngineType.GRAPH_RISK,
-                                EngineIntelligenceEngineStatusResponse.DEGRADED, null,
-                                EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of("GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED"))
-                ),
-                List.of(
-                        versionedSignalResponse(version, "merchant.primary", FraudEngineType.MERCHANT_RISK,
-                                EngineIntelligenceEngineStatusResponse.DEGRADED,
-                                EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL, null,
-                                EngineIntelligenceScoreBucket.UNAVAILABLE, "MERCHANT_SCORE_NOT_CALIBRATED"),
-                        versionedSignalResponse(version, "graph.primary", FraudEngineType.GRAPH_RISK,
-                                EngineIntelligenceEngineStatusResponse.DEGRADED,
-                                EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL, null,
-                                EngineIntelligenceScoreBucket.UNAVAILABLE, "GRAPH_SIGNAL_NOT_CALIBRATED")
+                        signalResponse("merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                EngineIntelligenceEngineStatusResponse.DEGRADED, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "MERCHANT_FIRST_OBSERVED_IN_WINDOW"),
+                        signalResponse("graph.primary", FraudEngineType.GRAPH_RISK,
+                                EngineIntelligenceEngineStatusResponse.UNAVAILABLE, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "GRAPH_PROVIDER_NOT_CONFIGURED")
                 ),
                 List.of()
         );
     }
 
-    private EngineIntelligenceReadModel v2ReadModel() {
-        int version = FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION;
+    private EngineIntelligenceReadModel canonicalReadModel() {
         return EngineIntelligenceReadModel.projected(
-                "txn-v2",
-                version,
+                "txn-canonical",
                 Instant.parse("2026-06-18T10:00:02Z"),
-                new EngineIntelligenceComparisonReadModel(
+                new com.frauddetection.alert.engineintelligence.api.EngineIntelligenceComparisonReadModel(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
-                        FraudEngineIdentityContract.rulesVsMlComparisonEngineIds(version),
-                        EngineIntelligenceAgreementStatus.DISAGREEMENT,
-                        EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
-                        EngineIntelligenceScoreDeltaBucket.LARGE
+                        FraudEngineIdentityContract.rulesVsMlComparisonEngineIds(),
+                        EngineIntelligenceAgreementStatus.AGREEMENT,
+                        EngineIntelligenceRiskMismatchStatus.SAME_RISK_LEVEL,
+                        EngineIntelligenceScoreDeltaBucket.NONE
                 ),
                 List.of(
-                        new EngineIntelligenceEngineReadModel("rules.primary", FraudEngineType.RULES,
-                                FraudEngineStatus.AVAILABLE, RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH,
-                                List.of("HIGH_VELOCITY"), null, version),
-                        new EngineIntelligenceEngineReadModel("ml.python.primary", FraudEngineType.ML_MODEL,
-                                FraudEngineStatus.AVAILABLE, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW,
-                                List.of("LOW_MODEL_RISK"),
-                                new MlModelIdentity("python-logistic-fraud-model", "2026-06-18.v1", "feature-contract-v2"),
-                                version)
+                        engineReadModel("rules.primary", FraudEngineType.RULES, FraudEngineStatus.AVAILABLE,
+                                RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW, List.of("HIGH_VELOCITY")),
+                        engineReadModel("ml.python.primary", FraudEngineType.ML_MODEL, FraudEngineStatus.AVAILABLE,
+                                RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW, List.of("ML_MODEL_SIGNAL")),
+                        engineReadModel("velocity.primary", FraudEngineType.VELOCITY, FraudEngineStatus.SKIPPED,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineReadModel("device.primary", FraudEngineType.DEVICE_RISK, FraudEngineStatus.SKIPPED,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineReadModel("merchant.primary", FraudEngineType.MERCHANT_RISK, FraudEngineStatus.SKIPPED,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineReadModel("graph.primary", FraudEngineType.GRAPH_RISK, FraudEngineStatus.SKIPPED,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of())
                 ),
-                List.of(),
+                List.of(new EngineIntelligenceDiagnosticSignalReadModel(
+                        "rules.primary", FraudEngineType.RULES, FraudEngineStatus.AVAILABLE,
+                        EngineIntelligenceSignalCategory.FRAUD_SIGNAL, RiskLevel.LOW,
+                        EngineIntelligenceScoreBucket.LOW, "HIGH_VELOCITY")),
                 List.of()
         );
     }
 
-    private EngineIntelligenceReadModel v3ReadModel() {
-        int version = FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
-        return EngineIntelligenceReadModel.projected(
-                "txn-v3",
-                version,
-                Instant.parse("2026-06-18T10:00:02Z"),
-                new EngineIntelligenceComparisonReadModel(
-                        EngineIntelligenceComparisonType.RULES_VS_ML,
-                        FraudEngineIdentityContract.rulesVsMlComparisonEngineIds(version),
-                        EngineIntelligenceAgreementStatus.DISAGREEMENT,
-                        EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
-                        EngineIntelligenceScoreDeltaBucket.LARGE
-                ),
-                List.of(
-                        new EngineIntelligenceEngineReadModel("rules.primary", FraudEngineType.RULES,
-                                FraudEngineStatus.AVAILABLE, RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH,
-                                List.of("HIGH_VELOCITY"), null, version),
-                        new EngineIntelligenceEngineReadModel("ml.python.primary", FraudEngineType.ML_MODEL,
-                                FraudEngineStatus.AVAILABLE, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW,
-                                List.of("LOW_MODEL_RISK"),
-                                new MlModelIdentity("python-logistic-fraud-model", "2026-06-18.v1", "feature-contract-v2"),
-                                version),
-                        new EngineIntelligenceEngineReadModel("velocity.primary", FraudEngineType.VELOCITY,
-                                FraudEngineStatus.AVAILABLE, RiskLevel.MEDIUM, EngineIntelligenceScoreBucket.MEDIUM,
-                                List.of("RAPID_PLN_20K_BURST"), null, version),
-                        new EngineIntelligenceEngineReadModel("device.primary", FraudEngineType.DEVICE_RISK,
-                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of("DEVICE_SCORE_NOT_CALIBRATED"), null, version),
-                        new EngineIntelligenceEngineReadModel("merchant.primary", FraudEngineType.MERCHANT_RISK,
-                                FraudEngineStatus.DEGRADED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of("MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_FIRST_OBSERVED_IN_WINDOW"), null,
-                                version),
-                        new EngineIntelligenceEngineReadModel("graph.primary", FraudEngineType.GRAPH_RISK,
-                                FraudEngineStatus.DEGRADED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of("GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED"), null,
-                                version)
-                ),
-                List.of(
-                        new EngineIntelligenceDiagnosticSignalReadModel("merchant.primary", FraudEngineType.MERCHANT_RISK,
-                                FraudEngineStatus.DEGRADED, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
-                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "MERCHANT_SCORE_NOT_CALIBRATED", version),
-                        new EngineIntelligenceDiagnosticSignalReadModel("graph.primary", FraudEngineType.GRAPH_RISK,
-                                FraudEngineStatus.DEGRADED, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
-                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "GRAPH_SIGNAL_NOT_CALIBRATED", version)
-                ),
-                List.of()
+    private EngineIntelligenceEngineReadModel engineReadModel(
+            String engineId, FraudEngineType engineType, FraudEngineStatus status, RiskLevel riskLevel,
+            EngineIntelligenceScoreBucket scoreBucket, List<String> reasonCodes
+    ) {
+        return new EngineIntelligenceEngineReadModel(
+                engineId, engineType, status, riskLevel, scoreBucket, reasonCodes,
+                engineType == FraudEngineType.ML_MODEL && status == FraudEngineStatus.AVAILABLE
+                        ? new MlModelIdentity("python-logistic-fraud-model", "2026-06-18.v1", "feature-contract-v2")
+                        : null
         );
     }
-
-    private EngineIntelligenceEngineResponse versionedEngineResponse(
-            int version,
-            String engineId,
-            FraudEngineType engineType,
-            EngineIntelligenceEngineStatusResponse status,
-            RiskLevel riskLevel,
-            EngineIntelligenceScoreBucket scoreBucket,
-            List<String> reasonCodes
-    ) {
-        MlModelIdentity modelIdentity = engineType == FraudEngineType.ML_MODEL
-                && status == EngineIntelligenceEngineStatusResponse.AVAILABLE
-                ? new MlModelIdentity("python-logistic-fraud-model", "2026-06-18.v1", "feature-contract-v2")
-                : null;
-        return new EngineIntelligenceEngineResponse(engineId, engineType, status, riskLevel,
-                scoreBucket, reasonCodes, modelIdentity, version);
-    }
-
-    private EngineIntelligenceDiagnosticSignalResponse versionedSignalResponse(
-            int version,
-            String engineId,
-            FraudEngineType engineType,
-            EngineIntelligenceEngineStatusResponse engineStatus,
-            EngineIntelligenceSignalCategory signalCategory,
-            RiskLevel riskLevel,
-            EngineIntelligenceScoreBucket scoreBucket,
-            String reasonCode
-    ) {
-        return new EngineIntelligenceDiagnosticSignalResponse(engineId, engineType, engineStatus,
-                signalCategory, riskLevel, scoreBucket, reasonCode, version);
-    }
-
     private EngineIntelligenceResponse degradedResponse() {
         return new EngineIntelligenceResponse(
                 EngineIntelligenceResponseStatus.DEGRADED,
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-18T10:00:02Z"),
                 comparisonResponse(
                         EngineIntelligenceAgreementStatus.PARTIAL,
@@ -613,7 +450,15 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                                 null,
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_TIMEOUT")
-                        )
+                        ),
+                        engineResponse("velocity.primary", FraudEngineType.VELOCITY, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineResponse("device.primary", FraudEngineType.DEVICE_RISK, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineResponse("merchant.primary", FraudEngineType.MERCHANT_RISK, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        engineResponse("graph.primary", FraudEngineType.GRAPH_RISK, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of())
                 ),
                 List.of(signalResponse(
                         "ml.python.primary",
@@ -766,20 +611,13 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
         }
         Object status = instance.get("status");
         if ("ABSENT".equals(status) || "UNAVAILABLE".equals(status)) {
-            if (instance.get("contractVersion") != null || instance.get("generatedAt") != null || instance.get("comparison") != null
+            if (instance.get("generatedAt") != null || instance.get("comparison") != null
                     || !list(instance.get("engines")).isEmpty() || !list(instance.get("diagnosticSignals")).isEmpty() || !list(instance.get("warnings")).isEmpty()) {
                 errors.add("unavailable/absent engine intelligence must not expose projected fields");
             }
             return errors;
         }
-        Object versionValue = instance.get("contractVersion");
-        int version = versionValue instanceof Number number ? number.intValue() : 0;
-        if (version != EngineIntelligenceSummary.CONTRACT_VERSION
-                && version != FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION) {
-            errors.add("unsupported engine-intelligence contract version");
-            return errors;
-        }
-        if (!FraudEngineIdentityContract.rulesVsMlComparisonEngineIds(version).equals(list(comparison(instance).get("comparedEngineIds")))) {
+        if (!FraudEngineIdentityContract.rulesVsMlComparisonEngineIds().equals(list(comparison(instance).get("comparedEngineIds")))) {
             errors.add("comparison ids must be exact and ordered");
         }
         Map<String, Map<String, Object>> enginesById = new LinkedHashMap<>();
@@ -787,10 +625,10 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
         for (Map<String, Object> engine : engines(instance)) {
             String engineId = engine.get("engineId").toString();
             if (!FraudEngineIdentityContract.hasExpectedType(
-                    version, engineId, FraudEngineType.valueOf(engine.get("engineType").toString()))) {
+                    engineId, FraudEngineType.valueOf(engine.get("engineType").toString()))) {
                 errors.add("unknown or mismatched engine identity");
             }
-            int currentOrder = FraudEngineIdentityContract.orderOf(version, engineId);
+            int currentOrder = FraudEngineIdentityContract.orderOf(engineId);
             if (enginesById.put(engineId, engine) != null || currentOrder <= previousOrder) {
                 errors.add("engine ids must be unique and canonical ordered");
             }
@@ -804,19 +642,20 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
             if (!available && (riskPresent || !"UNAVAILABLE".equals(engine.get("scoreBucket")))) {
                 errors.add("non-available engine must not expose risk");
             }
-            if (version == FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
-                    && ("merchant.primary".equals(engineId) || "graph.primary".equals(engineId))
+            if (("merchant.primary".equals(engineId) || "graph.primary".equals(engineId))
                     && (available || riskPresent || !"UNAVAILABLE".equals(engine.get("scoreBucket"))
-                    || engine.get("modelIdentity") != null || list(engine.get("reasonCodes")).isEmpty())) {
+                    || engine.get("modelIdentity") != null
+                    || ("NOT_APPLICABLE".equals(engine.get("status"))
+                    ? !list(engine.get("reasonCodes")).isEmpty()
+                    : list(engine.get("reasonCodes")).isEmpty()))) {
                 errors.add("uncalibrated candidate must remain diagnostic without a score or model identity");
             }
         }
-        FraudEngineIdentityContract.Definition versionDefinition = FraudEngineIdentityContract.definitionForVersion(version);
-        if (enginesById.size() < 2 || enginesById.size() > versionDefinition.maxEngineCount()) {
-            errors.add("engine set must remain within its versioned contract bound");
+        if (enginesById.size() != FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_ENGINES) {
+            errors.add("engine set must contain all six canonical identities");
         }
-        if (!enginesById.keySet().containsAll(versionDefinition.requiredEngineIds())) {
-            errors.add("required Rules and ML engines missing");
+        if (!enginesById.keySet().equals(FraudEngineIdentityContract.definition().engineTypes().keySet())) {
+            errors.add("engine set must contain the exact canonical identity inventory");
         }
         Map<String, Object> device = enginesById.get("device.primary");
         if (device != null && ("AVAILABLE".equals(device.get("status"))

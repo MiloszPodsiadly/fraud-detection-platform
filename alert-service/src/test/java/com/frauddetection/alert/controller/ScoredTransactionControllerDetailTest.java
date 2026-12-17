@@ -467,7 +467,6 @@ class ScoredTransactionControllerDetailTest {
     private EngineIntelligenceReadModel projectedReadModel(String transactionId) {
         return EngineIntelligenceReadModel.projected(
                 transactionId,
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-18T10:00:02Z"),
                 new EngineIntelligenceComparisonReadModel(
                         EngineIntelligenceComparisonType.RULES_VS_ML,

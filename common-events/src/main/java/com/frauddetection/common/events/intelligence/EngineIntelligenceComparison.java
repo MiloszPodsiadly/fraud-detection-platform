@@ -1,6 +1,5 @@
 package com.frauddetection.common.events.intelligence;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
@@ -8,7 +7,6 @@ import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import java.util.List;
 import java.util.Objects;
 
-@JsonIgnoreProperties(ignoreUnknown = true)
 public record EngineIntelligenceComparison(
         EngineIntelligenceComparisonType comparisonType,
         List<String> comparedEngineIds,

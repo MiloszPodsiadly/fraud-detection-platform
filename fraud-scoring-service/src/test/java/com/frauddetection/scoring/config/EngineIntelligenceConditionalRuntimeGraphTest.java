@@ -67,6 +67,9 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
             assertThat(context).hasSingleBean(PythonMlSignalEngine.class);
             assertThat(context).doesNotHaveBean(VelocitySignalEngine.class);
             assertThat(context).doesNotHaveBean(DeviceRiskSignalEngine.class);
+            assertThat(context.getBean(FraudSignalEngineRegistry.class).orderedEngines())
+                    .extracting(engine -> engine.descriptor().engineId())
+                    .containsExactly("rules.primary", "ml.python.primary");
             assertThat(context).hasSingleBean(BoundedFraudEngineExecutor.class);
             assertThat(context).hasSingleBean(FraudEngineAggregationService.class);
             assertThat(context).hasSingleBean(PublicEngineIntelligenceMapper.class);
@@ -185,12 +188,14 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
     }
 
     @Test
-    void disabledDeviceFlagNeverCreatesAnEngineOrFourthRegistryEntry() {
+    void disabledDeviceFlagNeverCreatesCandidateEngineWhileCanonicalInventoryKeepsSixSlots() {
         assertThat(FraudEngineIdentityContract.engineOrder()).containsExactly(
                 FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
                 FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
                 FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
-                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID
+                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
+                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+                FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID
         );
         assertThat(new DeviceRiskSignalEngine().descriptor().required()).isFalse();
 

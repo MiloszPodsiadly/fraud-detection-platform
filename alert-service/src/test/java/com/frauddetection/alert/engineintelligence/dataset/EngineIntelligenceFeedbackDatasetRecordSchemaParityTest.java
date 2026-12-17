@@ -11,7 +11,6 @@ import com.frauddetection.common.events.intelligence.EngineIntelligenceReasonCod
 import com.frauddetection.common.events.intelligence.EngineIntelligenceRiskMismatchStatus;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreBucket;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreDeltaBucket;
-import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
 import com.networknt.schema.Error;
 import com.networknt.schema.InputFormat;
 import com.networknt.schema.Schema;
@@ -82,10 +81,7 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
         Map<String, Object> recordProperties = object(schemaDocument.get("properties"));
         Map<String, Object> definitions = object(schemaDocument.get("$defs"));
 
-        assertThat((List<?>) object(availableProperties.get("engineIntelligenceContractVersion")).get("enum"))
-                .isEqualTo(List.of(2, 3));
-        assertThat(EngineIntelligenceSummary.CONTRACT_VERSION)
-                .isEqualTo(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
+        assertThat(recordProperties).doesNotContainKey("engineIntelligenceContractVersion");
         assertThat(object(recordProperties.get("reasonCodes")).get("maxItems")).isEqualTo(30);
         for (String definition : List.of("rulesReasonCodes", "mlReasonCodes", "velocityReasonCodes", "deviceReasonCodes",
                 "merchantCandidateReasonCodes", "graphCandidateReasonCodes")) {
@@ -159,7 +155,7 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
     }
 
     @Test
-    void expandedCandidateDiagnosticsAreVersionedAndRemainSeparateFromAnalystLabels() throws Exception {
+    void candidateDiagnosticsRemainSeparateFromAnalystLabels() throws Exception {
         Fixture expanded = fixtureWithReasonCode(
                 FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
                 "MERCHANT_FIRST_OBSERVED_IN_WINDOW"
@@ -171,22 +167,20 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
 
         EngineIntelligenceFeedbackDatasetRecord record = expanded.build();
 
-        assertThat(record.engineIntelligenceContractVersion()).isEqualTo(3);
         assertThat(record.evaluationLabel()).isEqualTo(EngineIntelligenceFeedbackDatasetLabel.ANALYST_CONFIRMED_FRAUD);
         assertThat(record.reasonCodesByEngine()).containsKeys("merchant.primary", "graph.primary");
         assertThat(record.diagnosticSignals()).containsExactly(
                 "MERCHANT_FIRST_OBSERVED_IN_WINDOW", "GRAPH_PROVIDER_NOT_CONFIGURED");
         assertSchemaValid(payload(record));
 
-        Fixture invalidV2 = new Fixture();
-        invalidV2.reasonCodesByEngine.put(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+        Fixture invalidCandidateOwnership = new Fixture();
+        invalidCandidateOwnership.reasonCodesByEngine.put(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID,
                 List.of("MERCHANT_FIRST_OBSERVED_IN_WINDOW"));
-        invalidV2.reasonCodes = invalidV2.reasonCodesByEngine.values().stream().flatMap(List::stream).toList();
-        invalidV2.diagnosticSignals = List.of("MERCHANT_FIRST_OBSERVED_IN_WINDOW");
-        assertRejectedByJavaAndSchema(invalidV2, json -> {
-            json.put("reasonCodesByEngine", invalidV2.reasonCodesByEngine);
-            json.put("reasonCodes", invalidV2.reasonCodes);
-            json.put("diagnosticSignals", invalidV2.diagnosticSignals);
+        invalidCandidateOwnership.reasonCodes = invalidCandidateOwnership.reasonCodesByEngine.values().stream()
+                .flatMap(List::stream).toList();
+        assertRejectedByJavaAndSchema(invalidCandidateOwnership, json -> {
+            json.put("reasonCodesByEngine", invalidCandidateOwnership.reasonCodesByEngine);
+            json.put("reasonCodes", invalidCandidateOwnership.reasonCodes);
         });
     }
 
@@ -277,10 +271,10 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
                 orchestrator,
                 fixtureCodes(ownership, "deviceOwnedReasonCodes")
         ));
-        Map<String, Object> expandedCandidates = object(ownership.get("expandedCandidateReasonCodes"));
+        Map<String, Object> candidateReasonCodes = object(ownership.get("candidateReasonCodes"));
         for (String candidateId : List.of(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
                 FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID)) {
-            expectedByEngine.put(candidateId, Set.copyOf(strings(expandedCandidates.get(candidateId))));
+            expectedByEngine.put(candidateId, Set.copyOf(strings(candidateReasonCodes.get(candidateId))));
         }
 
         Map<String, Object> schemaDocument = OBJECT_MAPPER.readValue(
@@ -304,10 +298,6 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
         definitionByEngine.put(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID, "graphCandidateReasonCodes");
         for (Map.Entry<String, Set<String>> expected : expectedByEngine.entrySet()) {
             String engineId = expected.getKey();
-            int contractVersion = FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)
-                    || FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId)
-                    ? FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
-                    : FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION;
             String definitionName = definitionByEngine.get(engineId);
             assertThat(object(engineProperties.get(engineId)).get("$ref"))
                     .isEqualTo("#/$defs/" + definitionName);
@@ -318,8 +308,8 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
             Set<String> schemaCodes = Set.copyOf(strings(items.get("enum")));
             assertThat(schemaCodes).containsExactlyInAnyOrderElementsOf(expected.getValue());
             assertThat(expected.getValue()).allSatisfy(code -> assertThat(
-                    EngineIntelligenceReasonCodePolicy.isAllowedForEngine(contractVersion, engineId, code)
-            ).as("Java ownership policy for %s under %s", code, engineId).isTrue());
+                    EngineIntelligenceReasonCodePolicy.isAllowedForEngine(engineId, code)
+            ).as("Java ownership policy for %s", code).isTrue());
 
             for (String code : expected.getValue()) {
                 assertSchemaValid(payload(fixtureWithReasonCode(engineId, code).build()));
@@ -365,10 +355,6 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
         for (String code : aggregateVocabulary) {
             Fixture fixture = fixtureWithReasonCode(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
                     "HIGH_RISK_FLAGS_PRESENT");
-            if (!EngineIntelligenceReasonCodePolicy.isKnownReasonCode(
-                    FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION, code)) {
-                fixture.engineIntelligenceContractVersion = FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
-            }
             fixture.diagnosticSignals = List.of(code);
             assertSchemaValid(payload(fixture.build()));
         }
@@ -390,20 +376,10 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
     }
 
     @Test
-    void rejectsProjectionVersionAndMissingProjectionStateViolations() throws Exception {
-        Fixture availableWithoutVersion = new Fixture();
-        availableWithoutVersion.engineIntelligenceContractVersion = null;
-        assertRejectedByJavaAndSchema(
-                availableWithoutVersion,
-                json -> json.put("engineIntelligenceContractVersion", null)
-        );
-
-        Fixture missingWithVersion = Fixture.missing();
-        missingWithVersion.engineIntelligenceContractVersion = 2;
-        assertRejectedByJavaAndSchema(
-                missingWithVersion,
-                json -> json.put("engineIntelligenceContractVersion", 2)
-        );
+    void rejectsLegacyProjectionVersionAndMissingProjectionStateViolations() throws Exception {
+        Map<String, Object> legacyVersion = payload(new Fixture().build());
+        legacyVersion.put("engineIntelligenceContractVersion", 2);
+        assertSchemaInvalid(legacyVersion);
 
         Fixture missingWithDevice = Fixture.missing();
         missingWithDevice.deviceEngineStatus = FraudEngineStatus.DEGRADED;
@@ -488,7 +464,7 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
     }
 
     @Test
-    void acceptsTwentyReasonCodeOccurrencesForVersionTwoAndRejectsTwentyOne() throws Exception {
+    void acceptsTwentyReasonCodeOccurrencesUnderTheCanonicalLimit() throws Exception {
         Fixture twenty = new Fixture();
         twenty.reasonCodesByEngine = new LinkedHashMap<>();
         twenty.reasonCodesByEngine.put("rules.primary", repeated("HIGH_RISK_FLAGS_PRESENT", 5));
@@ -502,25 +478,11 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
         assertThat(twenty.build().reasonCodes()).hasSize(20);
         assertSchemaValid(payload(twenty.build()));
 
-        Fixture twentyOne = new Fixture();
-        List<String> overLimit = new ArrayList<>(twenty.reasonCodes);
-        overLimit.add("ML_MODEL_SIGNAL");
-        twentyOne.reasonCodes = List.copyOf(overLimit);
-        twentyOne.reasonCodesByEngine = twenty.reasonCodesByEngine;
-        twentyOne.deviceEngineStatus = FraudEngineStatus.DEGRADED;
-        twentyOne.deviceScoreBucket = EngineIntelligenceScoreBucket.UNAVAILABLE;
-        assertThatThrownBy(twentyOne::build).isInstanceOf(IllegalArgumentException.class);
-        Map<String, Object> twentyOneJson = payload(twenty.build());
-        List<String> jsonCodes = new ArrayList<>(strings(twentyOneJson.get("reasonCodes")));
-        jsonCodes.add("ML_MODEL_SIGNAL");
-        twentyOneJson.put("reasonCodes", jsonCodes);
-        assertSchemaInvalid(twentyOneJson);
     }
 
     @Test
-    void versionThreeReasonCodeLimitAllowsSixCanonicalGroupsAndRejectsThirtyOne() throws Exception {
+    void canonicalReasonCodeLimitAllowsSixEngineGroupsAndRejectsThirtyOne() throws Exception {
         Fixture thirty = new Fixture();
-        thirty.engineIntelligenceContractVersion = FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
         thirty.reasonCodesByEngine = new LinkedHashMap<>();
         thirty.reasonCodesByEngine.put("rules.primary", repeated("HIGH_VELOCITY", 5));
         thirty.reasonCodesByEngine.put("ml.python.primary", repeated("ML_MODEL_SIGNAL", 5));
@@ -642,9 +604,6 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
         Fixture fixture = new Fixture();
         boolean candidateEngine = FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)
                 || FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId);
-        if (candidateEngine) {
-            fixture.engineIntelligenceContractVersion = FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
-        }
         Map<String, List<String>> groups = new LinkedHashMap<>();
         groups.put("rules.primary", engineId.equals(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID)
                 ? List.of(reasonCode)
@@ -671,7 +630,6 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
 
     private static Fixture datasetFixture(JsonNode engineIntelligence) {
         Fixture fixture = new Fixture();
-        fixture.engineIntelligenceContractVersion = engineIntelligence.get("contractVersion").intValue();
 
         JsonNode comparison = engineIntelligence.get("comparison");
         fixture.agreementStatus = EngineIntelligenceAgreementStatus.valueOf(comparison.get("agreementStatus").asText());
@@ -684,10 +642,12 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
             String engineId = engine.get("engineId").asText();
             List<String> engineReasonCodes = new ArrayList<>();
             engine.get("reasonCodes").forEach(reasonCode -> engineReasonCodes.add(reasonCode.asText()));
-            reasonCodesByEngine.put(engineId, List.copyOf(engineReasonCodes));
             reasonCodes.addAll(engineReasonCodes);
-
             FraudEngineStatus status = FraudEngineStatus.valueOf(engine.get("status").asText());
+            if (status != FraudEngineStatus.SKIPPED) {
+                reasonCodesByEngine.put(engineId, List.copyOf(engineReasonCodes));
+            }
+
             EngineIntelligenceScoreBucket scoreBucket = EngineIntelligenceScoreBucket.valueOf(engine.get("scoreBucket").asText());
             RiskLevel riskLevel = engine.get("riskLevel").isNull()
                     ? null
@@ -753,7 +713,6 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
         private List<String> reasonCodes = List.of("HIGH_RISK_FLAGS_PRESENT", "ML_MODEL_SIGNAL");
         private Map<String, List<String>> reasonCodesByEngine = defaultGroups();
         private List<String> diagnosticSignals = List.of();
-        private Integer engineIntelligenceContractVersion = 2;
         private FraudEngineStatus deviceEngineStatus;
         private EngineIntelligenceScoreBucket deviceScoreBucket;
         private RiskLevel deviceRiskLevel;
@@ -773,7 +732,6 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
             fixture.reasonCodes = List.of();
             fixture.reasonCodesByEngine = Map.of();
             fixture.diagnosticSignals = List.of();
-            fixture.engineIntelligenceContractVersion = null;
             return fixture;
         }
 
@@ -800,7 +758,6 @@ class EngineIntelligenceFeedbackDatasetRecordSchemaParityTest {
                     reasonCodes,
                     reasonCodesByEngine,
                     diagnosticSignals,
-                    engineIntelligenceContractVersion,
                     deviceEngineStatus,
                     deviceScoreBucket,
                     deviceRiskLevel

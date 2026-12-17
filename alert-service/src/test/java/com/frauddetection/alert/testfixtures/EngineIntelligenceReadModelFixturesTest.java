@@ -10,13 +10,13 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class EngineIntelligenceV2TestFixturesTest {
+class EngineIntelligenceReadModelFixturesTest {
     private final EngineIntelligenceResponseMapper responseMapper = new EngineIntelligenceResponseMapper();
 
     @Test
     void timeoutScenarioHasMatchingCanonicalSummaryAndReadModelSemantics() {
-        EngineIntelligenceSummary summary = EngineIntelligenceV2TestFixtures.rulesCriticalMlTimeoutSummary();
-        EngineIntelligenceReadModel readModel = EngineIntelligenceV2TestFixtures
+        EngineIntelligenceSummary summary = EngineIntelligenceReadModelFixtures.rulesCriticalMlTimeoutSummary();
+        EngineIntelligenceReadModel readModel = EngineIntelligenceReadModelFixtures
                 .rulesCriticalMlTimeoutReadModel("txn-fixture");
 
         assertReadModelMatchesSummary(readModel, summary);
@@ -27,8 +27,8 @@ class EngineIntelligenceV2TestFixturesTest {
     @Test
     void availableMlScenarioPreservesExactIdentityAndMapsAvailable() {
         MlModelIdentity identity = new MlModelIdentity("python-logistic-fraud-model", "model-X", "feature-contract-v2");
-        EngineIntelligenceSummary summary = EngineIntelligenceV2TestFixtures.rulesCriticalMlAvailableSummary(identity);
-        EngineIntelligenceReadModel readModel = EngineIntelligenceV2TestFixtures
+        EngineIntelligenceSummary summary = EngineIntelligenceReadModelFixtures.rulesCriticalMlAvailableSummary(identity);
+        EngineIntelligenceReadModel readModel = EngineIntelligenceReadModelFixtures
                 .rulesCriticalMlAvailableReadModel("txn-fixture", identity);
 
         assertReadModelMatchesSummary(readModel, summary);
@@ -38,11 +38,10 @@ class EngineIntelligenceV2TestFixturesTest {
     }
 
     @Test
-    void rulesOnlyVersion2ReadModelIsUnavailableBecauseMandatoryMlIsMissing() {
-        EngineIntelligenceReadModel readModel = EngineIntelligenceV2TestFixtures
-                .negativeRulesOnlyV2ReadModel("txn-fixture");
+    void incompleteReadModelIsUnavailableBecauseRequiredEnginesAreMissing() {
+        EngineIntelligenceReadModel readModel = EngineIntelligenceReadModelFixtures
+                .negativeRulesOnlyReadModel("txn-fixture");
 
-        assertThat(readModel.contractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
         assertThat(readModel.engines()).extracting(engine -> engine.engineId()).containsExactly("rules.primary");
         assertThat(readModel.comparison()).isNotNull();
         assertThat(responseMapper.toResponse(readModel).status())
@@ -53,8 +52,6 @@ class EngineIntelligenceV2TestFixturesTest {
             EngineIntelligenceReadModel readModel,
             EngineIntelligenceSummary summary
     ) {
-        assertThat(readModel.contractVersion()).isEqualTo(summary.contractVersion())
-                .isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
         assertThat(readModel.generatedAt()).isEqualTo(summary.generatedAt());
         assertThat(readModel.comparison().comparisonType()).isEqualTo(summary.comparison().comparisonType());
         assertThat(readModel.comparison().comparedEngineIds())
@@ -64,6 +61,7 @@ class EngineIntelligenceV2TestFixturesTest {
         assertThat(readModel.comparison().scoreDeltaBucket()).isEqualTo(summary.comparison().scoreDeltaBucket());
         assertThat(readModel.engines()).extracting(engine -> engine.engineId())
                 .containsExactlyElementsOf(summary.engines().stream().map(engine -> engine.engineId()).toList());
+        assertThat(readModel.engines()).hasSize(6);
         assertThat(readModel.engines()).extracting(engine -> engine.engineType())
                 .containsExactlyElementsOf(summary.engines().stream().map(engine -> engine.engineType()).toList());
         assertThat(readModel.engines()).extracting(engine -> engine.status())

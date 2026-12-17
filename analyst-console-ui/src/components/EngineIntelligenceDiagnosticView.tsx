@@ -1,6 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
 import type {
-  EngineComparison, EngineDiagnosticSignal, EngineIntelligenceContractVersion, EngineResult, EngineWarning
+  EngineComparison, EngineDiagnosticSignal, EngineResult, EngineWarning
 } from "../engineIntelligence/engineIntelligenceContractTypes.js";
 
 export const VELOCITY_SEVERITY_COPY = "Velocity score is a deterministic normalized risk-severity signal. It is not a calibrated fraud probability and must not be interpreted as model confidence.";
@@ -10,7 +10,9 @@ export const ENGINE_STATUS_COPY: Readonly<Record<string, string>> = {
   UNAVAILABLE: "Engine result unavailable",
   TIMEOUT: "Engine timed out",
   DEGRADED: "Engine result degraded",
-  NOT_APPLICABLE: "Engine not applicable"
+  FALLBACK_USED: "Fallback result used",
+  SKIPPED: "Not evaluated",
+  NOT_APPLICABLE: "Not evaluated"
 };
 
 export const RULES_VS_ML_DIAGNOSTIC_COPY = "Agreement status describes the Rules vs ML diagnostic comparison only.";
@@ -90,7 +92,6 @@ interface BoundedEngineResultsViewProps {
   ReasonCodesComponent: ComponentType<{ reasonCodes: readonly string[] }>;
   showDisplayName?: boolean;
   hideRiskForOperationalStatus?: boolean;
-  contractVersion?: EngineIntelligenceContractVersion | null;
   ariaLabel?: string;
 }
 
@@ -106,7 +107,6 @@ export function BoundedEngineResultsView({
   ReasonCodesComponent,
   showDisplayName = false,
   hideRiskForOperationalStatus = false,
-  contractVersion = 2,
   ariaLabel
 }: BoundedEngineResultsViewProps) {
   const Heading = headingTag(headingLevel);
@@ -119,9 +119,11 @@ export function BoundedEngineResultsView({
           {engines.map((engine) => (
             <article className={cardClassName} key={engine.engineId}>
               <EngineCardHeader engine={engine} showDisplayName={showDisplayName} />
-              {isUncalibratedCandidate(engine.engineId, contractVersion) && (
-                <p className="sectionCopy" role="note">Diagnostic-only candidate. No calibrated risk or score is reported.</p>
-              )}
+              {engine.status === "NOT_APPLICABLE" || engine.status === "SKIPPED"
+                ? <p className="sectionCopy" role="note">Not evaluated. No risk or score is reported.</p>
+                : isUncalibratedCandidate(engine.engineId) && (
+                  <p className="sectionCopy" role="note">Diagnostic-only candidate. No calibrated risk or score is reported.</p>
+                )}
               <dl>
                 <FieldComponent label="Status" value={engineStatusLabel(engine.status)} />
                 <FieldComponent label="Score bucket" value={engine.scoreBucket} />
@@ -137,9 +139,11 @@ export function BoundedEngineResultsView({
       {engines.length > 0 && sectionClassName !== "engineIntelligenceBlock" && engines.map((engine) => (
         <article className={cardClassName} key={`${engine.engineId}-${engine.engineType}`}>
           <h5>{showDisplayName ? engineDisplayName(engine) : engine.engineId}</h5>
-          {isUncalibratedCandidate(engine.engineId, contractVersion) && (
-            <p className="sectionCopy" role="note">Diagnostic-only candidate. No calibrated risk or score is reported.</p>
-          )}
+          {engine.status === "NOT_APPLICABLE" || engine.status === "SKIPPED"
+            ? <p className="sectionCopy" role="note">Not evaluated. No risk or score is reported.</p>
+            : isUncalibratedCandidate(engine.engineId) && (
+              <p className="sectionCopy" role="note">Diagnostic-only candidate. No calibrated risk or score is reported.</p>
+            )}
           <dl>
             <FieldComponent label="Engine type" value={engine.engineType} />
             <FieldComponent label="Status" value={engineStatusLabel(engine.status)} />
@@ -234,8 +238,8 @@ export function engineDisplayName(engine: Pick<EngineResult | EngineDiagnosticSi
   return engine?.engineId || "Engine";
 }
 
-function isUncalibratedCandidate(engineId: string, contractVersion: EngineIntelligenceContractVersion | null): boolean {
-  return contractVersion === 3 && (engineId === "merchant.primary" || engineId === "graph.primary");
+function isUncalibratedCandidate(engineId: string): boolean {
+  return engineId === "merchant.primary" || engineId === "graph.primary";
 }
 
 export function isOperationalStatus(status: string | null | undefined): boolean {

@@ -5,6 +5,7 @@ import com.frauddetection.scoring.orchestration.aggregation.comparison.FraudEngi
 
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
+import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceAgreementStatus;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceComparison;
@@ -20,18 +21,39 @@ import com.frauddetection.common.events.intelligence.EngineIntelligenceWarningCo
 import com.frauddetection.common.events.intelligence.EngineIntelligenceWarningSummary;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 public final class PublicEngineIntelligenceMapper {
 
     public EngineIntelligenceSummary map(FraudEngineAggregationResult result) {
         Objects.requireNonNull(result, "result is required");
-        List<EngineIntelligenceEngineResult> engines = result.normalizedEngineResults()
-                .stream()
-                .map(this::mapEngineResult)
+        Map<String, NormalizedFraudEngineResult> normalizedById = result.normalizedEngineResults().stream()
+                .collect(java.util.stream.Collectors.toUnmodifiableMap(
+                        NormalizedFraudEngineResult::engineId,
+                        engine -> engine
+                ));
+        Set<String> registeredEngineIds = Set.copyOf(result.registeredEngineIds());
+        if (!registeredEngineIds.contains(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID)
+                || !registeredEngineIds.contains(FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID)) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REQUIRED_RUNTIME_ENGINE_NOT_REGISTERED");
+        }
+        List<EngineIntelligenceEngineResult> engines = FraudEngineIdentityContract.engineOrder().stream()
+                .map(engineId -> {
+                    NormalizedFraudEngineResult normalized = normalizedById.get(engineId);
+                    if (normalized != null) {
+                        return mapEngineResult(normalized);
+                    }
+                    if (registeredEngineIds.contains(engineId)) {
+                        throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REGISTERED_ENGINE_RESULT_MISSING");
+                    }
+                    FraudEngineType engineType = FraudEngineIdentityContract.expectedTypeFor(engineId)
+                            .orElseThrow(() -> new IllegalArgumentException("ENGINE_INTELLIGENCE_UNKNOWN_ENGINE_ID"));
+                    return skippedEngine(engineId, engineType);
+                })
                 .toList();
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 result.generatedAt(),
                 engines,
                 mapComparison(result, engines),
@@ -45,7 +67,24 @@ public final class PublicEngineIntelligenceMapper {
         );
     }
 
+    private EngineIntelligenceEngineResult skippedEngine(String engineId, FraudEngineType engineType) {
+        return new EngineIntelligenceEngineResult(
+                engineId,
+                engineType,
+                FraudEngineStatus.SKIPPED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of(),
+                null
+        );
+    }
+
     private EngineIntelligenceEngineResult mapEngineResult(NormalizedFraudEngineResult result) {
+        if (result.status() == FraudEngineStatus.SKIPPED
+                && (result.score() != null || result.riskLevel() != null || !result.reasonCodes().isEmpty()
+                || result.modelIdentity() != null)) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_SKIPPED_ENGINE_HAS_OBSERVATIONS");
+        }
         FraudEngineStatus status = publicStatus(result);
         return new EngineIntelligenceEngineResult(
                 result.engineId(),

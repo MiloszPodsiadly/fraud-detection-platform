@@ -75,10 +75,10 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
         assertThat(repository.count()).isEqualTo(1L);
         assertThat(projection.getCreatedAt()).isEqualTo(T1);
         assertThat(projection.getUpdatedAt()).isEqualTo(T2);
-        assertThat(projection.getEngineCount()).isEqualTo(2);
+        assertThat(projection.getEngineCount()).isEqualTo(6);
         assertThat(projection.getDiagnosticSignalCount()).isEqualTo(2);
         assertThat(projection.getWarningCount()).isEqualTo(2);
-        assertThat(projection.getEngines()).hasSize(2);
+        assertThat(projection.getEngines()).hasSize(6);
         assertThat(projection.getDiagnosticSignals()).hasSize(2);
         assertThat(projection.getWarnings()).hasSize(2);
         assertThat(projection.getComparisonType().name()).isEqualTo("RULES_VS_ML");
@@ -99,9 +99,9 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
     }
 
     @Test
-    void mongoRoundTripPreservesExpandedContractVersionAndExactOccurrence() throws Exception {
+    void mongoRoundTripPreservesVersionlessCanonicalInventoryAndExactOccurrence() throws Exception {
         var summary = JsonMapper.builder().findAndAddModules().build().readValue(
-                Files.readString(expandedFixture("merchant_graph_candidates.json")),
+                Files.readString(canonicalFixture()),
                 com.frauddetection.common.events.intelligence.EngineIntelligenceSummary.class
         );
         var event = EngineIntelligenceProjectionTestFixtures.event(summary);
@@ -109,18 +109,18 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
         serviceAt(T1).project(event);
 
         EngineIntelligenceProjection projection = repository.findById(event.transactionId()).orElseThrow();
-        assertThat(projection.getContractVersion()).isEqualTo(3);
         assertThat(projection.getSourceEventId()).isEqualTo(event.eventId());
         assertThat(projection.getSourceEventFingerprint())
                 .isEqualTo(com.frauddetection.alert.persistence.ScoringOccurrenceFingerprint.from(event));
         assertThat(projection.getEngines()).extracting(EngineIntelligenceEngineProjection::engineId)
-                .containsExactly("rules.primary", "ml.python.primary", "merchant.primary", "graph.primary");
-        assertThat(storedProjection().getInteger("contractVersion")).isEqualTo(3);
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
+        assertThat(storedProjection()).doesNotContainKey("contractVersion");
 
         var readModel = new EngineIntelligenceReadModelMapper().map(projection);
-        assertThat(readModel.contractVersion()).isEqualTo(3);
         assertThat(readModel.engines()).extracting(engine -> engine.engineId())
-                .containsExactly("rules.primary", "ml.python.primary", "merchant.primary", "graph.primary");
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
     }
 
     @Test
@@ -239,18 +239,18 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
                 .first();
     }
 
-    private Path expandedFixture(String fixtureName) {
+    private Path canonicalFixture() {
         Path current = Path.of(".").toAbsolutePath().normalize();
         for (Path candidate = current; candidate != null; candidate = candidate.getParent()) {
             Path fixture = candidate.resolve(Path.of(
                     "common-events", "src", "test", "resources", "fixtures", "engine-intelligence",
-                    "expanded", fixtureName
+                    "engine_intelligence_canonical_six_engine_golden.json"
             ));
             if (Files.isRegularFile(fixture)) {
                 return fixture;
             }
         }
-        throw new IllegalStateException("ENGINE_INTELLIGENCE_EXPANDED_FIXTURE_MISSING");
+        throw new IllegalStateException("ENGINE_INTELLIGENCE_CANONICAL_FIXTURE_MISSING");
     }
 
     private Update update() {

@@ -22,7 +22,6 @@ export function absentDetail(overrides = {}) {
     transactionId: "txn-absent-1",
     engineIntelligence: {
       status: "ABSENT",
-      contractVersion: null,
       generatedAt: null,
       comparison: null,
       engines: [],
@@ -38,7 +37,6 @@ export function unavailableDetail(overrides = {}) {
     transactionId: "txn-unavailable-1",
     engineIntelligence: {
       status: "UNAVAILABLE",
-      contractVersion: null,
       generatedAt: null,
       comparison: null,
       engines: [],
@@ -70,7 +68,11 @@ export function degradedDetail(overrides = {}) {
           scoreBucket: "UNAVAILABLE",
           reasonCodes: ["ORCHESTRATOR_ENGINE_TIMEOUT"]
         },
-        mlEngine()
+        mlEngine(),
+        skippedEngine("velocity.primary", "VELOCITY"),
+        skippedEngine("device.primary", "DEVICE_RISK"),
+        skippedEngine("merchant.primary", "MERCHANT_RISK"),
+        skippedEngine("graph.primary", "GRAPH_RISK")
       ],
       diagnosticSignals: [{
         engineId: "rules.primary",
@@ -112,17 +114,15 @@ export function malformedMissingEngineIntelligence() {
 }
 
 export function malformedInvalidEngine() {
+  const intelligence = availableEngineIntelligence();
+  intelligence.engines = intelligence.engines.map((engine) => engine.engineId === "rules.primary"
+    ? {
+      ...engine,
+      status: "EXECUTE"
+    }
+    : engine);
   return availableDetail({
-    engineIntelligence: availableEngineIntelligence({
-      engines: [{
-        engineId: "rules.primary",
-        engineType: "RULES",
-        status: "EXECUTE",
-        riskLevel: "CRITICAL",
-        scoreBucket: "HIGH",
-        reasonCodes: ["HIGH_VELOCITY"]
-      }]
-    })
+    engineIntelligence: intelligence
   });
 }
 
@@ -380,7 +380,6 @@ export function invalidResponseError() {
 function availableEngineIntelligence(overrides = {}) {
   return {
     status: "AVAILABLE",
-    contractVersion: 2,
     generatedAt: "2026-06-18T10:00:02Z",
     comparison: {
       comparisonType: "RULES_VS_ML",
@@ -389,7 +388,9 @@ function availableEngineIntelligence(overrides = {}) {
       riskMismatchStatus: "MATERIAL_RISK_MISMATCH",
       scoreDeltaBucket: "LARGE"
     },
-    engines: [rulesEngine(), mlEngine()],
+    engines: [rulesEngine(), mlEngine(), skippedEngine("velocity.primary", "VELOCITY"),
+      skippedEngine("device.primary", "DEVICE_RISK"), skippedEngine("merchant.primary", "MERCHANT_RISK"),
+      skippedEngine("graph.primary", "GRAPH_RISK")],
     diagnosticSignals: [{
       engineId: "rules.primary",
       engineType: "RULES",
@@ -401,6 +402,17 @@ function availableEngineIntelligence(overrides = {}) {
     }],
     warnings: [],
     ...overrides
+  };
+}
+
+function skippedEngine(engineId: string, engineType: string) {
+  return {
+    engineId,
+    engineType,
+    status: "NOT_APPLICABLE",
+    riskLevel: null,
+    scoreBucket: "UNAVAILABLE",
+    reasonCodes: []
   };
 }
 

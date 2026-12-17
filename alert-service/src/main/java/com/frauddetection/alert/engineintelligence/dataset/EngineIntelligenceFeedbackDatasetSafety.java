@@ -106,17 +106,6 @@ final class EngineIntelligenceFeedbackDatasetSafety {
             int maxSize,
             Predicate<String> exactAdditionalSafeCode
     ) {
-        return copyMachineCodes(source, fieldName, maxSize, exactAdditionalSafeCode,
-                FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
-    }
-
-    static List<String> copyMachineCodes(
-            List<String> source,
-            String fieldName,
-            int maxSize,
-            Predicate<String> exactAdditionalSafeCode,
-            int contractVersion
-    ) {
         if (source == null) {
             return List.of();
         }
@@ -125,35 +114,29 @@ final class EngineIntelligenceFeedbackDatasetSafety {
         }
         return source.stream()
                 .map(value -> value != null && exactAdditionalSafeCode.test(value)
-                        ? requireCanonicalReasonCode(value, fieldName, contractVersion)
+                        ? requireCanonicalReasonCode(value, fieldName)
                         : requireMachineCode(value, fieldName))
                 .toList();
     }
 
     static String requireCanonicalReasonCode(String value, String fieldName) {
-        return requireCanonicalReasonCode(value, fieldName,
-                FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
-    }
-
-    static String requireCanonicalReasonCode(String value, String fieldName, int contractVersion) {
         if (value == null
                 || !MACHINE_CODE.matcher(value).matches()
-                || !EngineIntelligenceReasonCodePolicy.isKnownReasonCode(contractVersion, value)) {
+                || !EngineIntelligenceReasonCodePolicy.isKnownReasonCode(value)) {
             throw new IllegalArgumentException(fieldName + " must use a known bounded reason code");
         }
         return value;
     }
 
-    static Map<String, List<String>> copyEngineReasonCodesByEngine(Map<String, List<String>> source, int contractVersion) {
-        FraudEngineIdentityContract.Definition definition = FraudEngineIdentityContract.definitionForVersion(contractVersion);
-        if (source == null || source.size() > definition.maxEngineCount()) {
+    static Map<String, List<String>> copyEngineReasonCodesByEngine(Map<String, List<String>> source) {
+        if (source == null || source.size() > FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_ENGINES) {
             throw new IllegalArgumentException("reasonCodesByEngine exceeds supported engine count");
         }
         Map<String, List<String>> copy = new LinkedHashMap<>();
         int previousEngineOrder = -1;
         for (Map.Entry<String, List<String>> entry : source.entrySet()) {
             String engineId = entry.getKey();
-            int engineOrder = FraudEngineIdentityContract.orderOf(contractVersion, engineId);
+            int engineOrder = FraudEngineIdentityContract.orderOf(engineId);
             List<String> engineReasonCodes = entry.getValue();
             if (engineOrder == Integer.MAX_VALUE
                     || engineOrder <= previousEngineOrder
@@ -163,10 +146,10 @@ final class EngineIntelligenceFeedbackDatasetSafety {
             }
             for (String reasonCode : engineReasonCodes) {
                 if (reasonCode == null
-                        || !EngineIntelligenceReasonCodePolicy.isAllowedForEngine(contractVersion, engineId, reasonCode)) {
+                        || !EngineIntelligenceReasonCodePolicy.isAllowedForEngine(engineId, reasonCode)) {
                     throw new IllegalArgumentException("reasonCodesByEngine contains an unowned reason code");
                 }
-                requireCanonicalReasonCode(reasonCode, "reasonCodesByEngine", contractVersion);
+                requireCanonicalReasonCode(reasonCode, "reasonCodesByEngine");
             }
             copy.put(engineId, List.copyOf(engineReasonCodes));
             previousEngineOrder = engineOrder;

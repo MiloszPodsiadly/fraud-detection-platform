@@ -31,6 +31,9 @@ public class EngineIntelligenceMongoConversionsConfiguration {
 
         @Override
         public EngineIntelligenceSummary convert(Document source) {
+            if (source.containsKey("contractVersion")) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_MONGO_LEGACY_VERSION_FIELD_UNSUPPORTED");
+            }
             Object generatedAt = source.get("generatedAt");
             String generatedAtText = switch (generatedAt) {
                 case String text -> text;
@@ -39,7 +42,6 @@ public class EngineIntelligenceMongoConversionsConfiguration {
                 default -> throw new IllegalArgumentException("ENGINE_INTELLIGENCE_GENERATED_AT_INVALID");
             };
             return EngineIntelligenceSummary.fromJson(
-                    source.get("contractVersion"),
                     generatedAtText,
                     source.get("engines"),
                     source.get("comparison"),

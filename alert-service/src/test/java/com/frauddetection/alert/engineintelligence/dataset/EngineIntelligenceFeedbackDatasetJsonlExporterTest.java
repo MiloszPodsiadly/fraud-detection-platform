@@ -335,7 +335,6 @@ class EngineIntelligenceFeedbackDatasetJsonlExporterTest {
                 List.of(),
                 null,
                 null,
-                null,
                 null
         );
     }

@@ -80,11 +80,17 @@ class EngineIntelligenceReadControllerSerializationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.available").value(true))
                 .andExpect(jsonPath("$.transactionId").value("txn-full"))
-                .andExpect(jsonPath("$.contractVersion").value(2))
+                .andExpect(jsonPath("$.contractVersion").doesNotExist())
                 .andExpect(jsonPath("$.comparison.agreementStatus").value("PARTIAL"))
                 .andExpect(jsonPath("$.comparison.riskMismatchStatus").value("NOT_COMPARABLE"))
                 .andExpect(jsonPath("$.comparison.scoreDeltaBucket").value("UNAVAILABLE"))
-                .andExpect(jsonPath("$.engines.length()").value(2))
+                .andExpect(jsonPath("$.engines.length()").value(6))
+                .andExpect(jsonPath("$.engines[0].engineId").value("rules.primary"))
+                .andExpect(jsonPath("$.engines[1].engineId").value("ml.python.primary"))
+                .andExpect(jsonPath("$.engines[2].engineId").value("velocity.primary"))
+                .andExpect(jsonPath("$.engines[3].engineId").value("device.primary"))
+                .andExpect(jsonPath("$.engines[4].engineId").value("merchant.primary"))
+                .andExpect(jsonPath("$.engines[5].engineId").value("graph.primary"))
                 .andExpect(jsonPath("$.diagnosticSignals.length()").value(2))
                 .andExpect(jsonPath("$.warnings.length()").value(2))
                 .andExpect(jsonPath("$.engines[1].status").value("TIMEOUT"))
@@ -106,15 +112,15 @@ class EngineIntelligenceReadControllerSerializationTest {
     }
 
     @Test
-    void apiReturnsExpandedCandidatesAsUncalibratedDiagnosticsWithoutInternalEvidence() throws Exception {
+    void apiReturnsCandidateDiagnosticsWithoutInternalEvidence() throws Exception {
         when(scoredTransactionRepository.findById("txn-expanded"))
                 .thenReturn(Optional.of(authoritativeOccurrence("txn-expanded", "event-expanded")));
-        when(projectionRepository.findById("txn-expanded")).thenReturn(Optional.of(expandedCandidateProjection()));
+        when(projectionRepository.findById("txn-expanded")).thenReturn(Optional.of(candidateProjection()));
 
         String response = mockMvc.perform(get("/api/v1/transactions/scored/txn-expanded/engine-intelligence"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.available").value(true))
-                .andExpect(jsonPath("$.contractVersion").value(3))
+                .andExpect(jsonPath("$.contractVersion").doesNotExist())
                 .andExpect(jsonPath("$.engines.length()").value(6))
                 .andExpect(jsonPath("$.engines[4].engineId").value("merchant.primary"))
                 .andExpect(jsonPath("$.engines[4].status").value("DEGRADED"))
@@ -126,7 +132,6 @@ class EngineIntelligenceReadControllerSerializationTest {
                 .andExpect(jsonPath("$.diagnosticSignals[0].signalCategory").value("DIAGNOSTIC_SIGNAL"))
                 .andExpect(jsonPath("$.diagnosticSignals[0].riskLevel").doesNotExist())
                 .andExpect(jsonPath("$.diagnosticSignals[0].scoreBucket").value("UNAVAILABLE"))
-                .andExpect(jsonPath("$.engines[4].contractVersion").doesNotExist())
                 .andReturn()
                 .getResponse()
                 .getContentAsString();
@@ -160,7 +165,6 @@ class EngineIntelligenceReadControllerSerializationTest {
         return new EngineIntelligenceProjection(
                 "txn-full",
                 new ScoringOccurrenceOwnership("event-full", GENERATED_AT, SOURCE_EVENT_FINGERPRINT),
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
                 EngineIntelligenceComparisonType.RULES_VS_ML,
                 List.of("rules.primary", "ml.python.primary"),
@@ -183,7 +187,11 @@ class EngineIntelligenceReadControllerSerializationTest {
                                 null,
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_TIMEOUT")
-                        )
+                        ),
+                        skippedEngine("velocity.primary", FraudEngineType.VELOCITY),
+                        skippedEngine("device.primary", FraudEngineType.DEVICE_RISK),
+                        skippedEngine("merchant.primary", FraudEngineType.MERCHANT_RISK),
+                        skippedEngine("graph.primary", FraudEngineType.GRAPH_RISK)
                 ),
                 List.of(
                         new EngineIntelligenceDiagnosticSignalProjection(
@@ -218,7 +226,6 @@ class EngineIntelligenceReadControllerSerializationTest {
         return new EngineIntelligenceProjection(
                 "txn-corrupted",
                 new ScoringOccurrenceOwnership("event-corrupted", GENERATED_AT, SOURCE_EVENT_FINGERPRINT),
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
                 null,
                 null,
@@ -240,11 +247,10 @@ class EngineIntelligenceReadControllerSerializationTest {
         );
     }
 
-    private EngineIntelligenceProjection expandedCandidateProjection() {
+    private EngineIntelligenceProjection candidateProjection() {
         return new EngineIntelligenceProjection(
                 "txn-expanded",
                 new ScoringOccurrenceOwnership("event-expanded", GENERATED_AT, SOURCE_EVENT_FINGERPRINT),
-                3,
                 GENERATED_AT,
                 EngineIntelligenceComparisonType.RULES_VS_ML,
                 List.of("rules.primary", "ml.python.primary"),
@@ -264,7 +270,7 @@ class EngineIntelligenceReadControllerSerializationTest {
                                 List.of("RAPID_PLN_20K_BURST")),
                         new EngineIntelligenceEngineProjection("device.primary", FraudEngineType.DEVICE_RISK,
                                 FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of("DEVICE_SCORE_NOT_CALIBRATED")),
+                                List.of()),
                         new EngineIntelligenceEngineProjection("merchant.primary", FraudEngineType.MERCHANT_RISK,
                                 FraudEngineStatus.DEGRADED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_FIRST_OBSERVED_IN_WINDOW")),
@@ -283,6 +289,17 @@ class EngineIntelligenceReadControllerSerializationTest {
                 List.of(),
                 GENERATED_AT,
                 GENERATED_AT
+        );
+    }
+
+    private EngineIntelligenceEngineProjection skippedEngine(String engineId, FraudEngineType engineType) {
+        return new EngineIntelligenceEngineProjection(
+                engineId,
+                engineType,
+                FraudEngineStatus.SKIPPED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of()
         );
     }
 

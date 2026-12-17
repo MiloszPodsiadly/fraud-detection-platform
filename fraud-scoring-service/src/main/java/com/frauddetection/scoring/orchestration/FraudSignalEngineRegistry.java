@@ -65,6 +65,10 @@ public final class FraudSignalEngineRegistry {
         return engines;
     }
 
+    List<String> registeredEngineIds() {
+        return engines.stream().map(engine -> engine.descriptor().engineId()).toList();
+    }
+
     private FraudEngineDescriptor descriptorFor(FraudSignalEngine engine) {
         FraudEngineDescriptor descriptor;
         try {

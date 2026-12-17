@@ -88,8 +88,7 @@ class EngineIntelligenceProjectionMapperTest {
     void minimalEngineIntelligenceMapsToProjection() {
         EngineIntelligenceProjection projection = mapped(EngineIntelligenceProjectionTestFixtures.minimalSummary());
 
-        assertThat(projection.getContractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
-        assertThat(projection.getEngineCount()).isEqualTo(2);
+        assertThat(projection.getEngineCount()).isEqualTo(6);
         assertThat(projection.getDiagnosticSignalCount()).isZero();
         assertThat(projection.getWarningCount()).isZero();
     }
@@ -98,7 +97,7 @@ class EngineIntelligenceProjectionMapperTest {
     void fullBoundedEngineIntelligenceMapsToProjection() {
         EngineIntelligenceProjection projection = mapped(EngineIntelligenceProjectionTestFixtures.fullSummary());
 
-        assertThat(projection.getEngines()).hasSize(2);
+        assertThat(projection.getEngines()).hasSize(6);
         assertThat(projection.getDiagnosticSignals()).hasSize(2);
         assertThat(projection.getWarnings()).hasSize(2);
     }
@@ -119,13 +118,21 @@ class EngineIntelligenceProjectionMapperTest {
     }
 
     @Test
-    void unsupportedContractVersionUsesTypedOmissionReason() {
+    void incompleteCanonicalEngineInventoryUsesTypedOmissionReason() {
         EngineIntelligenceSummary summary = summaryMock();
-        when(summary.contractVersion()).thenReturn(1);
+        EngineIntelligenceEngineResult rules = new EngineIntelligenceEngineResult(
+                "rules.primary",
+                FraudEngineType.RULES,
+                FraudEngineStatus.AVAILABLE,
+                RiskLevel.HIGH,
+                EngineIntelligenceScoreBucket.HIGH,
+                List.of("HIGH_VELOCITY")
+        );
+        when(summary.engines()).thenReturn(List.of(rules, EngineIntelligenceProjectionTestFixtures.timeoutMl()));
 
         assertOmitted(
                 mapper.map("txn-1", EngineIntelligenceProjectionTestFixtures.occurrence(), summary, null),
-                EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_UNSUPPORTED_CONTRACT_VERSION
+                EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_INVALID_SHAPE
         );
     }
 
@@ -157,7 +164,7 @@ class EngineIntelligenceProjectionMapperTest {
         when(engine.riskLevel()).thenReturn(RiskLevel.HIGH);
         when(engine.scoreBucket()).thenReturn(EngineIntelligenceScoreBucket.HIGH);
         when(engine.reasonCodes()).thenReturn(List.of("NOT_ALLOWLISTED"));
-        when(summary.engines()).thenReturn(List.of(engine));
+        when(summary.engines()).thenReturn(canonicalEnginesWithRules(engine));
 
         assertOmitted(
                 mapper.map("txn-1", EngineIntelligenceProjectionTestFixtures.occurrence(), summary, null),
@@ -175,7 +182,7 @@ class EngineIntelligenceProjectionMapperTest {
         when(engine.riskLevel()).thenReturn(RiskLevel.HIGH);
         when(engine.scoreBucket()).thenReturn(EngineIntelligenceScoreBucket.HIGH);
         when(engine.reasonCodes()).thenReturn(List.of("rawPayload"));
-        when(summary.engines()).thenReturn(List.of(engine));
+        when(summary.engines()).thenReturn(canonicalEnginesWithRules(engine));
 
         assertOmitted(
                 mapper.map("txn-1", EngineIntelligenceProjectionTestFixtures.occurrence(), summary, null),
@@ -234,6 +241,21 @@ class EngineIntelligenceProjectionMapperTest {
                 .doesNotContain("getMessage()", "classify(");
     }
 
+    private List<EngineIntelligenceEngineResult> canonicalEnginesWithRules(EngineIntelligenceEngineResult rules) {
+        return List.of(
+                rules,
+                EngineIntelligenceProjectionTestFixtures.timeoutMl(),
+                new EngineIntelligenceEngineResult("velocity.primary", FraudEngineType.VELOCITY,
+                        FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                new EngineIntelligenceEngineResult("device.primary", FraudEngineType.DEVICE_RISK,
+                        FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                new EngineIntelligenceEngineResult("merchant.primary", FraudEngineType.MERCHANT_RISK,
+                        FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                new EngineIntelligenceEngineResult("graph.primary", FraudEngineType.GRAPH_RISK,
+                        FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of())
+        );
+    }
+
     private EngineIntelligenceProjection mapped(EngineIntelligenceSummary summary) {
         return mapper.map(
                 "txn-1",
@@ -245,7 +267,6 @@ class EngineIntelligenceProjectionMapperTest {
 
     private EngineIntelligenceSummary summaryMock() {
         EngineIntelligenceSummary source = mock(EngineIntelligenceSummary.class);
-        when(source.contractVersion()).thenReturn(EngineIntelligenceSummary.CONTRACT_VERSION);
         when(source.generatedAt()).thenReturn(EngineIntelligenceProjectionTestFixtures.GENERATED_AT);
         when(source.engines()).thenReturn(List.of());
         when(source.comparison()).thenReturn(EngineIntelligenceProjectionTestFixtures.comparison(

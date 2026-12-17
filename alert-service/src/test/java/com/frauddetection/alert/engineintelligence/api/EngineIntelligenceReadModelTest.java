@@ -25,7 +25,6 @@ class EngineIntelligenceReadModelTest {
     void projectedNullListsBecomeEmptyLists() {
         EngineIntelligenceReadModel response = EngineIntelligenceReadModel.projected(
                 "txn-null-lists",
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-02T13:00:00Z"),
                 null,
                 null,
@@ -86,7 +85,6 @@ class EngineIntelligenceReadModelTest {
 
         EngineIntelligenceReadModel response = EngineIntelligenceReadModel.projected(
                 "txn-copied-lists",
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-02T13:00:00Z"),
                 null,
                 engines,
@@ -105,7 +103,6 @@ class EngineIntelligenceReadModelTest {
         EngineIntelligenceEngineReadModel engine = engine(List.of("HIGH_VELOCITY"));
         EngineIntelligenceReadModel response = EngineIntelligenceReadModel.projected(
                 "txn-immutable-lists",
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-02T13:00:00Z"),
                 null,
                 List.of(engine),

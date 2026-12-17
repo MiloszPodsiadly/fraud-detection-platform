@@ -961,6 +961,12 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
   if (!engineIntelligenceContract.isPlainObject(response)) {
     return unavailableEngineIntelligence(fallbackTransactionId);
   }
+  if (!engineIntelligenceContract.hasOnlyKnownKeys(response, [
+    "transactionId", "available", "reason", "generatedAt", "comparison", "engineCount",
+    "diagnosticSignalCount", "warningCount", "engines", "diagnosticSignals", "warnings"
+  ])) {
+    return unavailableEngineIntelligence(fallbackTransactionId);
+  }
 
   const transactionId = safeRenderableString(response.transactionId) || fallbackTransactionId;
   if (!isValidEngineIntelligenceTransactionId(transactionId)) {
@@ -976,7 +982,6 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
   }
 
   if (!engineIntelligenceContract.isWithinEngineIntelligenceSerializedByteLimit({
-    contractVersion: response.contractVersion,
     generatedAt: response.generatedAt,
     engines: response.engines,
     comparison: response.comparison,
@@ -988,19 +993,21 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
 
   if (
     response.available !== true
-    || !engineIntelligenceContract.isSupportedEngineIntelligenceVersion(response.contractVersion)
     || !engineIntelligenceContract.isCanonicalUtcTimestamp(response.generatedAt)
+    || !Number.isInteger(response.engineCount)
+    || response.engineCount !== engineIntelligenceContract.MAX_ENGINE_INTELLIGENCE_ENGINES
+    || !Number.isInteger(response.diagnosticSignalCount)
+    || !Number.isInteger(response.warningCount)
   ) {
     return unavailableEngineIntelligence(transactionId);
   }
-  const contractVersion = response.contractVersion;
   const comparisonResult = normalizeEngineComparison(response.comparison);
   if (!comparisonResult) {
     return unavailableEngineIntelligence(transactionId);
   }
 
-  const engineResults = normalizeEngineResults(response.engines, contractVersion);
-  const diagnosticSignalResults = normalizeDiagnosticSignals(response.diagnosticSignals, contractVersion);
+  const engineResults = normalizeEngineResults(response.engines);
+  const diagnosticSignalResults = normalizeDiagnosticSignals(response.diagnosticSignals);
   const warningResults = normalizeEngineWarnings(response.warnings);
   if (!engineResults || !diagnosticSignalResults || !warningResults) {
     return unavailableEngineIntelligence(transactionId);
@@ -1009,16 +1016,18 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
   const engines = engineResults.normalized;
   const diagnosticSignals = diagnosticSignalResults.normalized;
   const warnings = warningResults.normalized;
+  if (response.diagnosticSignalCount !== diagnosticSignals.length || response.warningCount !== warnings.length) {
+    return unavailableEngineIntelligence(transactionId);
+  }
   if (!engineIntelligenceContract.isComparisonCoherent(comparisonResult.source, engineResults.source)
     || !engineIntelligenceContract.areDiagnosticSignalsCoherent(
-      diagnosticSignalResults.source, engineResults.source, contractVersion
+      diagnosticSignalResults.source, engineResults.source
     )) {
     return unavailableEngineIntelligence(transactionId);
   }
   const derivedStatus = engineIntelligenceContract.deriveEngineIntelligenceResponseStatus(
     engineResults.source,
-    warningResults.source,
-    contractVersion
+    warningResults.source
   );
   if (response.status !== undefined && response.status !== derivedStatus) {
     return unavailableEngineIntelligence(transactionId);
@@ -1028,7 +1037,6 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
     state: "available",
     available: true,
     transactionId,
-    contractVersion,
     generatedAt: response.generatedAt,
     comparison,
     engineCount: engines.length,
@@ -1066,21 +1074,21 @@ function normalizeEngineComparison(value: unknown): { normalized: EngineComparis
   return normalized ? { normalized, source: value } : null;
 }
 
-function normalizeEngineResults(values: unknown, contractVersion: number) {
+function normalizeEngineResults(values: unknown) {
   if (!Array.isArray(values)) {
     return null;
   }
-  if (values.length > engineIntelligenceContract.maxEngineCountForVersion(contractVersion)) {
+  if (values.length !== engineIntelligenceContract.MAX_ENGINE_INTELLIGENCE_ENGINES) {
     return null;
   }
-  if (!engineIntelligenceContract.hasRequiredRulesMlEngineSet(values, contractVersion)) {
+  if (!engineIntelligenceContract.hasRequiredRulesMlEngineSet(values)) {
     return null;
   }
   const normalized = [];
   const source: EngineResult[] = [];
   const entries: unknown[] = values;
   for (const value of entries) {
-    if (!engineIntelligenceContract.isEngineShape(value, contractVersion)) {
+    if (!engineIntelligenceContract.isEngineShape(value)) {
       return null;
     }
     const reasonCodes = normalizeReasonCodes(value.reasonCodes);
@@ -1102,7 +1110,7 @@ function normalizeEngineResults(values: unknown, contractVersion: number) {
   return { normalized, source };
 }
 
-function normalizeDiagnosticSignals(values: unknown, contractVersion: number) {
+function normalizeDiagnosticSignals(values: unknown) {
   if (!Array.isArray(values)) {
     return null;
   }
@@ -1113,7 +1121,7 @@ function normalizeDiagnosticSignals(values: unknown, contractVersion: number) {
   const source: EngineDiagnosticSignal[] = [];
   const entries: unknown[] = values;
   for (const value of entries) {
-    if (!engineIntelligenceContract.isDiagnosticSignalShape(value, contractVersion)) {
+    if (!engineIntelligenceContract.isDiagnosticSignalShape(value)) {
       return null;
     }
     const reasonCode = safeRenderableString(value.reasonCode);

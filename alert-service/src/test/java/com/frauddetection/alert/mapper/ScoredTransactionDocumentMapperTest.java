@@ -200,7 +200,6 @@ class ScoredTransactionDocumentMapperTest {
 
     private EngineIntelligenceSummary unavailableMlSummary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-01-01T00:00:01Z"),
                 List.of(
                         new EngineIntelligenceEngineResult(

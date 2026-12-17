@@ -47,7 +47,6 @@ class EngineIntelligenceResponseMapperTest {
 
         assertThat(notProjected.available()).isFalse();
         assertThat(response.status()).isEqualTo(EngineIntelligenceResponseStatus.ABSENT);
-        assertThat(response.contractVersion()).isNull();
         assertThat(response.generatedAt()).isNull();
         assertThat(response.comparison()).isNull();
         assertThat(response.engines()).isEmpty();
@@ -65,84 +64,43 @@ class EngineIntelligenceResponseMapperTest {
         ));
 
         assertThat(response.status()).isEqualTo(EngineIntelligenceResponseStatus.AVAILABLE);
-        assertThat(response.contractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
         assertThat(response.comparison().agreementStatus()).isEqualTo(EngineIntelligenceAgreementStatus.AGREEMENT);
-        assertThat(response.engines()).extracting("engineId").containsExactly("rules.primary", "ml.python.primary");
+        assertThat(response.engines()).extracting("engineId").containsExactly(
+                "rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary");
         assertThat(response.engines()).extracting("status")
-                .containsExactly(EngineIntelligenceEngineStatusResponse.AVAILABLE, EngineIntelligenceEngineStatusResponse.AVAILABLE);
+                .containsExactly(EngineIntelligenceEngineStatusResponse.AVAILABLE, EngineIntelligenceEngineStatusResponse.AVAILABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE, EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE);
         assertThat(response.diagnosticSignals()).hasSize(1);
         assertThat(response.warnings()).isEmpty();
     }
 
     @Test
-    void mapsExpandedProjectionWithoutRelabelingItAsVersionTwoOrExposingChildVersions() throws Exception {
-        int expandedVersion = com.frauddetection.common.events.engine.FraudEngineIdentityContract
-                .EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
-        Instant generatedAt = Instant.parse("2026-06-18T10:00:00Z");
-        EngineIntelligenceReadModel expanded = EngineIntelligenceReadModel.projected(
-                "txn-expanded",
-                expandedVersion,
-                generatedAt,
-                new EngineIntelligenceComparisonReadModel(
-                        com.frauddetection.common.events.intelligence.EngineIntelligenceComparisonType.RULES_VS_ML,
-                        List.of("rules.primary", "ml.python.primary"),
-                        EngineIntelligenceAgreementStatus.DISAGREEMENT,
-                        EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
-                        EngineIntelligenceScoreDeltaBucket.LARGE
-                ),
-                List.of(
-                        new EngineIntelligenceEngineReadModel("rules.primary", FraudEngineType.RULES,
-                                FraudEngineStatus.AVAILABLE, RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH,
-                                List.of("HIGH_VELOCITY"), null, expandedVersion),
-                        new EngineIntelligenceEngineReadModel("ml.python.primary", FraudEngineType.ML_MODEL,
-                                FraudEngineStatus.AVAILABLE, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW,
-                                List.of("LOW_MODEL_RISK"), new com.frauddetection.common.events.intelligence.MlModelIdentity(
-                                "python-logistic-fraud-model", "2026-06-18", "feature-contract-2026-06"), expandedVersion),
-                        new EngineIntelligenceEngineReadModel("merchant.primary", FraudEngineType.MERCHANT_RISK,
-                                FraudEngineStatus.DEGRADED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of("MERCHANT_FIRST_OBSERVED_IN_WINDOW"), null, expandedVersion),
-                        new EngineIntelligenceEngineReadModel("graph.primary", FraudEngineType.GRAPH_RISK,
-                                FraudEngineStatus.UNAVAILABLE, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of("GRAPH_PROVIDER_NOT_CONFIGURED"), null, expandedVersion)
-                ),
-                List.of(
-                        new EngineIntelligenceDiagnosticSignalReadModel("merchant.primary", FraudEngineType.MERCHANT_RISK,
-                                FraudEngineStatus.DEGRADED, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
-                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "MERCHANT_FIRST_OBSERVED_IN_WINDOW", expandedVersion),
-                        new EngineIntelligenceDiagnosticSignalReadModel("graph.primary", FraudEngineType.GRAPH_RISK,
-                                FraudEngineStatus.UNAVAILABLE, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
-                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "GRAPH_PROVIDER_NOT_CONFIGURED", expandedVersion)
-                ),
+    void mapsCanonicalSixSlotProjectionWithoutContractVersion() throws Exception {
+        EngineIntelligenceResponse response = mapper.toResponse(readModel(
+                FraudEngineStatus.AVAILABLE,
+                FraudEngineStatus.AVAILABLE,
+                EngineIntelligenceAgreementStatus.AGREEMENT,
                 List.of()
-        );
-
-        EngineIntelligenceResponse response = mapper.toResponse(expanded);
+        ));
         String json = objectMapper.writeValueAsString(response);
 
-        assertThat(response.status()).isEqualTo(EngineIntelligenceResponseStatus.DEGRADED);
-        assertThat(response.contractVersion()).isEqualTo(expandedVersion);
+        assertThat(response.status()).isEqualTo(EngineIntelligenceResponseStatus.AVAILABLE);
         assertThat(response.engines()).extracting("engineId")
-                .containsExactly("rules.primary", "ml.python.primary", "merchant.primary", "graph.primary");
-        assertThat(response.engines()).filteredOn(engine -> engine.engineId().equals("merchant.primary"))
-                .singleElement().satisfies(engine -> {
-                    assertThat(engine.riskLevel()).isNull();
-                    assertThat(engine.scoreBucket()).isEqualTo(EngineIntelligenceScoreBucket.UNAVAILABLE);
-                    assertThat(engine.modelIdentity()).isNull();
-                });
-        assertThat(json).contains("\"contractVersion\":3", "MERCHANT_FIRST_OBSERVED_IN_WINDOW", "GRAPH_PROVIDER_NOT_CONFIGURED")
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary");
+        assertThat(json).doesNotContain("contractVersion")
                 .doesNotContain("sourceEvidence", "graphWitness", "merchantIdentity", "customerIdentity", "authorityData")
-                .doesNotContain("\"contractVersion\":3,\"engineId\"");
+                .contains("\"engineId\":\"graph.primary\"");
     }
 
     @Test
-    void responseRejectsChildrenValidatedForAnotherContractVersion() {
+    void responseRejectsIncompleteCanonicalEngineInventory() {
         EngineIntelligenceEngineResponse legacyEngine = new EngineIntelligenceEngineResponse(
                 "rules.primary", FraudEngineType.RULES, EngineIntelligenceEngineStatusResponse.AVAILABLE,
                 RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH, List.of("HIGH_VELOCITY")
         );
         assertThatThrownBy(() -> new EngineIntelligenceResponse(
                 EngineIntelligenceResponseStatus.DEGRADED,
-                com.frauddetection.common.events.engine.FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION,
                 Instant.parse("2026-06-18T10:00:00Z"),
                 new EngineIntelligenceComparisonResponse(
                         com.frauddetection.common.events.intelligence.EngineIntelligenceComparisonType.RULES_VS_ML,
@@ -153,7 +111,7 @@ class EngineIntelligenceResponseMapperTest {
                 ),
                 List.of(legacyEngine), List.of(), List.of()
         )).isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("ENGINE_INTELLIGENCE_RESPONSE_CHILD_VERSION_MISMATCH");
+                .hasMessage("ENGINE_INTELLIGENCE_REQUIRED_ENGINES_MISSING");
     }
 
     @Test
@@ -318,13 +276,12 @@ class EngineIntelligenceResponseMapperTest {
     }
 
     @Test
-    void absentAndUnavailableResponsesSerializeExplicitNullFields() throws Exception {
+    void absentAndUnavailableResponsesSerializeExplicitNullFieldsWithoutContractVersion() throws Exception {
         String absent = objectMapper.writeValueAsString(EngineIntelligenceResponse.absent());
         String unavailable = objectMapper.writeValueAsString(EngineIntelligenceResponse.unavailable());
 
         assertThat(absent).contains(
                 "\"status\":\"ABSENT\"",
-                "\"contractVersion\":null",
                 "\"generatedAt\":null",
                 "\"comparison\":null",
                 "\"engines\":[]",
@@ -333,7 +290,6 @@ class EngineIntelligenceResponseMapperTest {
         );
         assertThat(unavailable).contains(
                 "\"status\":\"UNAVAILABLE\"",
-                "\"contractVersion\":null",
                 "\"generatedAt\":null",
                 "\"comparison\":null",
                 "\"engines\":[]",
@@ -346,14 +302,14 @@ class EngineIntelligenceResponseMapperTest {
     void mapsMaximumCanonicalProjectionArraysWithinOpenApiBounds() {
         EngineIntelligenceResponse response = mapper.toResponse(readModelWithManyValues());
 
-        assertThat(response.engines()).hasSize(4);
+        assertThat(response.engines()).hasSize(6);
         assertThat(response.engines().getFirst().reasonCodes()).hasSize(5);
         assertThat(response.diagnosticSignals()).hasSize(5);
         assertThat(response.warnings()).hasSize(10);
     }
 
     @Test
-    void mapsSharedThreeEngineGoldenFixtureToPublicResponse() throws Exception {
+    void mapsSharedCanonicalSixEngineGoldenFixtureToPublicResponse() throws Exception {
         EngineIntelligenceSummary summary = objectMapper.readValue(
                 Files.readString(goldenFixturePath()),
                 EngineIntelligenceSummary.class
@@ -363,7 +319,8 @@ class EngineIntelligenceResponseMapperTest {
 
         assertThat(response.status()).isEqualTo(EngineIntelligenceResponseStatus.AVAILABLE);
         assertThat(response.engines()).extracting("engineId")
-                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary");
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
         assertThat(response.diagnosticSignals()).extracting("engineId")
                 .containsExactly("velocity.primary", "velocity.primary", "rules.primary", "ml.python.primary");
         assertThat(response.warnings()).isEmpty();
@@ -383,26 +340,12 @@ class EngineIntelligenceResponseMapperTest {
                 EngineIntelligenceAgreementStatus.REQUIRED_ENGINE_NOT_COMPARABLE,
                 List.of()
         ));
-        EngineIntelligenceResponse emptyEngines = mapper.toResponse(EngineIntelligenceReadModel.projected(
-                "txn-empty",
-                EngineIntelligenceSummary.CONTRACT_VERSION,
-                Instant.parse("2026-06-18T10:00:00Z"),
-                new EngineIntelligenceComparisonReadModel(
-                        EngineIntelligenceComparisonType.RULES_VS_ML,
-                        List.of("rules.primary", "ml.python.primary"),
-                        EngineIntelligenceAgreementStatus.INSUFFICIENT_DATA,
-                        EngineIntelligenceRiskMismatchStatus.NOT_COMPARABLE,
-                        EngineIntelligenceScoreDeltaBucket.UNAVAILABLE
-                ),
-                List.of(),
-                List.of(),
-                List.of()
-        ));
+        EngineIntelligenceResponse absent = mapper.toResponse(EngineIntelligenceReadModel.notProjected("txn-empty"));
 
         assertThat(warning.status()).isEqualTo(EngineIntelligenceResponseStatus.DEGRADED);
         assertThat(fallback.status()).isEqualTo(EngineIntelligenceResponseStatus.DEGRADED);
         assertThat(fallback.engines()).extracting("status").contains(EngineIntelligenceEngineStatusResponse.DEGRADED);
-        assertThat(emptyEngines.status()).isEqualTo(EngineIntelligenceResponseStatus.UNAVAILABLE);
+        assertThat(absent.status()).isEqualTo(EngineIntelligenceResponseStatus.ABSENT);
     }
 
     @Test
@@ -511,7 +454,6 @@ class EngineIntelligenceResponseMapperTest {
     ) {
         return EngineIntelligenceReadModel.projected(
                 "txn-1",
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-18T10:00:00Z"),
                 new EngineIntelligenceComparisonReadModel(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
@@ -522,7 +464,11 @@ class EngineIntelligenceResponseMapperTest {
                 ),
                 List.of(
                         engine("rules.primary", FraudEngineType.RULES, rulesStatus, reasonCodesFor(FraudEngineType.RULES, rulesStatus)),
-                        engine("ml.python.primary", FraudEngineType.ML_MODEL, mlStatus, reasonCodesFor(FraudEngineType.ML_MODEL, mlStatus))
+                        engine("ml.python.primary", FraudEngineType.ML_MODEL, mlStatus, reasonCodesFor(FraudEngineType.ML_MODEL, mlStatus)),
+                        engine("velocity.primary", FraudEngineType.VELOCITY, FraudEngineStatus.SKIPPED, List.of()),
+                        engine("device.primary", FraudEngineType.DEVICE_RISK, FraudEngineStatus.SKIPPED, List.of()),
+                        engine("merchant.primary", FraudEngineType.MERCHANT_RISK, FraudEngineStatus.SKIPPED, List.of()),
+                        engine("graph.primary", FraudEngineType.GRAPH_RISK, FraudEngineStatus.SKIPPED, List.of())
                 ),
                 diagnosticSignals(rulesStatus),
                 warnings
@@ -530,6 +476,9 @@ class EngineIntelligenceResponseMapperTest {
     }
 
     private List<EngineIntelligenceDiagnosticSignalReadModel> diagnosticSignals(FraudEngineStatus rulesStatus) {
+        if (rulesStatus == FraudEngineStatus.SKIPPED) {
+            return List.of();
+        }
         if (rulesStatus == FraudEngineStatus.AVAILABLE) {
             return List.of(new EngineIntelligenceDiagnosticSignalReadModel(
                     "rules.primary",
@@ -553,6 +502,9 @@ class EngineIntelligenceResponseMapperTest {
     }
 
     private List<String> reasonCodesFor(FraudEngineType engineType, FraudEngineStatus status) {
+        if (status == FraudEngineStatus.SKIPPED) {
+            return List.of();
+        }
         if (status == FraudEngineStatus.AVAILABLE) {
             return switch (engineType) {
                 case ML_MODEL -> List.of("ML_MODEL_SIGNAL");
@@ -579,6 +531,8 @@ class EngineIntelligenceResponseMapperTest {
                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                 List.of("DEVICE_SCORE_NOT_CALIBRATED")
         ));
+        engines.add(engine("merchant.primary", FraudEngineType.MERCHANT_RISK, FraudEngineStatus.SKIPPED, List.of()));
+        engines.add(engine("graph.primary", FraudEngineType.GRAPH_RISK, FraudEngineStatus.SKIPPED, List.of()));
         List<EngineIntelligenceDiagnosticSignalReadModel> diagnosticSignals = java.util.stream.IntStream.range(0, 5)
                 .mapToObj(index -> new EngineIntelligenceDiagnosticSignalReadModel(
                         "rules.primary",
@@ -598,7 +552,6 @@ class EngineIntelligenceResponseMapperTest {
                 .toList();
         return EngineIntelligenceReadModel.projected(
                 "txn-many",
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-18T10:00:00Z"),
                 new EngineIntelligenceComparisonReadModel(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
@@ -619,7 +572,6 @@ class EngineIntelligenceResponseMapperTest {
     ) {
         return EngineIntelligenceReadModel.projected(
                 "txn-velocity",
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-18T10:00:00Z"),
                 new EngineIntelligenceComparisonReadModel(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
@@ -631,7 +583,10 @@ class EngineIntelligenceResponseMapperTest {
                 List.of(
                         engine("rules.primary", FraudEngineType.RULES, FraudEngineStatus.AVAILABLE, List.of("HIGH_VELOCITY")),
                         engine("ml.python.primary", FraudEngineType.ML_MODEL, FraudEngineStatus.AVAILABLE, List.of("ML_MODEL_SIGNAL")),
-                        engine("velocity.primary", FraudEngineType.VELOCITY, velocityStatus, reasonCodesFor(FraudEngineType.VELOCITY, velocityStatus))
+                        engine("velocity.primary", FraudEngineType.VELOCITY, velocityStatus, reasonCodesFor(FraudEngineType.VELOCITY, velocityStatus)),
+                        engine("device.primary", FraudEngineType.DEVICE_RISK, FraudEngineStatus.SKIPPED, List.of()),
+                        engine("merchant.primary", FraudEngineType.MERCHANT_RISK, FraudEngineStatus.SKIPPED, List.of()),
+                        engine("graph.primary", FraudEngineType.GRAPH_RISK, FraudEngineStatus.SKIPPED, List.of())
                 ),
                 List.of(new EngineIntelligenceDiagnosticSignalReadModel(
                         "rules.primary",
@@ -652,7 +607,6 @@ class EngineIntelligenceResponseMapperTest {
     ) {
         assertThatThrownBy(() -> new EngineIntelligenceResponse(
                 status,
-                source.contractVersion(),
                 source.generatedAt(),
                 source.comparison(),
                 source.engines(),
@@ -664,7 +618,6 @@ class EngineIntelligenceResponseMapperTest {
     private EngineIntelligenceReadModel readModelFrom(EngineIntelligenceSummary summary) {
         return EngineIntelligenceReadModel.projected(
                 "txn-golden",
-                summary.contractVersion(),
                 summary.generatedAt(),
                 new EngineIntelligenceComparisonReadModel(
                         summary.comparison().comparisonType(),
@@ -702,7 +655,7 @@ class EngineIntelligenceResponseMapperTest {
     }
 
     private Path goldenFixturePath() {
-        return fixturePath("engine_intelligence_three_engine_golden.json");
+        return fixturePath("engine_intelligence_canonical_six_engine_golden.json");
     }
 
     private Path fixturePath(String fixtureName) {

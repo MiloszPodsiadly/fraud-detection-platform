@@ -654,8 +654,8 @@ describe("TransactionRiskIntelligencePanel", () => {
     expect(screen.getByText("Warnings are not operational instructions.")).toBeInTheDocument();
   });
 
-  it("renders shared three-engine golden fixture without deriving hidden fields", () => {
-    const golden = sharedEngineIntelligenceFixture("engine_intelligence_three_engine_golden.json");
+  it("renders shared canonical six-engine golden fixture without deriving hidden fields", () => {
+    const golden = sharedEngineIntelligenceFixture("engine_intelligence_canonical_six_engine_golden.json");
     useScoredTransactionDetail.mockReturnValue({
       detail: availableDetail({
         transactionId: "txn-golden-detail",
@@ -674,6 +674,9 @@ describe("TransactionRiskIntelligencePanel", () => {
     expect(within(engines).getByText("rules.primary")).toBeInTheDocument();
     expect(within(engines).getByText("ml.python.primary")).toBeInTheDocument();
     expect(within(engines).getByText("velocity.primary")).toBeInTheDocument();
+    expect(within(engines).getByText("device.primary")).toBeInTheDocument();
+    expect(within(engines).getByText("merchant.primary")).toBeInTheDocument();
+    expect(within(engines).getByText("graph.primary")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Projected Comparison" })).toHaveTextContent("RULES_VS_ML");
     expect(screen.queryByText("modelConfidence")).not.toBeInTheDocument();
   });

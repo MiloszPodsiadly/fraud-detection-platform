@@ -157,18 +157,25 @@ class EngineIntelligenceFullPathCompositionTest {
         assertThat(response.status()).isEqualTo(EngineIntelligenceResponseStatus.AVAILABLE);
         assertThat(response.warnings()).isEmpty();
         assertThat(response.engines()).extracting(engine -> engine.engineId())
-                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary");
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
         assertThat(response.engines()).extracting(engine -> engine.status())
                 .containsExactly(
                         EngineIntelligenceEngineStatusResponse.AVAILABLE,
                         EngineIntelligenceEngineStatusResponse.AVAILABLE,
-                        EngineIntelligenceEngineStatusResponse.AVAILABLE
+                        EngineIntelligenceEngineStatusResponse.AVAILABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE
                 );
         assertThat(response.engines()).extracting(engine -> engine.reasonCodes())
                 .containsExactly(
                         List.of("HIGH_VELOCITY"),
                         List.of("ML_MODEL_SIGNAL"),
-                        List.of("TRANSACTION_VELOCITY")
+                        List.of("TRANSACTION_VELOCITY"),
+                        List.of(),
+                        List.of(),
+                        List.of()
                 );
         assertThat(response.diagnosticSignals()).extracting(signal -> signal.engineId())
                 .contains(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID);
@@ -269,18 +276,32 @@ class EngineIntelligenceFullPathCompositionTest {
 
         assertThat(withoutVelocity.status()).isEqualTo(EngineIntelligenceResponseStatus.AVAILABLE);
         assertThat(withoutVelocity.engines()).extracting(engine -> engine.engineId())
-                .containsExactly("rules.primary", "ml.python.primary");
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
+        assertThat(withoutVelocity.engines()).extracting(engine -> engine.status())
+                .containsExactly(
+                        EngineIntelligenceEngineStatusResponse.AVAILABLE,
+                        EngineIntelligenceEngineStatusResponse.AVAILABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE
+                );
         assertThat(withoutVelocity.diagnosticSignals()).extracting(signal -> signal.engineId())
                 .doesNotContain("velocity.primary");
 
         assertThat(failedVelocity.status()).isEqualTo(EngineIntelligenceResponseStatus.DEGRADED);
         assertThat(failedVelocity.engines()).extracting(engine -> engine.engineId())
-                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary");
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
         assertThat(failedVelocity.engines()).extracting(engine -> engine.status())
                 .containsExactly(
                         EngineIntelligenceEngineStatusResponse.AVAILABLE,
                         EngineIntelligenceEngineStatusResponse.AVAILABLE,
-                        EngineIntelligenceEngineStatusResponse.DEGRADED
+                        EngineIntelligenceEngineStatusResponse.DEGRADED,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE,
+                        EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE
                 );
         assertThat(failedVelocity.engines()).anySatisfy(engine -> {
             assertThat(engine.engineId()).isEqualTo("velocity.primary");

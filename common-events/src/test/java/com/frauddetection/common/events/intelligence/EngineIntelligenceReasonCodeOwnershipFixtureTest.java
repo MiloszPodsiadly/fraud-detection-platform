@@ -62,16 +62,15 @@ class EngineIntelligenceReasonCodeOwnershipFixtureTest {
                 FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID, "ORCHESTRATOR_ENGINE_PUBLICATION_FAILURE"
         )).isTrue();
 
-        Map<?, ?> candidateCodes = (Map<?, ?>) fixture.get("expandedCandidateReasonCodes");
+        Map<?, ?> candidateCodes = (Map<?, ?>) fixture.get("candidateReasonCodes");
         assertThat(codes(candidateCodes.get(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID)))
                 .containsExactlyInAnyOrderElementsOf(EngineIntelligenceReasonCodePolicy.merchantCandidateReasonCodes());
         assertThat(codes(candidateCodes.get(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID)))
                 .containsExactlyInAnyOrderElementsOf(EngineIntelligenceReasonCodePolicy.graphCandidateReasonCodes());
         for (String engineId : List.of(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
                 FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID)) {
-            assertThat(EngineIntelligenceReasonCodePolicy.reasonCodesForEngine(3, engineId))
+            assertThat(EngineIntelligenceReasonCodePolicy.reasonCodesForEngine(engineId))
                     .containsExactlyInAnyOrderElementsOf(codes(candidateCodes.get(engineId)));
-            assertThat(EngineIntelligenceReasonCodePolicy.reasonCodesForEngine(2, engineId)).isEmpty();
         }
     }
 

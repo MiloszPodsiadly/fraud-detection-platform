@@ -78,25 +78,17 @@ public class EngineIntelligenceProjectionPolicy {
 
     public EngineIntelligenceSummary validatedCopy(EngineIntelligenceSummary source) {
         requireShape(source);
-        int contractVersion = source.contractVersion();
-        int maxEngines;
-        try {
-            maxEngines = FraudEngineIdentityContract.maxEngineIntelligenceEngines(contractVersion);
-        } catch (IllegalArgumentException exception) {
-            throw validation(EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_UNSUPPORTED_CONTRACT_VERSION);
-        }
         // Alert-service projection revalidates engine intelligence through the shared bounded public event
         // contract. This avoids maintaining a divergent second source of truth for public reason codes and
         // enum semantics while the projection adds storage-specific size and omission safeguards.
         EngineIntelligenceSummary validated = publicContract(() -> new EngineIntelligenceSummary(
-                contractVersion,
                 source.generatedAt(),
-                copyBounded(source.engines(), maxEngines, engine -> validatedEngine(contractVersion, engine)),
+                copyBounded(source.engines(), MAX_ENGINES, this::validatedEngine),
                 validatedComparison(source.comparison()),
                 copyBounded(
                         source.diagnosticSignals(),
                         MAX_DIAGNOSTIC_SIGNALS,
-                        signal -> validatedDiagnosticSignal(contractVersion, signal)
+                        this::validatedDiagnosticSignal
                 ),
                 copyBounded(source.warnings(), MAX_WARNINGS, this::validatedWarning)
         ));
@@ -106,14 +98,6 @@ public class EngineIntelligenceProjectionPolicy {
             throw validation(EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_OVERSIZED);
         }
         return validated;
-    }
-
-    public int maxEngineCount(int contractVersion) {
-        try {
-            return FraudEngineIdentityContract.maxEngineIntelligenceEngines(contractVersion);
-        } catch (IllegalArgumentException exception) {
-            throw validation(EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_UNSUPPORTED_CONTRACT_VERSION);
-        }
     }
 
     public MlPredictionEvidence validatedEvidenceCopy(MlPredictionEvidence source) {
@@ -139,14 +123,10 @@ public class EngineIntelligenceProjectionPolicy {
         return value;
     }
 
-    private EngineIntelligenceEngineResult validatedEngine(
-            int contractVersion,
-            EngineIntelligenceEngineResult source
-    ) {
+    private EngineIntelligenceEngineResult validatedEngine(EngineIntelligenceEngineResult source) {
         requireShape(source);
-        return publicContract(() -> EngineIntelligenceEngineResult.forContractVersion(
-                contractVersion,
-                allowedEngineId(contractVersion, source.engineId()),
+        return publicContract(() -> new EngineIntelligenceEngineResult(
+                allowedEngineId(source.engineId()),
                 boundedEnum(source.engineType(), FraudEngineType.class),
                 boundedEnum(source.status(), FraudEngineStatus.class),
                 boundedOptionalEnum(source.riskLevel(), RiskLevel.class),
@@ -154,7 +134,7 @@ public class EngineIntelligenceProjectionPolicy {
                 copyBounded(
                         source.reasonCodes(),
                         MAX_REASON_CODES_PER_ENGINE,
-                        reasonCode -> boundedPublicReasonCode(contractVersion, source.engineId(), reasonCode)
+                        reasonCode -> boundedPublicReasonCode(source.engineId(), reasonCode)
                 ),
                 source.modelIdentity()
         ));
@@ -171,20 +151,16 @@ public class EngineIntelligenceProjectionPolicy {
         ));
     }
 
-    private EngineIntelligenceDiagnosticSignal validatedDiagnosticSignal(
-            int contractVersion,
-            EngineIntelligenceDiagnosticSignal source
-    ) {
+    private EngineIntelligenceDiagnosticSignal validatedDiagnosticSignal(EngineIntelligenceDiagnosticSignal source) {
         requireShape(source);
-        return publicContract(() -> EngineIntelligenceDiagnosticSignal.forContractVersion(
-                contractVersion,
-                allowedEngineId(contractVersion, source.engineId()),
+        return publicContract(() -> new EngineIntelligenceDiagnosticSignal(
+                allowedEngineId(source.engineId()),
                 boundedEnum(source.engineType(), FraudEngineType.class),
                 boundedEnum(source.engineStatus(), FraudEngineStatus.class),
                 boundedEnum(source.signalCategory(), EngineIntelligenceSignalCategory.class),
                 boundedOptionalEnum(source.riskLevel(), RiskLevel.class),
                 boundedEnum(source.scoreBucket(), EngineIntelligenceScoreBucket.class),
-                boundedPublicReasonCode(contractVersion, source.engineId(), source.reasonCode())
+                boundedPublicReasonCode(source.engineId(), source.reasonCode())
         ));
     }
 
@@ -196,22 +172,22 @@ public class EngineIntelligenceProjectionPolicy {
         ));
     }
 
-    private String allowedEngineId(int contractVersion, String engineId) {
+    private String allowedEngineId(String engineId) {
         String safe = boundedString(engineId);
-        if (!FraudEngineIdentityContract.isKnownEngineId(contractVersion, safe)) {
+        if (!FraudEngineIdentityContract.isKnownEngineId(safe)) {
             throw validation(EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_INVALID_SHAPE);
         }
         return safe;
     }
 
-    private String boundedPublicReasonCode(int contractVersion, String engineId, String reasonCode) {
-        if (reasonCode != null && EngineIntelligenceReasonCodePolicy.isKnownReasonCode(contractVersion, reasonCode)) {
+    private String boundedPublicReasonCode(String engineId, String reasonCode) {
+        if (reasonCode != null && EngineIntelligenceReasonCodePolicy.isKnownReasonCode(reasonCode)) {
             if (reasonCode.length() > MAX_STRING_LENGTH
                     || reasonCode.chars().anyMatch(Character::isISOControl)) {
                 throw validation(EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_INVALID_SHAPE);
             }
             try {
-                EngineIntelligenceReasonCodePolicy.requireOwnedByEngine(contractVersion, engineId, reasonCode);
+                EngineIntelligenceReasonCodePolicy.requireOwnedByEngine(engineId, reasonCode);
             } catch (RuntimeException exception) {
                 throw validation(EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_REASON_CODE_NOT_ALLOWED);
             }
@@ -219,7 +195,7 @@ public class EngineIntelligenceProjectionPolicy {
         }
         String safe = boundedString(reasonCode);
         try {
-            EngineIntelligenceReasonCodePolicy.requireOwnedByEngine(contractVersion, engineId, safe);
+            EngineIntelligenceReasonCodePolicy.requireOwnedByEngine(engineId, safe);
         } catch (RuntimeException exception) {
             throw validation(EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_REASON_CODE_NOT_ALLOWED);
         }

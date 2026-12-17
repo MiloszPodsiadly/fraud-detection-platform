@@ -2,6 +2,14 @@
 
 **Status:** disabled, test-only candidate. No production grant issuer, Spring bean, route, writer/reader registration, or scorer registry entry exists.
 
+## FDP-160 Engine Intelligence contract clarification
+
+The current Engine Intelligence wire contract has one versionless canonical six-slot inventory, which includes the
+`graph.primary` identity. That schema vocabulary does not register or execute the Graph candidate. The Graph slot must
+report a truthful non-execution or unavailable status unless an independently approved future change enables a real
+producer; no score, risk contribution, recommendation, alert, or decision authority is granted here. The FDP-159
+implementation notes below preserve the state recorded at that earlier review date.
+
 ## FDP-159 implementation boundary (2026-12-15)
 
 **G00 decision:** `TRACK A LIMITED TO TEST HARNESS`. This branch adds a bounded internal request/response contract and a test-scope HTTP composition, plus a transaction-detail presentation whose production state remains unavailable. It does not add a production Graph endpoint, resolver, grant issuer, live Graph query path, scorer bridge, or Engine Intelligence expansion. The test controller at `/__test/graph-investigations` exists only under `feature-enricher-service/src/test/java`; no production controller owns that path. The UI does not call it or perform a Graph fetch.
@@ -12,7 +20,7 @@
 | Investigation view | Positive, denied, incomplete, conflict, unavailable, and timeout presentations are exercised with synthetic component fixtures. The validated positive shape contains one root occurrence, one scoped-device pseudonym, one earlier occurrence, and two bounded edges. | Fixtures do not represent customer data and are not a production demo or authority source. |
 | HTTP and JSON contract | Strict, bounded request/response codecs and the authorized request ordering are exercised by a test-only Spring MVC harness. The selection value is an untrusted hint; principal, grant, scope, and resolver are injected test seams. | The harness does not establish production authentication, purpose/audience, service identity, or an approved cross-service boundary. Its route is not shipped as a controller. |
 | Signed Graph evidence | The retained owner Testcontainers test verifies signed, bounded retrospective association and owner conflict/outage behavior. `GraphInvestigationSignedCompositionIntegrationTest` additionally passes the actual signed reader result through exact request binding and the response codec in one live fixture session. | The HTTP harness is separate and uses injected seams; these tests do not establish a signed HTTP/browser-to-Mongo E2E, production authority, or a scorer bridge. |
-| Scoring and public events | Existing scoring registration, canonical event contract, and Engine Intelligence v2 remain unchanged; `graph.primary` remains outside the production registry. | No Graph score, risk contribution, alert, recommendation, EI v3 field, or automatic action is emitted. |
+| Scoring and public events | The versionless canonical Engine Intelligence schema includes a `graph.primary` slot; Graph remains outside the production scorer/runtime registry. | No Graph score, risk contribution, alert, recommendation, candidate execution, or automatic action is emitted. |
 | Fraud cases | No case link is included. | Case integration is deferred until the case owner can resolve an exact scored occurrence without ambiguity under the same authorization boundary. |
 
 The cross-store reads used by the existing test-only owner path are not atomic. A revocation after the final authority check can race with a read result; the result remains retrospective and must not be cached or described as scoring-time knowledge. This code review and any code merge do not grant production or legal authorization.
@@ -29,7 +37,7 @@ The candidate may report only a retrospective, bounded association rooted at the
 
 The candidate cannot infer fraud, customer identity, physical-device identity, global absence, low risk, or what was known at scoring time. Graph `admittedAt` and diagnostic read time establish neither scoring-time knowledge nor a shared atomic snapshot across Source, Device, Graph, and scorer stores. Any missing, stale, unavailable, denied, conflicting, revoked, expired, truncated, changed, or timed-out evidence produces a typed non-positive result with no partial witness.
 
-`GraphRiskSignalEngine` remains package-private and outside the production registry. A positive diagnostic is only `DEGRADED` with unknown confidence; non-positive outcomes remain unavailable or typed failures. No Graph score, risk contribution, alert, or recommendation is emitted. Public Engine Intelligence remains v2 with the existing four engines and 16,384-byte limit; `graph.primary` is not admitted. Evidence DTOs contain typed scoped references and bounded times, never raw Source/Device IDs, payloads, signatures, keys, or Mongo documents. Query-plan logs redact token and index-bound values.
+`GraphRiskSignalEngine` remains package-private and outside the production scorer/runtime registry. A positive candidate diagnostic is only `DEGRADED` with unknown confidence; non-positive outcomes remain unavailable or typed failures. No Graph score, risk contribution, alert, or recommendation is emitted. The canonical Engine Intelligence schema has six slots and a 16,384-byte limit; the `graph.primary` slot is schema vocabulary, not execution evidence or admission. Evidence DTOs contain typed scoped references and bounded times, never raw Source/Device IDs, payloads, signatures, keys, or Mongo documents. Query-plan logs redact token and index-bound values.
 
 ## Server-owned limits and query shape
 
@@ -107,7 +115,7 @@ The stall regression command was:
 mvn -B -o "-Dmaven.repo.local=$PWD\.m2repo" -pl feature-enricher-service -am "-Dtest=PrivateDeviceDiagnosticReaderIntegrationTest#graphOwnerMongoStallsAtDeviceSourceAndInitialScoreStagesRespectOneDeadline" "-Dsurefire.failIfNoSpecifiedTests=false" test
 ```
 
-The unstable signed scorer E2E and its proposed opt-in profile were removed; neither exists in the current POMs or source tree. Historical reports for that removed test are not current verification. The retained signed owner test remains under `feature-enricher-service` test sources and is excluded from production packaging. No production Graph HTTP endpoint, runtime Graph reader/writer bean, grant issuer, route, consumer, registry entry, score, or Engine Intelligence v2 change is introduced.
+The unstable signed scorer E2E and its proposed opt-in profile were removed; neither exists in the current POMs or source tree. Historical reports for that removed test are not current verification. The retained signed owner test remains under `feature-enricher-service` test sources and is excluded from production packaging. No production Graph HTTP endpoint, runtime Graph reader/writer bean, grant issuer, route, consumer, scorer registration, score, or Engine Intelligence producer activation is introduced.
 
 ```text
 # Signed owner-level Graph integration (one test, passed; no scorer invocation)

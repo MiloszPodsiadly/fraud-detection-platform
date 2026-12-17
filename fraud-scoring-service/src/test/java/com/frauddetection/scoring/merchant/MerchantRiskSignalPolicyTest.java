@@ -278,9 +278,8 @@ class MerchantRiskSignalPolicyTest {
         }
         assertThat(MerchantRiskSignalReasonCode.owns("MERCHANT_CONCENTRATION")).isFalse();
         assertThat(MerchantRiskSignalReasonCode.owns(null)).isFalse();
-        assertThat(FraudEngineIdentityContract.isKnownEngineId("merchant.primary")).isFalse();
-        assertThat(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION).isEqualTo(2);
-        assertThat(FraudEngineIdentityContract.maxEngineIntelligenceEngines()).isEqualTo(4);
+        assertThat(FraudEngineIdentityContract.isKnownEngineId("merchant.primary")).isTrue();
+        assertThat(FraudEngineIdentityContract.maxEngineIntelligenceEngines()).isEqualTo(6);
     }
 
     private static Evaluation evaluate(MerchantProfile profile) { return policy(profile).evaluate(SCOPE, OCCURRENCE, profile); }

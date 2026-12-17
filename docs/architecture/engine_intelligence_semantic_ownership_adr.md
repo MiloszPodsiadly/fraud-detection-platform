@@ -38,11 +38,12 @@ The orchestrator owns optional-engine failure isolation and execution metadata. 
 break Rules/ML diagnostic runtime execution or baseline scoring. Published `latencyMs` comes from monotonic elapsed
 measurement; `generatedAt` is a wall-clock timestamp and must not be used as the latency source.
 
-The public event contract owns one current nested `contractVersion=2` shape with a four-ID allowlist. Rules and ML are
-required; Velocity and Device Risk are optional diagnostics in canonical order. The comparator remains strictly
-Rules-versus-ML. Current readers reject v1 or unknown versions; compatibility with older deployed readers and external
-consumers must be verified separately. Changes to comparison identity, changed PT1M meaning, or any probability claim
-still require explicit contract review.
+The public event contract owns one exact six-engine identity inventory in canonical order: Rules, ML, Velocity,
+Device Risk, Merchant Risk, and Graph Risk. Each identity has an explicit status and bounded reason codes; skipped
+engines remain represented in the inventory without fabricated evidence. The comparator remains strictly
+Rules-versus-ML. Merchant and Graph remain uncalibrated candidate diagnostics and cannot expose calibrated risk or
+score. Current readers reject historical partial engine inventories and unknown identities. Changes to comparison
+identity, changed PT1M meaning, or any probability claim still require explicit contract review.
 
 ## Rejected Alternatives
 

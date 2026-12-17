@@ -46,33 +46,38 @@ class EngineIntelligenceReadModelMapperTest {
 
         assertThat(response.transactionId()).isEqualTo("txn-fdp96-001");
         assertThat(response.available()).isTrue();
-        assertThat(response.contractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
         assertThat(response.generatedAt()).isEqualTo(EngineIntelligenceProjectionTestFixtures.GENERATED_AT);
-        assertThat(response.engineCount()).isEqualTo(2);
+        assertThat(response.engineCount()).isEqualTo(6);
         assertThat(response.diagnosticSignalCount()).isEqualTo(2);
         assertThat(response.warningCount()).isEqualTo(2);
     }
 
     @Test
-    void mapsVersion2DeviceProjectionThroughReadModelAndRestResponseWithoutTruncation() {
+    void mapsUnconfiguredCandidatesAsNotEvaluatedInTheCanonicalSixEngineContract() {
         EngineIntelligenceProjection projection = new EngineIntelligenceProjectionMapper(
                 new EngineIntelligenceProjectionPolicy()
         ).map(
-                "txn-device-v2",
+                "txn-unconfigured-candidates",
                 EngineIntelligenceProjectionTestFixtures.occurrence(),
-                EngineIntelligenceProjectionTestFixtures.v2DeviceSummary(),
+                EngineIntelligenceProjectionTestFixtures.candidatesNotEvaluatedSummary(),
                 null
         ).projection().orElseThrow();
 
         var readModel = mapper.map(projection);
         var response = new EngineIntelligenceResponseMapper().toResponse(readModel);
 
-        assertThat(response.contractVersion()).isEqualTo(2);
-        assertThat(response.engines()).hasSize(4);
-        assertThat(response.engines().getLast().engineId()).isEqualTo("device.primary");
-        assertThat(response.engines().getLast().riskLevel()).isNull();
-        assertThat(response.engines().getLast().scoreBucket()).isEqualTo(EngineIntelligenceScoreBucket.UNAVAILABLE);
-        assertThat(response.status()).isEqualTo(com.frauddetection.alert.api.EngineIntelligenceResponseStatus.DEGRADED);
+        assertThat(response.engines()).hasSize(6);
+        assertThat(response.engines()).extracting(engine -> engine.engineId())
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
+        assertThat(response.engines().subList(2, 6)).allSatisfy(engine -> {
+            assertThat(engine.status()).isEqualTo(com.frauddetection.alert.api.EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE);
+            assertThat(engine.riskLevel()).isNull();
+            assertThat(engine.scoreBucket()).isEqualTo(EngineIntelligenceScoreBucket.UNAVAILABLE);
+            assertThat(engine.reasonCodes()).isEmpty();
+            assertThat(engine.modelIdentity()).isNull();
+        });
+        assertThat(response.status()).isEqualTo(com.frauddetection.alert.api.EngineIntelligenceResponseStatus.AVAILABLE);
     }
 
     @Test
@@ -135,7 +140,6 @@ class EngineIntelligenceReadModelMapperTest {
         EngineIntelligenceProjection modelIdentityFree = new EngineIntelligenceProjection(
                 source.getTransactionId(),
                 source.scoringOccurrenceOwnership(),
-                source.getContractVersion(),
                 source.getGeneratedAt(),
                 source.getComparisonType(),
                 source.getComparedEngineIds(),
@@ -219,7 +223,6 @@ class EngineIntelligenceReadModelMapperTest {
         EngineIntelligenceProjection oversized = new EngineIntelligenceProjection(
                 "txn-oversized",
                 EngineIntelligenceProjectionTestFixtures.occurrence(),
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 now,
                 EngineIntelligenceComparisonType.RULES_VS_ML,
                 List.of("rules.primary", "ml.python.primary"),
@@ -344,7 +347,6 @@ class EngineIntelligenceReadModelMapperTest {
         return new EngineIntelligenceProjection(
                 "txn-fdp96-operational",
                 EngineIntelligenceProjectionTestFixtures.occurrence(),
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 now,
                 EngineIntelligenceComparisonType.RULES_VS_ML,
                 List.of("rules.primary", "ml.python.primary"),
@@ -407,7 +409,6 @@ class EngineIntelligenceReadModelMapperTest {
         return new EngineIntelligenceProjection(
                 "txn-corrupted",
                 EngineIntelligenceProjectionTestFixtures.occurrence(),
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 now,
                 null,
                 null,
@@ -430,7 +431,6 @@ class EngineIntelligenceReadModelMapperTest {
         return new EngineIntelligenceProjection(
                 "txn-corrupted-comparison",
                 EngineIntelligenceProjectionTestFixtures.occurrence(),
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 now,
                 comparisonType,
                 comparedEngineIds,
@@ -457,7 +457,6 @@ class EngineIntelligenceReadModelMapperTest {
         return new EngineIntelligenceProjection(
                 "txn-corrupted-available-bucket",
                 EngineIntelligenceProjectionTestFixtures.occurrence(),
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 now,
                 EngineIntelligenceComparisonType.RULES_VS_ML,
                 List.of("rules.primary", "ml.python.primary"),

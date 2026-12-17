@@ -27,7 +27,7 @@ class EngineIntelligencePublicContractSafetyTest {
     @Test
     void publicDtosUseExactFieldAllowlists() {
         assertFields(EngineIntelligenceSummary.class,
-                "contractVersion", "generatedAt", "engines", "comparison", "diagnosticSignals", "warnings");
+                "generatedAt", "engines", "comparison", "diagnosticSignals", "warnings");
         assertFields(EngineIntelligenceEngineResult.class,
                 "engineId", "engineType", "status", "riskLevel", "scoreBucket", "reasonCodes", "modelIdentity");
         assertFields(MlModelIdentity.class,

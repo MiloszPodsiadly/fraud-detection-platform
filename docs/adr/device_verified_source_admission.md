@@ -44,9 +44,15 @@ Detailed protocol bounds and test signer limitations are in [signed assertions](
 
 ## Dated implementation-status addendum for roadmap R2
 
-This section is a proposed version-controlled status amendment for the institutional roadmap R2. It preserves the roadmap's historical decisions; it is not copied into the canonical plan because that source is unavailable and its owner has not reviewed this record. PR #240 contains the current Device admission and private diagnostic changes and remains open and unsynchronized with `master`; no Device changes from this PR are merged. Merchant admission, graph features, a future Engine Intelligence version, and later recommendation work remain separate decisions.
+This section is a proposed version-controlled status amendment for the institutional roadmap R2. It preserves the roadmap's historical decisions; it is not copied into the canonical plan because that source is unavailable and its owner has not reviewed this record. PR #240 contains the Device admission and private diagnostic changes observed at the time; its merge status is historical in this section. Merchant admission, Graph runtime features, future externally deployed Engine Intelligence schema evolution, and later recommendation work remain separate decisions.
 
-### Existing contract and release gates
+**FDP-160 current contract clarification (2026-12-17):** Engine Intelligence now has one versionless canonical six-slot
+schema, including the `device.primary` identity. This supersedes only the nested Engine Intelligence version and
+four-entry inventory statements in the historical status below. It does not activate Device admission, register a Device
+runtime, authorize a Device `AVAILABLE` result, or change any source, coverage, privacy, retention, or scoring gate. The
+outer `TransactionScoredEvent.eventContractVersion=2` and independent Device evidence schema versions remain unchanged.
+
+### Historical existing contract and release gates (status recorded 2026-11-14)
 
 The outer `TransactionScoredEvent` remains version 2. Strict ML evidence XOR/omission and compatibility behavior remain unchanged. Nested Engine Intelligence remains version 2, with four known identities (Rules, ML, Velocity, Device), at most four results, and at most 16,384 serialized bytes. Device remains optional, unavailable, and absent from the active engine registry. No public Device `AVAILABLE` result, new Kafka event, public API/UI field, fifth engine, fraud-score influence, or behavior change was added.
 
@@ -57,12 +63,12 @@ The outer `TransactionScoredEvent` remains version 2. Strict ML evidence XOR/omi
 | Institutional onboarding | Blocked | Production issuer, population authority, key custody, Mongo roles and operational owners are absent. |
 | Privacy and retention | Blocked | Legal purpose, retention, erasure and data-owner approval are absent. |
 | Engine activation | Blocked | Both flags default off; their respective service fails startup when enabled without authorization. Device is not registered. |
-| Public Engine Intelligence change | Blocked | Current nested v2 is unchanged. Any public Device result needs a separate contract and consumer decision. |
+| Public Device result | Blocked | The current canonical six-slot schema includes a Device slot, but Device runtime/admission remains disabled; a Device `AVAILABLE` result still needs independently approved execution and consumer evidence. |
 | Fraud-score influence | Blocked | Device evidence does not affect Rules/ML/Velocity, fraud score, risk level, alerts, cases, feedback or recommendations. |
 | Device publication/recovery | Blocked | The existing source recovery path remains in use. No Device exact-payload outbox or public producer exists; the historical exact-payload NO-GO remains in force. |
 | Capacity and operations | Partial local measurements only | Stage A was measured at 100 and 500 history members; Stage A at 1,000, the 10,000/25,000 high-density limits, contention, production capacity, alerting, paging and SLOs remain `NOT MEASURED`. Stage B has separate local 100/500/1,000-member measurements dated 2026-11-13. Neither stage's local measurements establish a production SLO. |
 
-The exact-payload gate remains documented in [Device delivery and recovery](device_risk_exact_payload_delivery_gate.md). Merchant admission, graph work, a future Engine Intelligence version and later recommendation phases remain separate decisions. Committed-candidate replay now verifies the candidate and occurrence in one Mongo snapshot transaction; the replay-specific latency impact has not been measured.
+The exact-payload gate remains documented in [Device delivery and recovery](device_risk_exact_payload_delivery_gate.md). Merchant admission, Graph runtime work, future externally deployed Engine Intelligence schema evolution, and later recommendation phases remain separate decisions. Committed-candidate replay now verifies the candidate and occurrence in one Mongo snapshot transaction; the replay-specific latency impact has not been measured.
 
 ### Future activation evidence checklist
 
@@ -87,7 +93,7 @@ The contract, compatibility, API/UI, privacy and individual fail-start selection
 mvn "-Dmaven.repo.local=C:\Users\mpods\IdeaProjects\fraud-detection-platform\.m2repo" -pl common-events,feature-enricher-service,fraud-scoring-service,alert-service -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dtest=DeviceRiskAdmissionConfigurationTest,EngineIntelligenceConditionalRuntimeGraphTest,EngineIntelligenceDefaultDisabledContextSafetyTest,DeviceRiskSignalEngineTest,ProducerEngineIntelligenceDisabledOutputContractTest,TransactionScoredEventMlPredictionEvidenceContractTest,TransactionScoredEventCompatibilityTest,TransactionScoredEventFixtureCompatibilityTest,TransactionScoredEventEngineIntelligenceCompatibilityTest,EngineIntelligencePayloadLimitsTest,FraudEngineContractScopeGuardTest,MlPredictionEvidenceContractTest,EngineIntelligenceNoApiUiExposureTest,EngineIntelligenceNoLoggingExposureTest,EngineIntelligenceRawLeakageTest,EngineIntelligenceNoDecisioningContractTest,EngineIntelligenceDownstreamIsolationTest,TransactionScoredEventListenerEngineIntelligenceToleranceTest,AlertServiceTransactionScoredEventDeserializationCompatibilityTest" test
 ```
 
-The additional Engine Intelligence v2, scored-event contract, and Device evidence selection ran **30 tests, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS**:
+The historical Engine Intelligence v2, scored-event contract, and Device evidence selection ran **30 tests, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS** under the pre-FDP-160 schema:
 
 ```powershell
 mvn "-Dmaven.repo.local=C:\Users\mpods\IdeaProjects\fraud-detection-platform\.m2repo" -pl common-events -am "-Dsurefire.failIfNoSpecifiedTests=false" "-Dtest=EngineIntelligenceContractTest,TransactionScoredEventEngineIntelligenceContractTest,DeviceRiskEvidenceContractTest" test

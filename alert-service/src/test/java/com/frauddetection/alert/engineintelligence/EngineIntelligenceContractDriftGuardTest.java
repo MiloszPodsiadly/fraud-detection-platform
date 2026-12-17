@@ -30,16 +30,21 @@ class EngineIntelligenceContractDriftGuardTest {
     private final ObjectMapper objectMapper = JsonMapper.builder().findAndAddModules().build();
 
     @Test
-    void publicEngineIdentityRegistryHasRulesMlRequiredAndVelocityDeviceOptional() throws Exception {
+    void publicEngineIdentityRegistryDefinesExactlySixRequiredCanonicalSlots() throws Exception {
         Map<String, Object> registry = readJson("common-events/src/test/resources/fixtures/engine-intelligence/engine_registry_contract.json");
 
         assertThat(registry.get("maxEngineCount")).isEqualTo(FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_ENGINES);
         assertThat(registry.get("order")).isEqualTo(FraudEngineIdentityContract.engineOrder());
         assertThat(((Map<?, ?>) registry.get("comparison")).get("comparedEngineIds"))
                 .isEqualTo(FraudEngineIdentityContract.rulesVsMlComparisonEngineIds());
-        assertThat((List<Map<String, Object>>) registry.get("engines"))
-                .extracting(engine -> engine.get("requiredForComparison"))
-                .containsExactly(true, true, false, false);
+        List<Map<String, Object>> engines = (List<Map<String, Object>>) registry.get("engines");
+        assertThat(engines)
+                .extracting(engine -> engine.get("engineId"))
+                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+        assertThat(engines)
+                .extracting(engine -> engine.get("engineType"))
+                .containsExactly("RULES", "ML_MODEL", "VELOCITY", "DEVICE_RISK", "MERCHANT_RISK", "GRAPH_RISK");
+        assertThat(engines).extracting(engine -> engine.get("required")).containsExactly(true, true, true, true, true, true);
     }
 
     @Test
@@ -103,20 +108,24 @@ class EngineIntelligenceContractDriftGuardTest {
         assertThat(openApi)
                 .contains("Velocity is not included in score delta semantics")
                 .contains("Rules and ML")
-                .contains("allows optional Velocity and optional Device Risk in canonical order");
+                .contains("Exactly the six canonical engines in canonical order");
     }
 
     @Test
-    void currentContractVersionDecisionDocumentsDeploymentCompatibility() throws Exception {
+    void singleContractDecisionDocumentsScopedR2AmendmentAndConsumerBoundaries() throws Exception {
         String adr = sources("docs/architecture/engine_intelligence_contract_version_adr.md");
         String consumerReadiness = sources("docs/architecture/engine_intelligence_consumer_readiness.md");
+        List<String> summaryFields = fieldNames(EngineIntelligenceSummary.class);
 
         assertThat(adr)
-                .contains("contractVersion=2")
-                .contains("Current readers reject nested version 1")
-                .contains("external consumer")
-                .contains("Retained v2 records")
-                .contains("no global backwards-compatibility claim");
+                .contains("originally approved R2 A5 requirement called for an explicitly")
+                .contains("one canonical, versionless nested schema")
+                .contains("separately reviewed decision")
+                .contains("16,384 UTF-8 bytes")
+                .contains("external consumers remain a deployment blocker")
+                .contains("fail closed");
+        assertThat(summaryFields).doesNotContain("contractVersion", "engineIntelligenceContractVersion");
+        assertThat(adr).doesNotContain("immutable v2 definition", "expanded v3 definition", "two/four engine format");
         assertThat(consumerReadiness)
                 .contains("EngineIntelligenceProjectionEventListener")
                 .contains("EngineIntelligencePendingProjectionService")

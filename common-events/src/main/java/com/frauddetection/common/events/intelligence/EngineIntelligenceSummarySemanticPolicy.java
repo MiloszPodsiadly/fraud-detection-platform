@@ -17,30 +17,28 @@ final class EngineIntelligenceSummarySemanticPolicy {
     }
 
     static void validate(
-            int contractVersion,
             List<EngineIntelligenceEngineResult> engines,
             EngineIntelligenceComparison comparison,
             List<EngineIntelligenceDiagnosticSignal> diagnosticSignals
     ) {
-        Map<String, EngineIntelligenceEngineResult> byEngineId = requireMandatoryEngineSet(contractVersion, engines);
+        Map<String, EngineIntelligenceEngineResult> byEngineId = requireCompleteEngineSet(engines);
         requireComparisonCoherence(comparison, byEngineId);
-        requireDiagnosticSignalCoherence(contractVersion, diagnosticSignals, byEngineId);
+        requireDiagnosticSignalCoherence(diagnosticSignals, byEngineId);
     }
 
-    private static Map<String, EngineIntelligenceEngineResult> requireMandatoryEngineSet(
-            int contractVersion,
+    private static Map<String, EngineIntelligenceEngineResult> requireCompleteEngineSet(
             List<EngineIntelligenceEngineResult> engines
     ) {
-        FraudEngineIdentityContract.Definition definition = FraudEngineIdentityContract.definitionForVersion(contractVersion);
-        if (engines.size() < definition.requiredEngineIds().size()
-                || engines.size() > definition.maxEngineCount()) {
+        if (engines.size() != FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_ENGINES) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REQUIRED_ENGINES_MISSING");
         }
         Map<String, EngineIntelligenceEngineResult> byEngineId = new HashMap<>();
         for (EngineIntelligenceEngineResult engine : engines) {
-            byEngineId.put(engine.engineId(), engine);
+            if (byEngineId.put(engine.engineId(), engine) != null) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DUPLICATE_ENGINE_ID");
+            }
         }
-        if (!byEngineId.keySet().containsAll(definition.requiredEngineIds())) {
+        if (!byEngineId.keySet().equals(FraudEngineIdentityContract.definition().engineTypes().keySet())) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REQUIRED_ENGINES_MISSING");
         }
         return Map.copyOf(byEngineId);
@@ -101,7 +99,6 @@ final class EngineIntelligenceSummarySemanticPolicy {
     }
 
     private static void requireDiagnosticSignalCoherence(
-            int contractVersion,
             List<EngineIntelligenceDiagnosticSignal> signals,
             Map<String, EngineIntelligenceEngineResult> engines
     ) {
@@ -110,10 +107,13 @@ final class EngineIntelligenceSummarySemanticPolicy {
             if (engine == null) {
                 throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DIAGNOSTIC_ENGINE_ABSENT");
             }
+            if (engine.status() == FraudEngineStatus.SKIPPED) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_SKIPPED_ENGINE_HAS_OBSERVATIONS");
+            }
             if (signal.engineType() != engine.engineType() || signal.engineStatus() != engine.status()) {
                 throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DIAGNOSTIC_ENGINE_INCONSISTENT");
             }
-            if (isUncalibratedCandidate(engine.engineId(), contractVersion)) {
+            if (isUncalibratedCandidate(engine.engineId())) {
                 requireCandidateDiagnosticSignal(signal, engine);
             } else if (isAvailable(engine)) {
                 requireFraudSignalCoherence(signal, engine);
@@ -138,10 +138,9 @@ final class EngineIntelligenceSummarySemanticPolicy {
         }
     }
 
-    private static boolean isUncalibratedCandidate(String engineId, int contractVersion) {
-        return contractVersion == FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
-                && (FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)
-                || FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId));
+    private static boolean isUncalibratedCandidate(String engineId) {
+        return FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)
+                || FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId);
     }
 
     private static void requireFraudSignalCoherence(

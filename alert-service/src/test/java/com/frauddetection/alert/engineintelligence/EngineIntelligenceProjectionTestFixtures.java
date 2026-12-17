@@ -1,7 +1,6 @@
 package com.frauddetection.alert.engineintelligence;
 
 import com.frauddetection.alert.domain.ScoringOccurrenceOwnership;
-import com.frauddetection.alert.testfixtures.EngineIntelligenceV2TestFixtures;
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
@@ -41,14 +40,23 @@ final class EngineIntelligenceProjectionTestFixtures {
     }
 
     static EngineIntelligenceSummary minimalSummary() {
-        return EngineIntelligenceV2TestFixtures.rulesHighMlTimeoutSummary();
+        return summary(
+                availableRules(RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH),
+                timeoutMl(),
+                comparison(
+                        EngineIntelligenceAgreementStatus.PARTIAL,
+                        EngineIntelligenceRiskMismatchStatus.NOT_COMPARABLE,
+                        EngineIntelligenceScoreDeltaBucket.UNAVAILABLE
+                ),
+                List.of(),
+                List.of()
+        );
     }
 
     static EngineIntelligenceSummary fullSummary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
-                List.of(
+                sixEngines(
                         availableRules(RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH),
                         timeoutMl()
                 ),
@@ -76,7 +84,7 @@ final class EngineIntelligenceProjectionTestFixtures {
         );
     }
 
-    static EngineIntelligenceSummary v2DeviceSummary() {
+    static EngineIntelligenceSummary candidatesNotEvaluatedSummary() {
         EngineIntelligenceEngineResult rules = new EngineIntelligenceEngineResult(
                 "rules.primary", FraudEngineType.RULES, FraudEngineStatus.AVAILABLE,
                 RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH, List.of("HIGH_VELOCITY"));
@@ -84,32 +92,77 @@ final class EngineIntelligenceProjectionTestFixtures {
                 "ml.python.primary", FraudEngineType.ML_MODEL, FraudEngineStatus.AVAILABLE,
                 RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH, List.of("MODEL_HIGH_RISK"),
                 new MlModelIdentity("python-logistic-fraud-model", "2026-06-18.v1", "feature-contract-v2"));
-        EngineIntelligenceEngineResult velocity = new EngineIntelligenceEngineResult(
-                "velocity.primary", FraudEngineType.VELOCITY, FraudEngineStatus.SKIPPED,
-                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of("VELOCITY_FEATURES_UNAVAILABLE"));
-        EngineIntelligenceEngineResult device = new EngineIntelligenceEngineResult(
-                "device.primary", FraudEngineType.DEVICE_RISK, FraudEngineStatus.DEGRADED,
-                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of("DEVICE_SCORE_NOT_CALIBRATED"));
-        EngineIntelligenceDiagnosticSignal deviceSignal = new EngineIntelligenceDiagnosticSignal(
-                "device.primary", FraudEngineType.DEVICE_RISK, FraudEngineStatus.DEGRADED,
-                EngineIntelligenceSignalCategory.OPERATIONAL_SIGNAL, null,
-                EngineIntelligenceScoreBucket.UNAVAILABLE, "DEVICE_SCORE_NOT_CALIBRATED");
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
-                List.of(rules, ml, velocity, device),
+                sixEngines(rules, ml),
                 comparison(
                         EngineIntelligenceAgreementStatus.AGREEMENT,
                         EngineIntelligenceRiskMismatchStatus.SAME_RISK_LEVEL,
                         EngineIntelligenceScoreDeltaBucket.NONE
                 ),
-                List.of(deviceSignal),
+                List.of(),
                 List.of()
         );
     }
 
     static EngineIntelligenceSummary disagreementSummary() {
-        return EngineIntelligenceV2TestFixtures.rulesLowMlHighAvailableSummary();
+        EngineIntelligenceEngineResult rules = availableRules(RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW);
+        EngineIntelligenceEngineResult ml = new EngineIntelligenceEngineResult(
+                "ml.python.primary",
+                FraudEngineType.ML_MODEL,
+                FraudEngineStatus.AVAILABLE,
+                RiskLevel.HIGH,
+                EngineIntelligenceScoreBucket.VERY_HIGH,
+                List.of("ML_MODEL_SIGNAL"),
+                new MlModelIdentity("python-logistic-fraud-model", "2026-05-30.v1", "feature-contract-v2")
+        );
+        return summary(
+                rules,
+                ml,
+                comparison(
+                        EngineIntelligenceAgreementStatus.DISAGREEMENT,
+                        EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
+                        EngineIntelligenceScoreDeltaBucket.LARGE
+                ),
+                List.of(),
+                List.of()
+        );
+    }
+
+    private static EngineIntelligenceSummary summary(
+            EngineIntelligenceEngineResult rules,
+            EngineIntelligenceEngineResult ml,
+            EngineIntelligenceComparison comparison,
+            List<EngineIntelligenceDiagnosticSignal> signals,
+            List<EngineIntelligenceWarningSummary> warnings
+    ) {
+        return new EngineIntelligenceSummary(GENERATED_AT, sixEngines(rules, ml), comparison, signals, warnings);
+    }
+
+    private static List<EngineIntelligenceEngineResult> sixEngines(
+            EngineIntelligenceEngineResult rules,
+            EngineIntelligenceEngineResult ml
+    ) {
+        return List.of(
+                rules,
+                ml,
+                notEvaluated("velocity.primary", FraudEngineType.VELOCITY),
+                notEvaluated("device.primary", FraudEngineType.DEVICE_RISK),
+                notEvaluated("merchant.primary", FraudEngineType.MERCHANT_RISK),
+                notEvaluated("graph.primary", FraudEngineType.GRAPH_RISK)
+        );
+    }
+
+    private static EngineIntelligenceEngineResult notEvaluated(String engineId, FraudEngineType engineType) {
+        return new EngineIntelligenceEngineResult(
+                engineId,
+                engineType,
+                FraudEngineStatus.SKIPPED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of(),
+                null
+        );
     }
 
     static EngineIntelligenceEngineResult availableRules(RiskLevel riskLevel, EngineIntelligenceScoreBucket scoreBucket) {

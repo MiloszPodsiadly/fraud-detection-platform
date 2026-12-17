@@ -1,6 +1,5 @@
 {
   "status": "AVAILABLE",
-  "contractVersion": 2,
   "generatedAt": "2026-06-18T10:00:02Z",
   "comparison": {
     "comparisonType": "RULES_VS_ML",
@@ -38,6 +37,30 @@
       "riskLevel": "HIGH",
       "scoreBucket": "HIGH",
       "reasonCodes": ["TRANSACTION_VELOCITY"]
+    },
+    {
+      "engineId": "device.primary",
+      "engineType": "DEVICE_RISK",
+      "status": "NOT_APPLICABLE",
+      "riskLevel": null,
+      "scoreBucket": "UNAVAILABLE",
+      "reasonCodes": []
+    },
+    {
+      "engineId": "merchant.primary",
+      "engineType": "MERCHANT_RISK",
+      "status": "NOT_APPLICABLE",
+      "riskLevel": null,
+      "scoreBucket": "UNAVAILABLE",
+      "reasonCodes": []
+    },
+    {
+      "engineId": "graph.primary",
+      "engineType": "GRAPH_RISK",
+      "status": "NOT_APPLICABLE",
+      "riskLevel": null,
+      "scoreBucket": "UNAVAILABLE",
+      "reasonCodes": []
     }
   ],
   "diagnosticSignals": [

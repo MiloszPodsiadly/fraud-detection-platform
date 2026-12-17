@@ -5,6 +5,7 @@ import com.frauddetection.common.events.intelligence.EngineIntelligenceAgreement
 import com.frauddetection.common.events.intelligence.EngineIntelligenceComparisonType;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceRiskMismatchStatus;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreDeltaBucket;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.PersistenceCreator;
 import org.springframework.data.mongodb.core.mapping.Document;
@@ -24,7 +25,6 @@ public class EngineIntelligenceProjection {
     private final Long sourceEventCreatedAtEpochSecond;
     private final Integer sourceEventCreatedAtNano;
     private final String sourceEventFingerprint;
-    private final int contractVersion;
     private final Instant generatedAt;
     private final EngineIntelligenceComparisonType comparisonType;
     private final List<String> comparedEngineIds;
@@ -48,7 +48,7 @@ public class EngineIntelligenceProjection {
             Long sourceEventCreatedAtEpochSecond,
             Integer sourceEventCreatedAtNano,
             String sourceEventFingerprint,
-            int contractVersion,
+            @Value("#root.contractVersion") Integer legacyContractVersion,
             Instant generatedAt,
             EngineIntelligenceComparisonType comparisonType,
             List<String> comparedEngineIds,
@@ -61,6 +61,9 @@ public class EngineIntelligenceProjection {
             Instant createdAt,
             Instant updatedAt
     ) {
+        if (legacyContractVersion != null) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_MONGO_LEGACY_VERSION_FIELD_UNSUPPORTED");
+        }
         ScoringOccurrenceOwnership ownership = ScoringOccurrenceOwnership.fromPersistedIdentity(
                 sourceEventId,
                 sourceEventCreatedAt,
@@ -74,7 +77,6 @@ public class EngineIntelligenceProjection {
         this.sourceEventCreatedAtEpochSecond = ownership.sourceEventCreatedAt().getEpochSecond();
         this.sourceEventCreatedAtNano = ownership.sourceEventCreatedAt().getNano();
         this.sourceEventFingerprint = ownership.sourceEventFingerprint();
-        this.contractVersion = contractVersion;
         this.generatedAt = generatedAt;
         this.comparisonType = comparisonType;
         this.comparedEngineIds = immutableCopy(comparedEngineIds);
@@ -94,7 +96,6 @@ public class EngineIntelligenceProjection {
     public EngineIntelligenceProjection(
             String transactionId,
             ScoringOccurrenceOwnership ownership,
-            int contractVersion,
             Instant generatedAt,
             EngineIntelligenceComparisonType comparisonType,
             List<String> comparedEngineIds,
@@ -114,7 +115,7 @@ public class EngineIntelligenceProjection {
                 requiredOwnership(ownership).sourceEventCreatedAt().getEpochSecond(),
                 requiredOwnership(ownership).sourceEventCreatedAt().getNano(),
                 requiredOwnership(ownership).sourceEventFingerprint(),
-                contractVersion,
+                null,
                 generatedAt,
                 comparisonType,
                 comparedEngineIds,
@@ -162,7 +163,6 @@ public class EngineIntelligenceProjection {
                 sourceEventFingerprint
         );
     }
-    public int getContractVersion() { return contractVersion; }
     public Instant getGeneratedAt() { return generatedAt; }
     public EngineIntelligenceComparisonType getComparisonType() { return comparisonType; }
     public List<String> getComparedEngineIds() { return comparedEngineIds; }

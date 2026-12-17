@@ -419,7 +419,7 @@ class EngineIntelligenceApiArchitectureGuardTest {
         assertThat(Arrays.stream(EngineIntelligenceResponse.class.getRecordComponents())
                         .map(RecordComponent::getName)
                         .toList())
-                .containsExactly("status", "contractVersion", "generatedAt", "comparison", "engines",
+                .containsExactly("status", "generatedAt", "comparison", "engines",
                         "diagnosticSignals", "warnings");
         assertThat(Arrays.stream(EngineIntelligenceResponseStatus.values()).map(Enum::name).toList())
                 .contains("ABSENT", "UNAVAILABLE");
@@ -450,9 +450,9 @@ class EngineIntelligenceApiArchitectureGuardTest {
                 .contains("The orchestrator owns optional-engine failure isolation and execution metadata.")
                 .contains("Published `latencyMs` comes from monotonic elapsed")
                 .contains("measurement; `generatedAt` is a wall-clock timestamp")
-                .contains("one current nested `contractVersion=2` shape with a four-ID allowlist")
-                .contains("Velocity and Device Risk are optional diagnostics in canonical order")
-                .contains("Current readers reject v1 or unknown versions", "compatibility with older deployed readers")
+                .contains("one exact six-engine identity inventory in canonical order")
+                .contains("Merchant and Graph remain uncalibrated candidate diagnostics")
+                .contains("Current readers reject historical partial engine inventories")
                 .contains("This ADR does not change authentication, authorization");
     }
 

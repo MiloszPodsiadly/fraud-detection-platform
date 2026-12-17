@@ -322,9 +322,9 @@ class MerchantRiskEvidenceClaimContractTest {
             assertThat(Arrays.stream(eventType.getRecordComponents()).map(RecordComponent::getType))
                     .doesNotContain(MerchantRiskEvidenceClaim.class);
         }
-        assertThat(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION).isEqualTo(2);
         assertThat(FraudEngineIdentityContract.engineOrder())
-                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
     }
 
     private static MerchantRiskEvidenceClaim clientClaim() {

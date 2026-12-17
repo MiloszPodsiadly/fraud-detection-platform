@@ -44,21 +44,22 @@ class MerchantRiskSignalEngineTest {
     private static final OccurrenceClaim OCCURRENCE = new OccurrenceClaim(token(6), token(7), token(8), 10, TIME, token(9));
 
     @Test
-    void descriptorIsOptionalAndTheExistingRegistryAndPublicV2RejectThisCandidate() {
+    void descriptorUsesCanonicalIdentityButRegistryRequiresBaselineEngines() {
         try (var engine = new MerchantRiskSignalEngine()) {
             assertThat(engine.descriptor().engineId()).isEqualTo("merchant.primary");
             assertThat(engine.descriptor().engineType()).isEqualTo(FraudEngineType.MERCHANT_RISK);
             assertThat(engine.descriptor().engineLanguage()).isEqualTo("java");
             assertThat(engine.descriptor().version()).isEqualTo("merchant-v1");
             assertThat(engine.descriptor().required()).isFalse();
-            assertThatThrownBy(() -> new FraudSignalEngineRegistry(List.of(engine))).hasMessage("ENGINE_REGISTRY_UNKNOWN_ENGINE_ID");
-            assertThatThrownBy(() -> new EngineIntelligenceEngineResult(engine.descriptor().engineId(), FraudEngineType.MERCHANT_RISK,
-                    FraudEngineStatus.UNAVAILABLE, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()))
-                    .hasMessage("ENGINE_INTELLIGENCE_UNKNOWN_ENGINE_ID");
+            assertThatThrownBy(() -> new FraudSignalEngineRegistry(List.of(engine)))
+                    .hasMessage("ENGINE_REGISTRY_REQUIRED_ENGINE_MISSING");
+            assertThat(new EngineIntelligenceEngineResult(engine.descriptor().engineId(), FraudEngineType.MERCHANT_RISK,
+                    FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()).status())
+                    .isEqualTo(FraudEngineStatus.SKIPPED);
         }
-        assertThat(FraudEngineIdentityContract.engineOrder()).containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
-        assertThat(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION).isEqualTo(2);
-        assertThat(FraudEngineIdentityContract.maxEngineIntelligenceEngines()).isEqualTo(4);
+        assertThat(FraudEngineIdentityContract.engineOrder()).containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                "merchant.primary", "graph.primary");
+        assertThat(FraudEngineIdentityContract.maxEngineIntelligenceEngines()).isEqualTo(6);
         assertThat(FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_SERIALIZED_BYTES).isEqualTo(16_384);
     }
 

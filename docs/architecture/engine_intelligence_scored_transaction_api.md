@@ -46,8 +46,8 @@ The public detail response exposes:
 
 `engineIntelligence.status=ABSENT` is explicit and expected for old transactions or periods when producer emission was
 disabled and no projection exists. The scored transaction remains readable. The JSON shape includes explicit null
-`contractVersion`, `generatedAt`, and `comparison` fields plus empty `engines`, `diagnosticSignals`, and `warnings`
-arrays.
+`generatedAt` and `comparison` fields plus empty `engines`, `diagnosticSignals`, and `warnings` arrays. The nested
+Engine Intelligence response has no contract-version field.
 
 `engineIntelligence.status=UNAVAILABLE` is explicit when the engine intelligence projection read path is degraded. The
 scored transaction fields still come from the scored transaction projection, with the same explicit null-and-empty-array

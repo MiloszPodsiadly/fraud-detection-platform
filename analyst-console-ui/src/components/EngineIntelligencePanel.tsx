@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { createAlertsApiClient } from "../api/alertsApi.js";
 import { isAbortError } from "../api/apiErrors.js";
 import type {
-  EngineComparison, EngineIntelligenceContractVersion, EngineResult, EngineWarning
+  EngineComparison, EngineResult, EngineWarning
 } from "../engineIntelligence/engineIntelligenceContractTypes.js";
 import {
   BoundedEngineResultsView,
@@ -142,7 +142,7 @@ function EngineIntelligenceContent({ result }: { result: EnginePanelResult | nul
   return (
     <div className="engineIntelligenceBody">
       <ComparisonSection comparison={result.comparison} />
-      <EngineResultList engines={result.engines} contractVersion={result.contractVersion} />
+      <EngineResultList engines={result.engines} />
       <DiagnosticSignalList signals={result.diagnosticSignals} />
       <EngineIntelligenceWarningList warnings={result.warnings} />
     </div>
@@ -162,9 +162,8 @@ function ComparisonSection({ comparison }: { comparison: EngineComparison }) {
   );
 }
 
-function EngineResultList({ engines, contractVersion }: {
+function EngineResultList({ engines }: {
   engines: readonly EngineResult[];
-  contractVersion: EngineIntelligenceContractVersion;
 }) {
   return (
     <BoundedEngineResultsView
@@ -178,7 +177,6 @@ function EngineResultList({ engines, contractVersion }: {
       ReasonCodesComponent={ReasonCodes}
       showDisplayName
       hideRiskForOperationalStatus
-      contractVersion={contractVersion}
     />
   );
 }

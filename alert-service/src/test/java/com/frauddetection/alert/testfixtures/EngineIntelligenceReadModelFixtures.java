@@ -19,18 +19,19 @@ import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreBuck
 import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreDeltaBucket;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
 import com.frauddetection.common.events.intelligence.MlModelIdentity;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 
 import java.time.Instant;
 import java.util.List;
 
-/** Canonical test-only Engine Intelligence v2 scenarios shared by feedback and projection tests. */
-public final class EngineIntelligenceV2TestFixtures {
+/** Canonical six-engine scenarios shared by feedback and projection tests. */
+public final class EngineIntelligenceReadModelFixtures {
     private static final Instant PROJECTION_GENERATED_AT = Instant.parse("2026-06-01T06:00:01Z");
     private static final Instant FEEDBACK_GENERATED_AT = Instant.parse("2026-06-25T09:00:03Z");
     private static final String RULES_ENGINE = "rules.primary";
     private static final String ML_ENGINE = "ml.python.primary";
 
-    private EngineIntelligenceV2TestFixtures() {
+    private EngineIntelligenceReadModelFixtures() {
     }
 
     public static EngineIntelligenceSummary rulesHighMlTimeoutSummary() {
@@ -67,9 +68,8 @@ public final class EngineIntelligenceV2TestFixtures {
                 modelIdentity
         );
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 FEEDBACK_GENERATED_AT,
-                List.of(rules, ml),
+                sixEngines(rules, ml),
                 comparison(EngineIntelligenceAgreementStatus.AGREEMENT,
                         EngineIntelligenceRiskMismatchStatus.SAME_RISK_LEVEL,
                         EngineIntelligenceScoreDeltaBucket.SMALL),
@@ -98,9 +98,8 @@ public final class EngineIntelligenceV2TestFixtures {
                 )
         );
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 PROJECTION_GENERATED_AT,
-                List.of(rules, ml),
+                sixEngines(rules, ml),
                 comparison(EngineIntelligenceAgreementStatus.DISAGREEMENT,
                         EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
                         EngineIntelligenceScoreDeltaBucket.LARGE),
@@ -120,11 +119,10 @@ public final class EngineIntelligenceV2TestFixtures {
         return readModel(transactionId, rulesCriticalMlAvailableSummary(modelIdentity));
     }
 
-    /** Deliberately malformed v2 read model: required ML is absent, so response mapping must fail closed. */
-    public static EngineIntelligenceReadModel negativeRulesOnlyV2ReadModel(String transactionId) {
+    /** Deliberately incomplete read model: required engines are absent, so response mapping must fail closed. */
+    public static EngineIntelligenceReadModel negativeRulesOnlyReadModel(String transactionId) {
         return EngineIntelligenceReadModel.projected(
                 transactionId,
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 FEEDBACK_GENERATED_AT,
                 comparisonReadModel(EngineIntelligenceAgreementStatus.PARTIAL,
                         EngineIntelligenceRiskMismatchStatus.NOT_COMPARABLE,
@@ -157,9 +155,8 @@ public final class EngineIntelligenceV2TestFixtures {
                 List.of("ML_MODEL_TIMEOUT")
         );
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 generatedAt,
-                List.of(rules(rulesRisk, rulesScoreBucket, rulesReasonCodes), ml),
+                sixEngines(rules(rulesRisk, rulesScoreBucket, rulesReasonCodes), ml),
                 comparison(EngineIntelligenceAgreementStatus.PARTIAL,
                         EngineIntelligenceRiskMismatchStatus.NOT_COMPARABLE,
                         EngineIntelligenceScoreDeltaBucket.UNAVAILABLE),
@@ -180,6 +177,32 @@ public final class EngineIntelligenceV2TestFixtures {
                 risk,
                 scoreBucket,
                 reasonCodes
+        );
+    }
+
+    private static List<EngineIntelligenceEngineResult> sixEngines(
+            EngineIntelligenceEngineResult rules,
+            EngineIntelligenceEngineResult ml
+    ) {
+        return List.of(
+                rules,
+                ml,
+                notEvaluated(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID, FraudEngineType.VELOCITY),
+                notEvaluated(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID, FraudEngineType.DEVICE_RISK),
+                notEvaluated(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID, FraudEngineType.MERCHANT_RISK),
+                notEvaluated(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID, FraudEngineType.GRAPH_RISK)
+        );
+    }
+
+    private static EngineIntelligenceEngineResult notEvaluated(String engineId, FraudEngineType engineType) {
+        return new EngineIntelligenceEngineResult(
+                engineId,
+                engineType,
+                FraudEngineStatus.SKIPPED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of(),
+                null
         );
     }
 
@@ -214,7 +237,7 @@ public final class EngineIntelligenceV2TestFixtures {
     private static EngineIntelligenceReadModel readModel(String transactionId, EngineIntelligenceSummary summary) {
         var result = new EngineIntelligenceProjectionMapper(new EngineIntelligenceProjectionPolicy())
                 .map(transactionId, new ScoringOccurrenceOwnership(
-                        "ei-v2-test-event", summary.generatedAt().minusSeconds(1), "a".repeat(64)), summary, null);
+                "ei-read-model-test-event", summary.generatedAt().minusSeconds(1), "a".repeat(64)), summary, null);
         var projection = result.projection().orElseThrow();
         return new EngineIntelligenceReadModelMapper().map(projection);
     }

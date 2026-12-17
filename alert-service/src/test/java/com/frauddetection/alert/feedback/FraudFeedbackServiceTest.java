@@ -25,7 +25,7 @@ import com.frauddetection.alert.regulated.RegulatedMutationTransactionMode;
 import com.frauddetection.alert.regulated.RegulatedMutationTransactionRunner;
 import com.frauddetection.alert.security.principal.CurrentAnalystUser;
 import com.frauddetection.alert.service.TransactionMonitoringUseCase;
-import com.frauddetection.alert.testfixtures.EngineIntelligenceV2TestFixtures;
+import com.frauddetection.alert.testfixtures.EngineIntelligenceReadModelFixtures;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
@@ -281,7 +281,7 @@ class FraudFeedbackServiceTest {
     @Test
     void rulesOnlyV2ReadModelIsUnavailableAndDoesNotBackfillLineage() {
         when(engineIntelligenceReadService.readForOccurrence(eq("txn-1"), any()))
-                .thenReturn(EngineIntelligenceV2TestFixtures.negativeRulesOnlyV2ReadModel("txn-1"));
+                .thenReturn(EngineIntelligenceReadModelFixtures.negativeRulesOnlyReadModel("txn-1"));
 
         FraudFeedbackResponse response = service.create("txn-1", request());
 
@@ -1082,7 +1082,7 @@ class FraudFeedbackServiceTest {
     }
 
     private EngineIntelligenceReadModel projectedEngineIntelligence() {
-        return EngineIntelligenceV2TestFixtures.rulesCriticalMlTimeoutReadModel("txn-1");
+        return EngineIntelligenceReadModelFixtures.rulesCriticalMlTimeoutReadModel("txn-1");
     }
 
     private EngineIntelligenceReadModel projectedEngineIntelligenceWithAvailableMl(
@@ -1090,7 +1090,7 @@ class FraudFeedbackServiceTest {
             String modelVersion,
             String featureContractVersion
     ) {
-        return EngineIntelligenceV2TestFixtures.rulesCriticalMlAvailableReadModel(
+        return EngineIntelligenceReadModelFixtures.rulesCriticalMlAvailableReadModel(
                 "txn-1", new MlModelIdentity(modelName, modelVersion, featureContractVersion));
     }
 

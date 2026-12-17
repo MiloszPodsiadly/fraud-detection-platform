@@ -16,12 +16,11 @@ the active lease fence after a successful projection or a confirmed stale no-op.
 must not be mixed with baseline `transactions.dead-letter` recovery.
 
 Live, DLT, and redrive inputs share the strict outer `TransactionScoredEvent` contract: version 2 with exactly one
-complete ML evidence outcome. An unsupported outer version or incomplete evidence fails closed before projection;
-when a nested Engine Intelligence summary is present, alert-service recovery accepts only fully valid v2 or expanded v3
-and retains that exact summary version through the pending inbox, Mongo projection, and redrive. A changed version/body
-under the same authoritative occurrence is a conflict, not a replacement. Recovery never selects a historical parser,
-down-converts a summary, or fabricates missing evidence. The shipping producer remains v2; v3 fixture support is not
-candidate engine activation or permission to expose v3 through REST/React before the G05 API work.
+complete ML evidence outcome. An unsupported outer version or incomplete evidence fails closed before projection. A
+present nested Engine Intelligence summary must satisfy the one canonical six-slot schema; a retired nested
+`contractVersion` field, partial inventory, or changed body under the same authoritative occurrence is rejected as
+malformed or conflicting input. Recovery never selects a historical parser, rewrites a summary, or fabricates missing
+evidence. The outer event version remains independent from the nested schema.
 
 The implementation ownership path is
 `alert-service/src/main/java/com/frauddetection/alert/messaging/EngineIntelligenceProjectionEventListener.java` ->
@@ -29,8 +28,8 @@ The implementation ownership path is
 `alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligencePendingProjection.java` ->
 `alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligenceMongoConversionsConfiguration.java` ->
 `alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligencePendingProjectionWorker.java`.
-Mongo conversion validates the same versioned summary on read, preserves existing v2 records, and stores newly deferred
-summaries as versioned BSON documents. Projection-only redrive remains owned by
+Mongo conversion validates the canonical summary on read, preserves BSON date/time precision, and stores newly deferred
+summaries without nested version metadata. Projection-only redrive remains owned by
 `alert-service/src/main/java/com/frauddetection/alert/messaging/EngineIntelligenceRedriveListener.java`.
 
 ## Controlled projection-only redrive

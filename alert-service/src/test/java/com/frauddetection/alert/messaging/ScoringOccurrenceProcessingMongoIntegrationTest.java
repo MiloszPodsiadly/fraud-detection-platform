@@ -52,7 +52,6 @@ import com.frauddetection.alert.suspicious.SuspiciousTransactionDocument;
 import com.frauddetection.alert.suspicious.SuspiciousTransactionProjectionService;
 import com.frauddetection.alert.suspicious.SuspiciousTransactionRepository;
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
-import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
@@ -104,7 +103,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 @Testcontainers
@@ -425,14 +423,9 @@ class ScoringOccurrenceProcessingMongoIntegrationTest {
     @Test
     void newerOccurrenceWithInvalidDiagnosticsCannotInheritPreviousModelIdentity() {
         TransactionScoredEvent earlier = event("event-a", BASE_TIME, 0.81d, "model-a");
-        EngineIntelligenceSummary invalidDiagnostics = spy(engineIntelligence(
-                BASE_TIME.plusSeconds(1),
-                "model-b",
-                0.42d
-        ));
-        when(invalidDiagnostics.contractVersion()).thenReturn(
-                FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION + 1
-        );
+        EngineIntelligenceSummary invalidDiagnostics = mock(EngineIntelligenceSummary.class);
+        when(invalidDiagnostics.generatedAt()).thenReturn(BASE_TIME.plusSeconds(1));
+        when(invalidDiagnostics.engines()).thenReturn(List.of());
         TransactionScoredEvent newer = event(
                 "event-b",
                 BASE_TIME.plusSeconds(1),
@@ -1139,7 +1132,6 @@ class ScoringOccurrenceProcessingMongoIntegrationTest {
 
     private EngineIntelligenceSummary engineIntelligence(Instant generatedAt, String modelVersion, double score) {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 generatedAt,
                 List.of(
                         new EngineIntelligenceEngineResult(
@@ -1158,7 +1150,15 @@ class ScoringOccurrenceProcessingMongoIntegrationTest {
                                 EngineIntelligenceScoreBucket.from(FraudEngineStatus.AVAILABLE, score),
                                 List.of("MODEL_HIGH_RISK"),
                                 modelIdentity(modelVersion)
-                        )
+                        ),
+                        new EngineIntelligenceEngineResult("velocity.primary", FraudEngineType.VELOCITY,
+                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        new EngineIntelligenceEngineResult("device.primary", FraudEngineType.DEVICE_RISK,
+                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        new EngineIntelligenceEngineResult("merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        new EngineIntelligenceEngineResult("graph.primary", FraudEngineType.GRAPH_RISK,
+                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of())
                 ),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,

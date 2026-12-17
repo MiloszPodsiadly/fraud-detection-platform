@@ -1,5 +1,3 @@
-export type EngineIntelligenceContractVersion = 2 | 3;
-
 export interface EngineComparison {
   comparisonType: "RULES_VS_ML";
   comparedEngineIds: readonly string[];

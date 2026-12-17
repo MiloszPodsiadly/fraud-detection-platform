@@ -1,7 +1,6 @@
 package com.frauddetection.common.events.intelligence;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
@@ -13,7 +12,6 @@ import com.frauddetection.common.events.enums.RiskLevel;
 import java.util.List;
 import java.util.Objects;
 
-@JsonIgnoreProperties(ignoreUnknown = true)
 @JsonPropertyOrder({"engineId", "engineType", "status", "riskLevel", "scoreBucket", "reasonCodes", "modelIdentity"})
 public final class EngineIntelligenceEngineResult {
     private final String engineId;
@@ -24,7 +22,6 @@ public final class EngineIntelligenceEngineResult {
     private final List<String> reasonCodes;
     private final MlModelIdentity modelIdentity;
 
-    /** Legacy constructor: unversioned construction always means the current v2 contract. */
     @JsonCreator
     public EngineIntelligenceEngineResult(
             @JsonProperty("engineId") String engineId,
@@ -35,8 +32,18 @@ public final class EngineIntelligenceEngineResult {
             @JsonProperty("reasonCodes") List<String> reasonCodes,
             @JsonProperty("modelIdentity") MlModelIdentity modelIdentity
     ) {
-        this(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION,
-                engineId, engineType, status, riskLevel, scoreBucket, reasonCodes, modelIdentity);
+        this.engineId = engineId;
+        this.engineType = engineType;
+        this.status = status;
+        this.riskLevel = riskLevel;
+        this.scoreBucket = scoreBucket;
+        this.reasonCodes = EngineIntelligenceValuePolicy.copyBounded(
+                reasonCodes,
+                EngineIntelligenceValuePolicy.MAX_REASON_CODES_PER_ENGINE,
+                "reasonCodes"
+        );
+        this.modelIdentity = modelIdentity;
+        requireValid();
     }
 
     public EngineIntelligenceEngineResult(
@@ -50,50 +57,9 @@ public final class EngineIntelligenceEngineResult {
         this(engineId, engineType, status, riskLevel, scoreBucket, reasonCodes, null);
     }
 
-    private EngineIntelligenceEngineResult(
-            int contractVersion,
-            String engineId,
-            FraudEngineType engineType,
-            FraudEngineStatus status,
-            RiskLevel riskLevel,
-            EngineIntelligenceScoreBucket scoreBucket,
-            List<String> reasonCodes,
-            MlModelIdentity modelIdentity
-    ) {
-        FraudEngineIdentityContract.definitionForVersion(contractVersion);
-        this.engineId = engineId;
-        this.engineType = engineType;
-        this.status = status;
-        this.riskLevel = riskLevel;
-        this.scoreBucket = scoreBucket;
-        this.reasonCodes = EngineIntelligenceValuePolicy.copyBounded(
-                reasonCodes,
-                EngineIntelligenceValuePolicy.MAX_REASON_CODES_PER_ENGINE,
-                "reasonCodes"
-        );
-        this.modelIdentity = modelIdentity;
-        requireValidForContractVersion(contractVersion);
-    }
-
-    /** Explicit construction path for fixtures or readers that already know the aggregate version. */
-    public static EngineIntelligenceEngineResult forContractVersion(
-            int contractVersion,
-            String engineId,
-            FraudEngineType engineType,
-            FraudEngineStatus status,
-            RiskLevel riskLevel,
-            EngineIntelligenceScoreBucket scoreBucket,
-            List<String> reasonCodes,
-            MlModelIdentity modelIdentity
-    ) {
-        return new EngineIntelligenceEngineResult(contractVersion, engineId, engineType, status,
-                riskLevel, scoreBucket, reasonCodes, modelIdentity);
-    }
-
-    void requireValidForContractVersion(int contractVersion) {
-        FraudEngineIdentityContract.definitionForVersion(contractVersion);
+    void requireValid() {
         Objects.requireNonNull(engineType, "engineType is required");
-        EngineIntelligenceValuePolicy.requireEngineIdentity(contractVersion, engineId, engineType);
+        EngineIntelligenceValuePolicy.requireEngineIdentity(engineId, engineType);
         Objects.requireNonNull(status, "status is required");
         Objects.requireNonNull(scoreBucket, "scoreBucket is required");
         if (status == FraudEngineStatus.AVAILABLE && riskLevel == null) {
@@ -108,29 +74,39 @@ public final class EngineIntelligenceEngineResult {
         if (status != FraudEngineStatus.AVAILABLE && scoreBucket != EngineIntelligenceScoreBucket.UNAVAILABLE) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_OPERATIONAL_STATUS_SCORE_BUCKET_INVALID");
         }
-        reasonCodes.forEach(reasonCode -> EngineIntelligenceValuePolicy.requireReasonCode(reasonCode, contractVersion));
-        reasonCodes.forEach(reasonCode -> EngineIntelligenceReasonCodePolicy.requireOwnedByEngine(
-                contractVersion, engineId, reasonCode));
+        if (FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID.equals(engineId)
+                && status == FraudEngineStatus.AVAILABLE) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DEVICE_SCORE_UNCALIBRATED");
+        }
+        reasonCodes.forEach(EngineIntelligenceValuePolicy::requireReasonCode);
+        reasonCodes.forEach(reasonCode -> EngineIntelligenceReasonCodePolicy.requireOwnedByEngine(engineId, reasonCode));
         validateModelIdentity(engineType, status, modelIdentity);
-        if (isUncalibratedCandidate(engineId, contractVersion)) {
-            if (status != FraudEngineStatus.DEGRADED && status != FraudEngineStatus.UNAVAILABLE) {
-                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_CANDIDATE_STATUS_INVALID");
+
+        if (status == FraudEngineStatus.SKIPPED) {
+            if (!reasonCodes.isEmpty() || modelIdentity != null) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_SKIPPED_ENGINE_HAS_OBSERVATIONS");
             }
-            if (riskLevel != null || scoreBucket != EngineIntelligenceScoreBucket.UNAVAILABLE || modelIdentity != null) {
-                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_CANDIDATE_SCORE_INVALID");
-            }
-            if (reasonCodes.isEmpty()) {
-                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_CANDIDATE_REASON_REQUIRED");
-            }
-            requireCandidateReasonStatusCoherence(engineId, status, reasonCodes);
+            return;
+        }
+        if (isUncalibratedCandidate(engineId)) {
+            requireCandidateStatusAndValues();
+            requireCandidateReasonStatusCoherence();
         }
     }
 
-    private static void requireCandidateReasonStatusCoherence(
-            String engineId,
-            FraudEngineStatus status,
-            List<String> reasonCodes
-    ) {
+    private void requireCandidateStatusAndValues() {
+        if (status != FraudEngineStatus.DEGRADED && status != FraudEngineStatus.UNAVAILABLE) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_CANDIDATE_STATUS_INVALID");
+        }
+        if (riskLevel != null || scoreBucket != EngineIntelligenceScoreBucket.UNAVAILABLE || modelIdentity != null) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_CANDIDATE_SCORE_INVALID");
+        }
+        if (reasonCodes.isEmpty()) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_CANDIDATE_REASON_REQUIRED");
+        }
+    }
+
+    private void requireCandidateReasonStatusCoherence() {
         if (FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)) {
             boolean informative = reasonCodes.contains("MERCHANT_FIRST_OBSERVED_IN_WINDOW")
                     || reasonCodes.contains("MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW");
@@ -150,10 +126,9 @@ public final class EngineIntelligenceEngineResult {
         }
     }
 
-    private static boolean isUncalibratedCandidate(String engineId, int contractVersion) {
-        return contractVersion == FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
-                && (FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)
-                || FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId));
+    private static boolean isUncalibratedCandidate(String engineId) {
+        return FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)
+                || FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId);
     }
 
     private static void validateModelIdentity(

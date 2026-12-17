@@ -5430,7 +5430,7 @@ components:
         - $ref: "#/components/schemas/EngineIntelligenceDegradedResponse"
         - $ref: "#/components/schemas/EngineIntelligenceAbsentResponse"
         - $ref: "#/components/schemas/EngineIntelligenceUnavailableResponse"
-      description: Bounded analyst diagnostic response assembled from the alert-service engine intelligence projection. AVAILABLE and DEGRADED responses preserve nested contractVersion 2 or 3, canonical UTC generatedAt, required Rules and ML results, a Rules-vs-ML-only comparison, and bounded arrays. Version 2 permits optional Velocity and non-AVAILABLE Device Risk; version 3 additionally permits uncalibrated Merchant and Graph diagnostics with no risk level, calibrated score bucket, model identity, or source evidence. The nested summary is capped at 16,384 serialized bytes. Runtime validators enforce version-specific identity, order, reason-code, and status semantics. ABSENT and UNAVAILABLE responses include explicit null contractVersion, generatedAt, and comparison fields plus empty arrays. It is not a final decision, payment authorization, automatic approve, automatic decline, automatic block, model promotion, threshold recommendation, recommendation layer, workflow action, or bank authorization.
+      description: Bounded analyst diagnostic response assembled from the alert-service engine intelligence projection. AVAILABLE and DEGRADED responses contain the exact six canonical engine slots in canonical order, a Rules-vs-ML-only comparison, and bounded arrays. The nested summary is capped at 16,384 serialized bytes. Runtime validators enforce identity, order, reason-code, and status semantics. ABSENT and UNAVAILABLE responses include explicit null generatedAt and comparison fields plus empty arrays. It is not a final decision, payment authorization, automatic approve, automatic decline, automatic block, model promotion, threshold recommendation, recommendation layer, workflow action, or bank authorization.
     EngineIntelligenceAvailableResponse:
       allOf:
         - $ref: "#/components/schemas/EngineIntelligenceProjectedResponse"
@@ -5472,15 +5472,11 @@ components:
     EngineIntelligenceEmptyResponse:
       type: object
       additionalProperties: false
-      required: [status, contractVersion, generatedAt, comparison, engines, diagnosticSignals, warnings]
+      required: [status, generatedAt, comparison, engines, diagnosticSignals, warnings]
       properties:
         status:
           type: string
           enum: [ABSENT, UNAVAILABLE]
-        contractVersion:
-          nullable: true
-          enum: [null]
-          description: Always null for ABSENT and UNAVAILABLE.
         generatedAt:
           nullable: true
           enum: [null]
@@ -5510,17 +5506,12 @@ components:
     EngineIntelligenceProjectedResponse:
       type: object
       additionalProperties: false
-      required: [status, contractVersion, generatedAt, comparison, engines, diagnosticSignals, warnings]
+      required: [status, generatedAt, comparison, engines, diagnosticSignals, warnings]
       properties:
         status:
           type: string
           enum: [AVAILABLE, DEGRADED]
           description: AVAILABLE and DEGRADED responses must include a complete public engine-intelligence contract. DEGRADED marks bounded public exposure with warning or operational engine state; it does not authorize payment, workflow, scoring, model promotion, or threshold changes.
-        contractVersion:
-          type: integer
-          enum: [2, 3]
-          minimum: 2
-          maximum: 3
         generatedAt:
           type: string
           format: date-time
@@ -5530,9 +5521,9 @@ components:
           $ref: "#/components/schemas/EngineIntelligenceComparisonResponse"
         engines:
           type: array
-          minItems: 2
+          minItems: 6
           maxItems: 6
-          description: ContractVersion 2 permits at most four canonical engines. ContractVersion 3 permits at most six and additionally allows uncalibrated Merchant and Graph candidate diagnostics. Device Risk, Merchant, and Graph are never AVAILABLE and carry no risk level or calibrated score bucket. Comparison remains Rules-vs-ML only. Runtime validators enforce uniqueness, version-specific membership, and canonical order.
+          description: Exactly the six canonical engines in canonical order. Device Risk, Merchant, and Graph are never AVAILABLE and carry no risk level or calibrated score bucket. Comparison remains Rules-vs-ML only. Runtime validators enforce unique identity, membership, and order.
           items:
             $ref: "#/components/schemas/EngineIntelligenceEngineResponse"
         diagnosticSignals:
@@ -5545,35 +5536,6 @@ components:
           maxItems: 10
           items:
             $ref: "#/components/schemas/EngineIntelligenceWarningResponse"
-      allOf:
-        - oneOf:
-            - type: object
-              required: [contractVersion]
-              properties:
-                contractVersion:
-                  enum: [2]
-                engines:
-                  maxItems: 4
-                  items:
-                    not:
-                      properties:
-                        engineId:
-                          enum: [merchant.primary, graph.primary]
-                      required: [engineId]
-                diagnosticSignals:
-                  items:
-                    not:
-                      properties:
-                        engineId:
-                          enum: [merchant.primary, graph.primary]
-                      required: [engineId]
-            - type: object
-              required: [contractVersion]
-              properties:
-                contractVersion:
-                  enum: [3]
-                engines:
-                  maxItems: 6
     EngineIntelligenceComparisonResponse:
       type: object
       additionalProperties: false
@@ -5733,6 +5695,38 @@ components:
                 properties:
                   engineId:
                     enum: [merchant.primary, graph.primary]
+            - allOf:
+                - $ref: "#/components/schemas/MerchantEngineIdentity"
+                - type: object
+                  required: [status, riskLevel, scoreBucket, reasonCodes]
+                  properties:
+                    status:
+                      enum: [NOT_APPLICABLE]
+                    riskLevel:
+                      nullable: true
+                      enum: [null]
+                    scoreBucket:
+                      enum: [UNAVAILABLE]
+                    reasonCodes:
+                      maxItems: 0
+                  not:
+                    required: [modelIdentity]
+            - allOf:
+                - $ref: "#/components/schemas/GraphEngineIdentity"
+                - type: object
+                  required: [status, riskLevel, scoreBucket, reasonCodes]
+                  properties:
+                    status:
+                      enum: [NOT_APPLICABLE]
+                    riskLevel:
+                      nullable: true
+                      enum: [null]
+                    scoreBucket:
+                      enum: [UNAVAILABLE]
+                    reasonCodes:
+                      maxItems: 0
+                  not:
+                    required: [modelIdentity]
       properties:
         engineId:
           type: string
@@ -5949,9 +5943,6 @@ components:
         reason:
           type: string
           enum: [NOT_PROJECTED]
-        contractVersion:
-          type: integer
-          enum: [2, 3]
         generatedAt:
           type: string
           format: date-time
@@ -5972,6 +5963,7 @@ components:
           maximum: 10
         engines:
           type: array
+          minItems: 6
           maxItems: 6
           items:
             $ref: "#/components/schemas/EngineIntelligenceEngineReadModel"
@@ -5992,42 +5984,27 @@ components:
               properties:
                 available:
                   enum: [false]
+                reason:
+                  enum: [NOT_PROJECTED]
               not:
-                required: [contractVersion]
+                anyOf:
+                  - required: [generatedAt]
+                  - required: [comparison]
+                  - required: [engineCount]
+                  - required: [diagnosticSignalCount]
+                  - required: [warningCount]
+                  - required: [engines]
+                  - required: [diagnosticSignals]
+                  - required: [warnings]
             - type: object
-              required: [available, contractVersion]
+              required: [available, generatedAt, comparison, engineCount, diagnosticSignalCount, warningCount, engines, diagnosticSignals, warnings]
               properties:
                 available:
                   enum: [true]
-                contractVersion:
-                  enum: [2]
                 engineCount:
-                  maximum: 4
+                  enum: [6]
                 engines:
-                  maxItems: 4
-                  items:
-                    not:
-                      properties:
-                        engineId:
-                          enum: [merchant.primary, graph.primary]
-                      required: [engineId]
-                diagnosticSignals:
-                  items:
-                    not:
-                      properties:
-                        engineId:
-                          enum: [merchant.primary, graph.primary]
-                      required: [engineId]
-            - type: object
-              required: [available, contractVersion]
-              properties:
-                available:
-                  enum: [true]
-                contractVersion:
-                  enum: [3]
-                engineCount:
-                  maximum: 6
-                engines:
+                  minItems: 6
                   maxItems: 6
     EngineIntelligenceComparisonReadModel:
       type: object
@@ -6141,6 +6118,36 @@ components:
                 properties:
                   engineId:
                     enum: [merchant.primary, graph.primary]
+            - allOf:
+                - $ref: "#/components/schemas/MerchantEngineIdentity"
+                - type: object
+                  required: [status, scoreBucket, reasonCodes]
+                  properties:
+                    status:
+                      enum: [SKIPPED]
+                    scoreBucket:
+                      enum: [UNAVAILABLE]
+                    reasonCodes:
+                      maxItems: 0
+                  not:
+                    anyOf:
+                      - required: [riskLevel]
+                      - required: [modelIdentity]
+            - allOf:
+                - $ref: "#/components/schemas/GraphEngineIdentity"
+                - type: object
+                  required: [status, scoreBucket, reasonCodes]
+                  properties:
+                    status:
+                      enum: [SKIPPED]
+                    scoreBucket:
+                      enum: [UNAVAILABLE]
+                    reasonCodes:
+                      maxItems: 0
+                  not:
+                    anyOf:
+                      - required: [riskLevel]
+                      - required: [modelIdentity]
     EngineIntelligenceDiagnosticSignalReadModel:
       type: object
       additionalProperties: false
@@ -6179,6 +6186,43 @@ components:
           maxLength: 128
           pattern: '^(?!.*[\x00-\x1F\x7F])\S(?:.*\S)?$'
       allOf:
+        - oneOf:
+            - type: object
+              required: [engineStatus, signalCategory, riskLevel, scoreBucket]
+              properties:
+                engineStatus:
+                  enum: [AVAILABLE]
+                signalCategory:
+                  enum: [FRAUD_SIGNAL]
+                riskLevel:
+                  type: string
+                  enum: [LOW, MEDIUM, HIGH, CRITICAL]
+                scoreBucket:
+                  enum: [LOW, MEDIUM, HIGH, VERY_HIGH]
+            - type: object
+              required: [engineStatus, signalCategory, scoreBucket]
+              properties:
+                engineStatus:
+                  enum: [AVAILABLE, UNAVAILABLE, DEGRADED, TIMEOUT, FALLBACK_USED, NOT_APPLICABLE]
+                signalCategory:
+                  enum: [OPERATIONAL_SIGNAL]
+                riskLevel:
+                  nullable: true
+                  enum: [null]
+                scoreBucket:
+                  enum: [UNAVAILABLE]
+            - type: object
+              required: [engineStatus, signalCategory, scoreBucket]
+              properties:
+                engineStatus:
+                  enum: [DEGRADED, UNAVAILABLE]
+                signalCategory:
+                  enum: [DIAGNOSTIC_SIGNAL]
+                riskLevel:
+                  nullable: true
+                  enum: [null]
+                scoreBucket:
+                  enum: [UNAVAILABLE]
         - oneOf:
             - allOf:
                 - $ref: "#/components/schemas/MerchantEngineIdentity"
@@ -6249,7 +6293,7 @@ components:
     DeviceEngineIdentity:
       type: object
       required: [engineId, engineType]
-      description: Version 2 diagnostic identity only. Runtime validation requires a non-AVAILABLE status, null risk level, and UNAVAILABLE score bucket until Device Risk is calibrated.
+      description: Diagnostic identity for an uncalibrated Device Risk engine. Runtime validation requires a non-AVAILABLE status, null risk level, and UNAVAILABLE score bucket.
       properties:
         engineId:
           type: string
@@ -6260,7 +6304,7 @@ components:
     MerchantEngineIdentity:
       type: object
       required: [engineId, engineType]
-      description: Version 3 uncalibrated candidate identity. Runtime validation requires DEGRADED or UNAVAILABLE status with no risk level, calibrated score bucket, model identity, or source evidence.
+      description: Uncalibrated Merchant candidate identity. Runtime validation requires a bounded non-AVAILABLE status with no risk level, calibrated score bucket, model identity, or source evidence.
       properties:
         engineId:
           type: string
@@ -6271,7 +6315,7 @@ components:
     GraphEngineIdentity:
       type: object
       required: [engineId, engineType]
-      description: Version 3 uncalibrated candidate identity. Runtime validation requires DEGRADED or UNAVAILABLE status with no risk level, calibrated score bucket, model identity, or source evidence.
+      description: Uncalibrated Graph candidate identity. Runtime validation requires a bounded non-AVAILABLE status with no risk level, calibrated score bucket, model identity, or source evidence.
       properties:
         engineId:
           type: string

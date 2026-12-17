@@ -31,18 +31,19 @@ class AlertServiceTransactionScoredEventDeserializationCompatibilityTest {
     }
 
     @Test
-    void alertServiceDeserializesVersion2DeviceSummaryAndKeepsMlEvidenceOmissionOwnership() throws Exception {
+    void alertServiceDeserializesCanonicalDeviceSummaryAndKeepsMlEvidenceOmissionOwnership() throws Exception {
         ObjectNode eventJson = (ObjectNode) objectMapper.readTree(
                 AlertServiceTransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson()
         );
         ObjectNode summary = (ObjectNode) eventJson.path("engineIntelligence");
-        summary.put("contractVersion", 2);
         summary.set("engines", objectMapper.readTree("""
                 [
                   {"engineId":"rules.primary","engineType":"RULES","status":"AVAILABLE","riskLevel":"HIGH","scoreBucket":"HIGH","reasonCodes":["HIGH_VELOCITY"]},
                   {"engineId":"ml.python.primary","engineType":"ML_MODEL","status":"TIMEOUT","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":["ML_MODEL_TIMEOUT"]},
-                  {"engineId":"velocity.primary","engineType":"VELOCITY","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":["VELOCITY_FEATURES_UNAVAILABLE"]},
-                  {"engineId":"device.primary","engineType":"DEVICE_RISK","status":"DEGRADED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":["DEVICE_SCORE_NOT_CALIBRATED"]}
+                  {"engineId":"velocity.primary","engineType":"VELOCITY","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]},
+                  {"engineId":"device.primary","engineType":"DEVICE_RISK","status":"DEGRADED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":["DEVICE_SCORE_NOT_CALIBRATED"]},
+                  {"engineId":"merchant.primary","engineType":"MERCHANT_RISK","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]},
+                  {"engineId":"graph.primary","engineType":"GRAPH_RISK","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]}
                 ]
                 """));
         summary.set("comparison", objectMapper.readTree("""
@@ -54,10 +55,10 @@ class AlertServiceTransactionScoredEventDeserializationCompatibilityTest {
 
         TransactionScoredEvent event = AlertServiceTransactionScoredEventFixtureLoader.deserializeJson(eventJson.toString());
 
-        assertThat(event.engineIntelligence().contractVersion()).isEqualTo(2);
         assertThat(event.engineIntelligence().engines())
                 .extracting(com.frauddetection.common.events.intelligence.EngineIntelligenceEngineResult::engineId)
-                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
         assertThat(event.mlPredictionEvidence()).isNull();
         assertThat(event.mlPredictionEvidenceOmissionReason()).isEqualTo(
                 com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE);
@@ -84,7 +85,7 @@ class AlertServiceTransactionScoredEventDeserializationCompatibilityTest {
 
         assertExistingFields(event);
         assertThat(event.modelVersion()).isEqualTo("v2");
-        assertThat(event.engineIntelligence().engines()).hasSize(2);
+        assertThat(event.engineIntelligence().engines()).hasSize(6);
     }
 
     @Test

@@ -15,10 +15,8 @@ separate private evidence collection; it does not add that exact score to the pu
 
 Both paths admit only outer `TransactionScoredEvent.eventContractVersion = 2` messages with exactly one complete ML
 evidence outcome: canonical evidence or its explicit omission reason. When Engine Intelligence is present, alert-service
-Kafka readers accept only valid nested v2 or expanded v3 summaries. The shipping producer remains v2; v3 candidate
-examples are synthetic contract fixtures and do not activate Merchant or Graph processing. DLT and redrive processing
-use the same strict admission contract; no recovery path selects a historical parser, down-converts the summary, or
-reconstructs missing evidence.
+Kafka readers accept only the versionless canonical six-slot summary. DLT and redrive processing use the same strict
+admission contract; no recovery path selects a historical parser, rewrites the summary, or reconstructs missing evidence.
 
 ## Current Scope
 
@@ -38,8 +36,8 @@ logic. Projection failure must not break base alert projection.
 ## Storage Model
 
 The `engine_intelligence_projections` Mongo collection stores at most one replacement document per transaction ID.
-The document privately records its authoritative `sourceEventId` owner together with the original nested contract version, generated
-timestamp, explicit Rules-vs-ML comparison identity and summary, bounded engine results, bounded
+The document privately records its authoritative `sourceEventId` owner together with generated timestamp, explicit
+Rules-vs-ML comparison identity and summary, bounded engine results, bounded
 diagnostic signals, bounded warnings, counts, projection timestamps, and the bounded ML model identity when it is
 present on the `ml.python.primary` engine result.
 
@@ -83,9 +81,9 @@ Operators must reconcile that explicit ambiguous state instead of treating it as
 ## Projection Policy and Limits
 
 The alert-service projection policy reconstructs a safe copy through the shared bounded public event contract
-before persistence. It enforces at most four engines for v2 or six for v3, 5 diagnostic signals, 10 warnings, 5 reason
-codes per engine, and 128 characters per bounded string. Only version-appropriate allowlisted engine IDs, statuses,
-score buckets, warning codes, and public reason codes are persisted.
+before persistence. A present summary must contain exactly six engines in canonical identity/type order. The policy also
+enforces 5 diagnostic signals, 10 warnings, 5 reason codes per engine, and 128 characters per bounded string. Only
+allowlisted engine IDs, statuses, score buckets, warning codes, and public reason codes are persisted.
 
 Alert-service revalidates reason codes by reconstructing public DTOs rather than maintaining a second
 source-of-truth allowlist. Alert-service projection revalidates public contract values before persistence. It

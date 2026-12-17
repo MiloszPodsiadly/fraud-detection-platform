@@ -36,15 +36,13 @@ not exported.
 
 ## Current Engine Intelligence contract
 
-Active nested Engine Intelligence contract version: 2.
+Engine Intelligence uses one nested versionless schema. A present projection contains exactly the six identities in
+canonical `FraudEngineIdentityContract` order and each slot reports its actual status. A retired nested `contractVersion`
+field, partial inventory, or malformed projection is rejected as `CORRUPTED_PROJECTION`; no legacy reader or conversion
+path is active. The outer `TransactionScoredEvent.eventContractVersion=2` remains a separate event contract.
 
-The dataset mapper accepts only nested `contractVersion=2`. The outer
-`TransactionScoredEvent.eventContractVersion=2` is a separate versioned contract. Missing, nested v1, and unknown
-versions are rejected as `CORRUPTED_PROJECTION`; there is no active v1 reader or compatibility path.
-
-`rules.primary` and `ml.python.primary` are required. `velocity.primary` and `device.primary` are optional and follow
-the canonical engine order. The only comparison is `RULES_VS_ML` over Rules and ML. Device Risk remains diagnostic-only
-and its runtime is disabled; this export does not infer a Device Risk score or risk level.
+The only comparison is `RULES_VS_ML` over Rules and ML. Device Risk remains diagnostic-only and its runtime is disabled;
+this export does not infer a Device Risk score or risk level. A fixed slot does not imply the corresponding engine ran.
 
 Versioned exact ML prediction evidence remains separate from Engine Intelligence. The event carries exactly one of
 `mlPredictionEvidence` or `mlPredictionEvidenceOmissionReason`; this analyst-feedback dataset does not contain or
@@ -130,14 +128,15 @@ mappers and producers remain responsible for sanitizing data before export.
 
 ## Engine reason-code completeness
 
-The current EI v2 projection contains two to four engines in canonical `FraudEngineIdentityContract` order, with Rules
-and ML required. Each engine contributes at most five reason-code occurrences, so the complete export can contain up
-to 20 occurrences. `reasonCodesByEngine` preserves each engine ID and its original code order. `reasonCodes` is the
+The current EI projection contains exactly six engines in canonical `FraudEngineIdentityContract` order. Each engine
+contributes at most five reason-code occurrences, so the complete export can contain up to 30 occurrences.
+`reasonCodesByEngine` includes only engines with actual authorized reason codes and preserves each engine ID and its
+original code order; it does not manufacture reasons for skipped or not-applicable slots. `reasonCodes` is the
 same complete sequence flattened in canonical engine order for consumers that need a single list. The exporter keeps
 repeated codes and does not truncate or deduplicate them; the record rejects any mismatch between the grouped and
 flattened forms.
 
-Diagnostic signals have their own global limit of five and are never included in the 20 engine reason-code count. A
+Diagnostic signals have their own global limit of five and are never included in the 30 engine reason-code count. A
 missing projection emits empty engine-code groups, flattened reason codes, and diagnostic signals. The internal record
 shape is defined in `docs/schemas/engine_intelligence_feedback_dataset_record.schema.json`. It is separate from
 `docs/schemas/feedback_dataset_record.schema.json`, which belongs to the `feedback-dataset-v3` exact-occurrence

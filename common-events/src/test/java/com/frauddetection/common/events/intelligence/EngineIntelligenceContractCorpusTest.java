@@ -19,17 +19,17 @@ class EngineIntelligenceContractCorpusTest {
     private final ObjectMapper mapper = EngineIntelligenceTestSupport.objectMapper();
 
     @Test
-    void canonicalExpandedFixturesMatchTheSharedCorpusAndRoundTrip() throws Exception {
+    void canonicalSixEngineFixturesMatchTheSharedCorpusAndRoundTrip() throws Exception {
         JsonNode corpus = readFixture("engine_intelligence_contract_corpus.json");
 
         assertThat(corpus.get("purpose").textValue()).contains("Synthetic");
-        for (JsonNode fixtureCase : corpus.get("expandedSummaryCases")) {
+        for (JsonNode fixtureCase : corpus.get("canonicalSummaryCases")) {
             String caseId = fixtureCase.get("caseId").textValue();
             EngineIntelligenceSummary summary = readSummary(fixtureCase.get("fixture").textValue());
 
-            assertThat(summary.contractVersion()).as(caseId).isEqualTo(3);
             assertThat(summary.engines().stream().map(EngineIntelligenceEngineResult::engineId).toList())
                     .as(caseId).containsExactlyElementsOf(textValues(fixtureCase.get("expectedEngineIds")));
+            assertThat(summary.engines()).as(caseId).hasSize(6);
             assertThat(summary.diagnosticSignals()).as(caseId)
                     .hasSize(fixtureCase.get("expectedDiagnosticCount").intValue());
 
@@ -37,6 +37,15 @@ class EngineIntelligenceContractCorpusTest {
             EngineIntelligenceSummary decoded = mapper.readValue(encoded, EngineIntelligenceSummary.class);
             assertThat(decoded).as(caseId).isEqualTo(summary);
             assertThat(mapper.writeValueAsString(decoded)).as(caseId).isEqualTo(encoded);
+        }
+    }
+
+    @Test
+    void historicalShortAndVersionedShapesAreNegativeFixtures() throws Exception {
+        JsonNode corpus = readFixture("engine_intelligence_contract_corpus.json");
+        for (JsonNode fixture : corpus.get("legacyRejectedFixtures")) {
+            String path = fixture.textValue();
+            assertThatThrownBy(() -> readSummary(path)).as(path).isInstanceOf(RuntimeException.class);
         }
     }
 
@@ -52,9 +61,13 @@ class EngineIntelligenceContractCorpusTest {
             }
             String json = mapper.writeValueAsString(summary);
 
-            assertThatThrownBy(() -> mapper.readValue(json, EngineIntelligenceSummary.class))
-                    .as(caseId)
-                    .isInstanceOf(RuntimeException.class);
+            RuntimeException rejection = null;
+            try {
+                mapper.readValue(json, EngineIntelligenceSummary.class);
+            } catch (RuntimeException exception) {
+                rejection = exception;
+            }
+            assertThat(rejection).as("strict wire case %s", caseId).isNotNull();
         }
     }
 
@@ -91,6 +104,13 @@ class EngineIntelligenceContractCorpusTest {
                 }
                 set(root, path, repeated);
             }
+            case "swap" -> {
+                JsonNode first = at(root, path).deepCopy();
+                JsonNode second = at(root, operation.get("with").textValue()).deepCopy();
+                set(root, path, second);
+                set(root, operation.get("with").textValue(), first);
+            }
+            case "copy" -> set(root, path, at(root, operation.get("from").textValue()).deepCopy());
             default -> throw new IllegalArgumentException("Unsupported contract corpus operation");
         }
     }

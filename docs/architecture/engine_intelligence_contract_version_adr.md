@@ -1,82 +1,74 @@
-# Engine Intelligence Contract Version Decision
+# Engine Intelligence Single-Contract Decision
 
-Status: the current producer emits nested Engine Intelligence `contractVersion=2`. Shared readers support the immutable
-v2 definition and an explicit expanded v3 definition. G04 extends alert-service Kafka consumers, pending/replay paths,
-Mongo projection writes, and the internal projection read model to preserve and validate that version. This does not
-activate candidate engines, change the producer, or prove that public API/UI and external consumers are ready.
+Status: accepted pre-release amendment for FDP-160. The originally approved R2 A5 requirement called for an explicitly
+versioned and bounded Engine Intelligence contract. This amendment keeps the strict bounds and validation while choosing
+one canonical, versionless nested schema before public release. It does not erase or reinterpret the original R2 A5
+requirement. Any future externally deployed schema evolution requires a separately reviewed decision.
 
-## Version-scoped identity registry
+## Decision
 
-`FraudEngineIdentityContract` is the canonical identity registry. Each supported version exposes its own immutable
-definition; the unversioned legacy APIs continue to describe v2, and no caller defaults to the newest definition.
+Engine Intelligence uses one nested schema across producer mapping, Kafka serialization and consumption, Mongo
+projection and recovery, REST/OpenAPI, feedback export, shared fixtures, and the Analyst Console. The nested summary has
+no `contractVersion` field, no version-based dispatch, no legacy fallback, and no accepted partial inventory.
 
-| Nested contract | Canonical order | Required | Optional | Maximum |
-| --- | --- | --- | --- | ---: |
-| v2 | `rules.primary`, `ml.python.primary`, `velocity.primary`, `device.primary` | Rules, ML | Velocity, Device Risk | 4 |
-| v3 | `rules.primary`, `ml.python.primary`, `velocity.primary`, `device.primary`, `merchant.primary`, `graph.primary` | Rules, ML | Velocity, Device Risk, Merchant Risk, Graph Risk | 6 |
+The independent outer `TransactionScoredEvent.eventContractVersion=2` remains required. Model identity, exact ML
+prediction evidence, source evidence, signatures, recovery provenance, feedback-dataset schema, and other bounded
+contracts retain their own versioning where defined. Removing the nested Engine Intelligence selector does not alter
+those contracts.
 
-Both definitions require unique identities, exact ID/type pairing, strict relative order, Rules and ML, and the same
-`RULES_VS_ML` comparator over exactly `[rules.primary, ml.python.primary]`. Optional entries remain absent unless an
-authorized producer explicitly supplies them. The v3 registry is contract vocabulary only; it is not evidence that an
-engine ran.
+## Canonical identity registry
 
-## Diagnostic candidate semantics
+`FraudEngineIdentityContract` owns the exact identity, type, and order policy:
 
-Merchant Risk and Graph Risk are admitted only under nested v3. Both are uncalibrated diagnostic candidates and may use
-only `DEGRADED` or `UNAVAILABLE`, `scoreBucket=UNAVAILABLE`, a null risk level, and no model identity. A present
-candidate result must carry at least one owned, reviewed reason code. Candidate diagnostic signals use
-`DIAGNOSTIC_SIGNAL`, match the parent engine identity and status, carry no risk level, and retain the unavailable score
-bucket. These signals do not describe calibrated risk, fraud, approval, or the absence of fraud.
+| Position | Engine ID | Type | Comparison role |
+| ---: | --- | --- | --- |
+| 1 | `rules.primary` | Rules | Required `RULES_VS_ML` participant |
+| 2 | `ml.python.primary` | ML model | Required `RULES_VS_ML` participant |
+| 3 | `velocity.primary` | Velocity | Diagnostic slot |
+| 4 | `device.primary` | Device Risk | Diagnostic slot |
+| 5 | `merchant.primary` | Merchant Risk | Diagnostic slot |
+| 6 | `graph.primary` | Graph Risk | Diagnostic slot |
 
-The v3 Merchant reason allowlist is `MERCHANT_SCORE_NOT_CALIBRATED`, `MERCHANT_SIGNALS_UNAVAILABLE`,
-`MERCHANT_FIRST_OBSERVED_IN_WINDOW`, and `MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW`. The Graph allowlist is
-`GRAPH_SIGNAL_NOT_CALIBRATED`, `GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED`, `GRAPH_OWNER_EVIDENCE_PENDING`,
-`GRAPH_PROVIDER_NOT_CONFIGURED`, `GRAPH_AUTHORITY_UNAVAILABLE`, `GRAPH_READ_DEADLINE_EXCEEDED`,
-`GRAPH_ACCESS_REJECTED`, `GRAPH_AUTHORITY_DENIED`, `GRAPH_OWNER_CONFLICT`, and
-`GRAPH_CANDIDATE_SET_INCOMPLETE`. Codes remain owned by their exact engine. Private explanations, evidence values,
-identifiers, and raw provider details are not part of this contract. Existing reason ownership, warning semantics,
-Device restrictions, signal-parent consistency, and comparator behavior remain in force.
+A present summary contains exactly these six unique entries in this order and with the declared types. Presence of a slot
+is not evidence that its engine executed: status and bounded reason codes must report what actually happened. Candidate
+engines remain non-authoritative; this contract does not register them, enable them, or allow them to affect scores,
+recommendations, alerts, cases, or decisions. Comparison remains exactly `RULES_VS_ML` over the first two identities.
 
-## Bounded wire and unchanged scoring
+## Bounds and semantics
 
-The nested summary remains capped at 16,384 serialized UTF-8 bytes. Existing limits remain: five diagnostic signals,
-ten warnings, five reason codes per engine, and 128 characters for bounded strings. Readers require an explicit
-integral supported version and reject missing, null, fractional, wrongly typed, and unsupported version values. Expanded
-v3 child objects reject unreviewed fields and type coercion. Existing v2 unknown-field handling remains unchanged.
+The serialized nested summary is limited to 16,384 UTF-8 bytes. Existing limits remain five diagnostic signals, ten
+warnings, five reason-code occurrences per engine, and 128 characters per bounded string. Readers enforce exact identity,
+type, uniqueness, order, reason ownership, status semantics, strict JSON parsing, and the byte limit. Old nested payloads
+with `contractVersion`, incomplete lists, or a previous two/four-entry shape fail closed; there is no reinterpretation,
+automatic conversion, or alternate accepted schema.
 
-The outer `TransactionScoredEvent.eventContractVersion=2` and private exact-ML evidence XOR are independent invariants
-and remain unchanged. Candidate registration, scoring weights, canonical final score, risk, recommendation, baseline
-reasons, event identity, alert/case behavior, model identity, and ML evidence are unchanged. The producer's current
-nested default remains v2; v3 output is limited to explicit test fixtures and version-aware construction.
+The outer event version and exact-ML evidence XOR remain unchanged. Candidate registration, canonical final score, risk,
+recommendation, baseline reasons, event identity, alert/case behavior, model identity, and ML evidence are unchanged.
+`SKIPPED` and `NOT_APPLICABLE` remain truthful non-execution states rather than fabricated engine results.
 
-## Code and deployment compatibility
+## Pre-release cutover and retained data
 
-| Producer code and wire | Reader deployment | Result |
-| --- | --- | --- |
-| Current producer, nested v2 | v2 reader or expanded v2/v3 reader | Supported; producer output remains unchanged. |
-| Explicit v3 fixture | Expanded alert-service Kafka and Mongo projection readers | Supported and exercised with synthetic fixtures; this is not candidate execution or external deployment readiness evidence. |
-| Explicit v3 payload | v2-only reader | Incompatible; the v2 reader rejects the unsupported version. |
-| Historical v1, missing, null, malformed, or unknown version | v2/v3 common reader | Rejected; no automatic reinterpretation or conversion. |
-| Retained v2 records in Kafka, DLT, Mongo projections, or exports | Expanded reader | Remain v2 and retain v2 identity/reason semantics. No migration or deletion is implied. |
-| Current producer or reader | External consumer | Compatibility is unknown until that consumer is identified and verified. |
+This is a pre-release contract consolidation, not a claim of global backward compatibility. Before deploying a producer or
+reader using the single contract, owners must identify the bounded retained Kafka, dead-letter, pending-work, and Mongo
+projection scope. Historical nested-version payloads are rejected by current readers. They must be handled under the
+owning retention and recovery procedures: archive or quarantine the approved bounded scope, or use a separately reviewed
+offline migration that proves occurrence identity and preserves timestamps and BSON date semantics. No runtime fallback,
+automatic backfill, implicit rewrite, or data deletion is authorized by this decision. Any destructive reset requires an
+independent owner-approved operational action and verified backup/retention disposition.
 
-The current alert-service Kafka and Mongo projection paths accept v3 while the shipping producer remains v2. Public
-REST/OpenAPI, Analyst Console, feedback/export semantics, and deployed external consumers still need coordinated
-version-aware review before v3 may be produced or exposed. Current readers reject nested version 1. This decision makes
-no global backwards-compatibility claim. Rollback and retained-data operations require a separately governed plan;
-deleting data is not a compatibility mechanism.
+Unknown external consumers remain a deployment blocker until identified and verified. Repository tests do not attest
+deployed consumer compatibility. A rollback must use a reader and retained-data state proven compatible with the
+versionless canonical payload; it must not silently restore a nested-version parser.
 
 ## Shared test contract corpus
 
-The authoritative synthetic examples and negative wire cases live under
+The authoritative examples and negative wire cases live under
 `common-events/src/test/resources/fixtures/engine-intelligence`. The
-`engine_intelligence_contract_corpus.json` manifest lists the expanded summary examples, expected identity order, and
-the strict-wire case corpus. The examples describe accepted wire shapes only; they do not claim that Merchant Risk or
-Graph Risk executed.
+`engine_intelligence_contract_corpus.json` manifest lists canonical six-slot examples and strict-wire rejection cases.
+Fixtures that contain a nested version or partial legacy inventory exist only to prove rejection; they are not accepted
+wire shapes and are never runtime migration input.
 
-`common-events` Java tests load these files from its test resources. Downstream Java tests may read the same repository
-path relative to their module working directory; the files are deliberately not in `src/main/resources` and are not
-packaged as runtime fixtures. Analyst Console contract tests use their shared-fixture loader, which resolves the same
-`../common-events/src/test/resources/fixtures/engine-intelligence` directory. Keep raw duplicate-key examples as text
-so consumers test the original bytes instead of a parsed and reserialized object. Later reader work should extend these
-shared cases rather than copy a second authoritative set.
+Java tests load these files from common-events test resources. Downstream Java tests may read the same repository path
+relative to their module working directory; these files are not packaged as runtime resources. Analyst Console contract
+tests use the same shared-fixture directory. Keep duplicate-key cases as raw text so the consumers validate original
+bytes rather than parsed and reserialized JSON.

@@ -29,10 +29,6 @@ final class EngineIntelligenceReadModelPolicy {
         this.projectionPolicy = Objects.requireNonNull(projectionPolicy, "projectionPolicy is required");
     }
 
-    int maxEngineCount(int contractVersion) {
-        return projectionPolicy.maxEngineCount(contractVersion);
-    }
-
     void validate(EngineIntelligenceProjection projection) {
         // Revalidate stored projections before API exposure as defense-in-depth against stale or corrupted Mongo
         // documents. Reusing the public/projection path avoids a third enum
@@ -42,14 +38,10 @@ final class EngineIntelligenceReadModelPolicy {
         if (!TRANSACTION_ID_PATTERN.matcher(transactionId).matches()) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_TRANSACTION_ID_INVALID");
         }
-        int contractVersion = source.getContractVersion();
-        int maxEngines = projectionPolicy.maxEngineCount(contractVersion);
-
         projectionPolicy.validatedCopy(new EngineIntelligenceSummary(
-                contractVersion,
                 source.getGeneratedAt(),
-                bounded(source.getEngines(), maxEngines).stream()
-                        .map(engine -> engine(contractVersion, engine))
+                bounded(source.getEngines(), EngineIntelligenceProjectionPolicy.MAX_ENGINES).stream()
+                        .map(this::engine)
                         .toList(),
                 new EngineIntelligenceComparison(
                         source.getComparisonType(),
@@ -60,7 +52,7 @@ final class EngineIntelligenceReadModelPolicy {
                 ),
                 bounded(source.getDiagnosticSignals(), EngineIntelligenceProjectionPolicy.MAX_DIAGNOSTIC_SIGNALS)
                         .stream()
-                        .map(signal -> diagnosticSignal(contractVersion, signal))
+                        .map(this::diagnosticSignal)
                         .toList(),
                 bounded(source.getWarnings(), EngineIntelligenceProjectionPolicy.MAX_WARNINGS).stream()
                         .map(this::warning)
@@ -68,13 +60,9 @@ final class EngineIntelligenceReadModelPolicy {
         ));
     }
 
-    private EngineIntelligenceEngineResult engine(
-            int contractVersion,
-            EngineIntelligenceEngineProjection source
-    ) {
+    private EngineIntelligenceEngineResult engine(EngineIntelligenceEngineProjection source) {
         Objects.requireNonNull(source, "engine summary is required");
-        return EngineIntelligenceEngineResult.forContractVersion(
-                contractVersion,
+        return new EngineIntelligenceEngineResult(
                 source.engineId(),
                 source.engineType(),
                 source.status(),
@@ -85,13 +73,9 @@ final class EngineIntelligenceReadModelPolicy {
         );
     }
 
-    private EngineIntelligenceDiagnosticSignal diagnosticSignal(
-            int contractVersion,
-            EngineIntelligenceDiagnosticSignalProjection source
-    ) {
+    private EngineIntelligenceDiagnosticSignal diagnosticSignal(EngineIntelligenceDiagnosticSignalProjection source) {
         Objects.requireNonNull(source, "diagnostic signal is required");
-        return EngineIntelligenceDiagnosticSignal.forContractVersion(
-                contractVersion,
+        return new EngineIntelligenceDiagnosticSignal(
                 source.engineId(),
                 source.engineType(),
                 source.engineStatus(),

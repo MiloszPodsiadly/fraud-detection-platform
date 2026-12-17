@@ -29,6 +29,7 @@ class FraudEngineAggregationResultTest {
         ));
         FraudEngineAggregationResult result = new FraudEngineAggregationResult(
                 normalized,
+                List.of("rules.primary"),
                 FraudEngineAgreementStatus.INSUFFICIENT_DATA,
                 new FraudEngineScoreDelta(FraudEngineScoreDeltaStatus.UNAVAILABLE_NOT_ENOUGH_COMPARABLE_RESULTS, null),
                 new FraudEngineRiskMismatch(FraudEngineRiskMismatchStatus.NOT_COMPARABLE),
@@ -69,6 +70,7 @@ class FraudEngineAggregationResultTest {
                 .toList();
 
         assertThatThrownBy(() -> new FraudEngineAggregationResult(
+                List.of(),
                 List.of(),
                 FraudEngineAgreementStatus.INSUFFICIENT_DATA,
                 new FraudEngineScoreDelta(FraudEngineScoreDeltaStatus.UNAVAILABLE_NOT_ENOUGH_COMPARABLE_RESULTS, null),

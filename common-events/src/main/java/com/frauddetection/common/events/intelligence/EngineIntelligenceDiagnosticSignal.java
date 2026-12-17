@@ -1,7 +1,6 @@
 package com.frauddetection.common.events.intelligence;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
@@ -12,7 +11,6 @@ import com.frauddetection.common.events.enums.RiskLevel;
 
 import java.util.Objects;
 
-@JsonIgnoreProperties(ignoreUnknown = true)
 @JsonPropertyOrder({"engineId", "engineType", "engineStatus", "signalCategory", "riskLevel", "scoreBucket", "reasonCode"})
 public final class EngineIntelligenceDiagnosticSignal {
     private final String engineId;
@@ -23,7 +21,6 @@ public final class EngineIntelligenceDiagnosticSignal {
     private final EngineIntelligenceScoreBucket scoreBucket;
     private final String reasonCode;
 
-    /** Legacy constructor: unversioned construction always means the current v2 contract. */
     @JsonCreator
     public EngineIntelligenceDiagnosticSignal(
             @JsonProperty("engineId") String engineId,
@@ -34,21 +31,6 @@ public final class EngineIntelligenceDiagnosticSignal {
             @JsonProperty("scoreBucket") EngineIntelligenceScoreBucket scoreBucket,
             @JsonProperty("reasonCode") String reasonCode
     ) {
-        this(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION, engineId, engineType,
-                engineStatus, signalCategory, riskLevel, scoreBucket, reasonCode);
-    }
-
-    private EngineIntelligenceDiagnosticSignal(
-            int contractVersion,
-            String engineId,
-            FraudEngineType engineType,
-            FraudEngineStatus engineStatus,
-            EngineIntelligenceSignalCategory signalCategory,
-            RiskLevel riskLevel,
-            EngineIntelligenceScoreBucket scoreBucket,
-            String reasonCode
-    ) {
-        FraudEngineIdentityContract.definitionForVersion(contractVersion);
         this.engineId = engineId;
         this.engineType = engineType;
         this.engineStatus = engineStatus;
@@ -56,31 +38,18 @@ public final class EngineIntelligenceDiagnosticSignal {
         this.riskLevel = riskLevel;
         this.scoreBucket = scoreBucket;
         this.reasonCode = reasonCode;
-        requireValidForContractVersion(contractVersion);
+        requireValid();
     }
 
-    /** Explicit construction path for fixtures or readers that already know the aggregate version. */
-    public static EngineIntelligenceDiagnosticSignal forContractVersion(
-            int contractVersion,
-            String engineId,
-            FraudEngineType engineType,
-            FraudEngineStatus engineStatus,
-            EngineIntelligenceSignalCategory signalCategory,
-            RiskLevel riskLevel,
-            EngineIntelligenceScoreBucket scoreBucket,
-            String reasonCode
-    ) {
-        return new EngineIntelligenceDiagnosticSignal(contractVersion, engineId, engineType,
-                engineStatus, signalCategory, riskLevel, scoreBucket, reasonCode);
-    }
-
-    void requireValidForContractVersion(int contractVersion) {
-        FraudEngineIdentityContract.definitionForVersion(contractVersion);
+    void requireValid() {
         Objects.requireNonNull(engineType, "engineType is required");
-        EngineIntelligenceValuePolicy.requireEngineIdentity(contractVersion, engineId, engineType);
+        EngineIntelligenceValuePolicy.requireEngineIdentity(engineId, engineType);
         Objects.requireNonNull(engineStatus, "engineStatus is required");
         Objects.requireNonNull(signalCategory, "signalCategory is required");
         Objects.requireNonNull(scoreBucket, "scoreBucket is required");
+        if (engineStatus == FraudEngineStatus.SKIPPED) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_SKIPPED_ENGINE_HAS_OBSERVATIONS");
+        }
         if (engineStatus == FraudEngineStatus.AVAILABLE
                 && signalCategory == EngineIntelligenceSignalCategory.FRAUD_SIGNAL
                 && riskLevel == null) {
@@ -108,16 +77,16 @@ public final class EngineIntelligenceDiagnosticSignal {
                 && scoreBucket != EngineIntelligenceScoreBucket.UNAVAILABLE) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_OPERATIONAL_SIGNAL_SCORE_BUCKET_INVALID");
         }
-        if (isUncalibratedCandidate(engineId, contractVersion)) {
-            requireCandidateDiagnostic(contractVersion);
+        if (isUncalibratedCandidate(engineId)) {
+            requireCandidateDiagnostic();
         } else if (signalCategory == EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DIAGNOSTIC_SIGNAL_CATEGORY_INCONSISTENT");
         }
-        EngineIntelligenceValuePolicy.requireReasonCode(reasonCode, contractVersion);
-        EngineIntelligenceReasonCodePolicy.requireOwnedByEngine(contractVersion, engineId, reasonCode);
+        EngineIntelligenceValuePolicy.requireReasonCode(reasonCode);
+        EngineIntelligenceReasonCodePolicy.requireOwnedByEngine(engineId, reasonCode);
     }
 
-    private void requireCandidateDiagnostic(int contractVersion) {
+    private void requireCandidateDiagnostic() {
         if (signalCategory != EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_CANDIDATE_DIAGNOSTIC_SIGNAL_CATEGORY_INVALID");
         }
@@ -127,10 +96,9 @@ public final class EngineIntelligenceDiagnosticSignal {
         }
     }
 
-    private static boolean isUncalibratedCandidate(String engineId, int contractVersion) {
-        return contractVersion == FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
-                && (FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)
-                || FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId));
+    private static boolean isUncalibratedCandidate(String engineId) {
+        return FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)
+                || FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId);
     }
 
     @JsonProperty("engineId") public String engineId() { return engineId; }

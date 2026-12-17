@@ -1,8 +1,6 @@
 package com.frauddetection.alert.engineintelligence.api;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
@@ -18,12 +16,10 @@ public record EngineIntelligenceDiagnosticSignalReadModel(
         EngineIntelligenceSignalCategory signalCategory,
         RiskLevel riskLevel,
         EngineIntelligenceScoreBucket scoreBucket,
-        String reasonCode,
-        @JsonIgnore int contractVersion
+        String reasonCode
 ) {
     public EngineIntelligenceDiagnosticSignalReadModel {
-        EngineIntelligenceDiagnosticSignal signal = EngineIntelligenceDiagnosticSignal.forContractVersion(
-                contractVersion,
+        EngineIntelligenceDiagnosticSignal signal = new EngineIntelligenceDiagnosticSignal(
                 engineId,
                 engineType,
                 engineStatus,
@@ -41,16 +37,4 @@ public record EngineIntelligenceDiagnosticSignalReadModel(
         reasonCode = signal.reasonCode();
     }
 
-    public EngineIntelligenceDiagnosticSignalReadModel(
-            String engineId,
-            FraudEngineType engineType,
-            FraudEngineStatus engineStatus,
-            EngineIntelligenceSignalCategory signalCategory,
-            RiskLevel riskLevel,
-            EngineIntelligenceScoreBucket scoreBucket,
-            String reasonCode
-    ) {
-        this(engineId, engineType, engineStatus, signalCategory, riskLevel, scoreBucket, reasonCode,
-                FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
-    }
 }

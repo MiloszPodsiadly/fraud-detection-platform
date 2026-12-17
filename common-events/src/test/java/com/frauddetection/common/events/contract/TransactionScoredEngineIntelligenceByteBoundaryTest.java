@@ -21,9 +21,25 @@ class TransactionScoredEngineIntelligenceByteBoundaryTest {
 
     @Test
     void escapedFieldNameUsesExactUtf8ByteBoundaryForValidNestedSummary() throws Exception {
-        assertThat(deserializeWithNestedSummaryBytes(16_383, true).engineIntelligence().contractVersion()).isEqualTo(2);
-        assertThat(deserializeWithNestedSummaryBytes(16_384, true).engineIntelligence().contractVersion()).isEqualTo(2);
+        assertThat(deserializeWithNestedSummaryBytes(16_383, true).engineIntelligence().engines()).hasSize(6);
+        assertThat(deserializeWithNestedSummaryBytes(16_384, true).engineIntelligence().engines()).hasSize(6);
         assertThatThrownBy(() -> deserializeWithNestedSummaryBytes(16_385, true))
+                .hasRootCauseMessage("ENGINE_INTELLIGENCE_PAYLOAD_BYTES_INVALID");
+    }
+
+    @Test
+    void multibyteNestedContentIsCountedByUtf8BytesBeforeSemanticValidation() throws Exception {
+        String nested = extractEngineIntelligence(fullFixture());
+        int closingBrace = nested.lastIndexOf('}');
+        String prefix = nested.substring(0, closingBrace) + ",\"padding\":\"";
+        String suffix = "\"}";
+        int remainingBytes = 16_385 - utf8(prefix).length - utf8(suffix).length;
+        String multibyteValue = "\u20AC".repeat(remainingBytes / 3) + " ".repeat(remainingBytes % 3);
+        String oversized = prefix + multibyteValue + suffix;
+
+        assertThat(utf8(oversized)).hasSize(16_385);
+        assertThat(oversized.length()).isLessThan(16_385);
+        assertThatThrownBy(() -> deserializeWithNestedSummary(oversized))
                 .hasRootCauseMessage("ENGINE_INTELLIGENCE_PAYLOAD_BYTES_INVALID");
     }
 
@@ -86,8 +102,6 @@ class TransactionScoredEngineIntelligenceByteBoundaryTest {
 
     @Test
     void duplicateNestedKeysMalformedJsonAndExcessiveDepthUseStableReasons() {
-        assertStableInvalid("{\"engineIntelligence\":{\"contractVersion\":2,\"contractVersion\":2}}");
-        assertStableInvalid("{\"engineIntelligence\":{\"contractVersion\":2,\"contract\\u0056ersion\":2}}");
         assertStableInvalid("{\"engineIntelligence\":{\"engines\":[{\"engineId\":\"rules.primary\","
                 + "\"engineId\":\"rules.primary\"}]}}");
         assertStableInvalid("{\"engineIntelligence\":{");
@@ -120,20 +134,25 @@ class TransactionScoredEngineIntelligenceByteBoundaryTest {
     private TransactionScoredEvent deserializeWithNestedSummaryBytes(int nestedBytes, boolean escapedFieldName) throws Exception {
         String nested = extractEngineIntelligence(fullFixture());
         int closingBrace = nested.lastIndexOf('}');
-        String withNonAsciiUnknownV2Field = nested.substring(0, closingBrace)
-                + ",\"futureProducerNote\":\"żółć\"" + nested.substring(closingBrace);
-        int paddingLength = nestedBytes - utf8(withNonAsciiUnknownV2Field).length;
+        int paddingLength = nestedBytes - utf8(nested).length;
         if (paddingLength < 0) {
             throw new IllegalArgumentException("Nested fixture is larger than the requested boundary");
         }
-        String padded = withNonAsciiUnknownV2Field.substring(0, withNonAsciiUnknownV2Field.lastIndexOf('}'))
-                + " ".repeat(paddingLength) + "}";
+        String padded = nested.substring(0, closingBrace) + " ".repeat(paddingLength) + nested.substring(closingBrace);
         String fieldName = escapedFieldName ? "\"engine\\u0049ntelligence\"" : "\"engineIntelligence\"";
+        return deserializeWithNestedSummary(padded, fieldName);
+    }
+
+    private TransactionScoredEvent deserializeWithNestedSummary(String nested) throws Exception {
+        return deserializeWithNestedSummary(nested, "\"engineIntelligence\"");
+    }
+
+    private TransactionScoredEvent deserializeWithNestedSummary(String nested, String fieldName) throws Exception {
         String outer = fullFixture();
         int fieldStart = outer.indexOf("\"engineIntelligence\"");
         int valueStart = outer.indexOf('{', fieldStart);
         int valueEnd = matchingObjectEnd(outer, valueStart);
-        String json = outer.substring(0, fieldStart) + fieldName + ":" + padded + outer.substring(valueEnd + 1);
+        String json = outer.substring(0, fieldStart) + fieldName + ":" + nested + outer.substring(valueEnd + 1);
         return deserializer.deserialize("transactions.scored", utf8(json));
     }
 

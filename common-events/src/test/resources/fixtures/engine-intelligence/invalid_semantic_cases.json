@@ -6,10 +6,51 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 1,
         "generatedAt": "2026-05-31T10:00:00Z",
-        "engines": [],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "engines": [
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
+        ],
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -22,7 +63,7 @@
         "recentTransactionCount": 5,
         "recentTransactionCountWindow": "PT1M",
         "recentAmountSumPln": "0.00",
-        "transactionVelocityPerMinute": 6.0
+        "transactionVelocityPerMinute": 6
       }
     },
     {
@@ -30,13 +71,39 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "MEDIUM", "scoreBucket": "MEDIUM", "reasonCodes": ["RULE_DUPLICATE"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "MEDIUM",
+            "scoreBucket": "MEDIUM",
+            "reasonCodes": [
+              "RULE_DUPLICATE"
+            ]
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -46,12 +113,53 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "velocity.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]}
+          {
+            "engineId": "velocity.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -61,12 +169,53 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "device.primary", "engineType": "VELOCITY", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["DEVICE_RISK_SIGNAL"]}
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "VELOCITY",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "DEVICE_RISK_SIGNAL"
+            ]
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -76,12 +225,61 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "TIMEOUT", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["ENGINE_TIMEOUT"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "TIMEOUT",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "ENGINE_TIMEOUT"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -91,14 +289,68 @@
       "category": "engine-intelligence",
       "commonReject": false,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
-        "warnings": [{"code": "ENGINE_RESULT_LIMIT_APPLIED", "count": "1"}]
+        "warnings": [
+          {
+            "code": "ENGINE_RESULT_LIMIT_APPLIED",
+            "count": "1"
+          }
+        ]
       }
     },
     {
@@ -106,12 +358,62 @@
       "category": "engine-intelligence",
       "commonReject": false,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"], "rawPayload": "hidden"}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ],
+            "rawPayload": "hidden"
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -121,12 +423,61 @@
       "category": "engine-intelligence",
       "commonReject": false,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00+00:00",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -136,12 +487,61 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "ALL_ENGINES", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "ALL_ENGINES",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -151,12 +551,61 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "velocity.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "velocity.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -166,12 +615,57 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "agreementStatus": "DISAGREEMENT", "riskMismatchStatus": "MATERIAL_RISK_MISMATCH", "scoreDeltaBucket": "LARGE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "agreementStatus": "DISAGREEMENT",
+          "riskMismatchStatus": "MATERIAL_RISK_MISMATCH",
+          "scoreDeltaBucket": "LARGE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -181,12 +675,61 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "UNAVAILABLE", "riskLevel": "LOW", "scoreBucket": "NONE", "reasonCodes": ["ENGINE_UNAVAILABLE_ZERO_SCORE"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "UNAVAILABLE",
+            "riskLevel": "LOW",
+            "scoreBucket": "NONE",
+            "reasonCodes": [
+              "ENGINE_UNAVAILABLE_ZERO_SCORE"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -196,12 +739,54 @@
       "category": "engine-intelligence",
       "commonReject": false,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "velocity.primary", "engineType": "VELOCITY", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["RAPID_PLN_20K_BURST"], "probability": 0.92}
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "RAPID_PLN_20K_BURST"
+            ],
+            "probability": 0.92
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -211,12 +796,66 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["A", "B", "C", "D", "E", "F"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "A",
+              "B",
+              "C",
+              "D",
+              "E",
+              "F"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -226,13 +865,71 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "LOW", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "AVAILABLE", "riskLevel": "LOW", "scoreBucket": "HIGH", "reasonCodes": ["LOW_MODEL_RISK"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "LOW",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "AVAILABLE",
+            "riskLevel": "LOW",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "LOW_MODEL_RISK"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "DISAGREEMENT", "riskMismatchStatus": "MATERIAL_RISK_MISMATCH", "scoreDeltaBucket": "SMALL"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "DISAGREEMENT",
+          "riskMismatchStatus": "MATERIAL_RISK_MISMATCH",
+          "scoreDeltaBucket": "SMALL"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -242,13 +939,71 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "LOW", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "AVAILABLE", "riskLevel": "LOW", "scoreBucket": "VERY_HIGH", "reasonCodes": ["LOW_MODEL_RISK"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "LOW",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "AVAILABLE",
+            "riskLevel": "LOW",
+            "scoreBucket": "VERY_HIGH",
+            "reasonCodes": [
+              "LOW_MODEL_RISK"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "DISAGREEMENT", "riskMismatchStatus": "MATERIAL_RISK_MISMATCH", "scoreDeltaBucket": "MEDIUM"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "DISAGREEMENT",
+          "riskMismatchStatus": "MATERIAL_RISK_MISMATCH",
+          "scoreDeltaBucket": "MEDIUM"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -258,13 +1013,71 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "LOW", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "AVAILABLE", "riskLevel": "LOW", "scoreBucket": "HIGH", "reasonCodes": ["LOW_MODEL_RISK"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "LOW",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "AVAILABLE",
+            "riskLevel": "LOW",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "LOW_MODEL_RISK"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "DISAGREEMENT", "riskMismatchStatus": "MATERIAL_RISK_MISMATCH", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "DISAGREEMENT",
+          "riskMismatchStatus": "MATERIAL_RISK_MISMATCH",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -274,13 +1087,71 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "TIMEOUT", "riskLevel": null, "scoreBucket": "UNAVAILABLE", "reasonCodes": ["ML_MODEL_TIMEOUT"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "TIMEOUT",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": [
+              "ML_MODEL_TIMEOUT"
+            ]
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "SMALL"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "SMALL"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -290,13 +1161,76 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["MODEL_HIGH_RISK"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["MODEL_HIGH_RISK"], "modelIdentity": {"modelName": "python-logistic-fraud-model", "modelVersion": "2026-05-31.v1", "featureContractVersion": "2026-05-31.feature-contract.v1"}}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "MODEL_HIGH_RISK"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "MODEL_HIGH_RISK"
+            ],
+            "modelIdentity": {
+              "modelName": "python-logistic-fraud-model",
+              "modelVersion": "2026-05-31.v1",
+              "featureContractVersion": "2026-05-31.feature-contract.v1"
+            }
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "AGREEMENT", "riskMismatchStatus": "SAME_RISK_LEVEL", "scoreDeltaBucket": "NONE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "AGREEMENT",
+          "riskMismatchStatus": "SAME_RISK_LEVEL",
+          "scoreDeltaBucket": "NONE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -306,14 +1240,78 @@
       "category": "engine-intelligence",
       "commonReject": true,
       "engineIntelligence": {
-        "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["MODEL_HIGH_RISK"], "modelIdentity": {"modelName": "python-logistic-fraud-model", "modelVersion": "2026-05-31.v1", "featureContractVersion": "2026-05-31.feature-contract.v1"}},
-          {"engineId": "velocity.primary", "engineType": "VELOCITY", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["DEVICE_NOVELTY"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "MODEL_HIGH_RISK"
+            ],
+            "modelIdentity": {
+              "modelName": "python-logistic-fraud-model",
+              "modelVersion": "2026-05-31.v1",
+              "featureContractVersion": "2026-05-31.feature-contract.v1"
+            }
+          },
+          {
+            "engineId": "velocity.primary",
+            "engineType": "VELOCITY",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "DEVICE_NOVELTY"
+            ]
+          },
+          {
+            "engineId": "device.primary",
+            "engineType": "DEVICE_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "merchant.primary",
+            "engineType": "MERCHANT_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          },
+          {
+            "engineId": "graph.primary",
+            "engineType": "GRAPH_RISK",
+            "status": "SKIPPED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": []
+          }
         ],
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "AGREEMENT", "riskMismatchStatus": "SAME_RISK_LEVEL", "scoreDeltaBucket": "NONE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "AGREEMENT",
+          "riskMismatchStatus": "SAME_RISK_LEVEL",
+          "scoreDeltaBucket": "NONE"
+        },
         "diagnosticSignals": [],
         "warnings": []
       }
@@ -325,10 +1323,37 @@
         "status": "AVAILABLE",
         "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "PARTIAL", "riskMismatchStatus": "NOT_COMPARABLE", "scoreDeltaBucket": "UNAVAILABLE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "PARTIAL",
+          "riskMismatchStatus": "NOT_COMPARABLE",
+          "scoreDeltaBucket": "UNAVAILABLE"
+        },
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "DEGRADED", "riskLevel": null, "scoreBucket": "UNAVAILABLE", "reasonCodes": ["ML_MODEL_TIMEOUT"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "DEGRADED",
+            "riskLevel": null,
+            "scoreBucket": "UNAVAILABLE",
+            "reasonCodes": [
+              "ML_MODEL_TIMEOUT"
+            ]
+          }
         ],
         "diagnosticSignals": [],
         "warnings": []
@@ -341,13 +1366,45 @@
         "status": "AVAILABLE",
         "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "AGREEMENT", "riskMismatchStatus": "SAME_RISK_LEVEL", "scoreDeltaBucket": "NONE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "AGREEMENT",
+          "riskMismatchStatus": "SAME_RISK_LEVEL",
+          "scoreDeltaBucket": "NONE"
+        },
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["MODEL_HIGH_RISK"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "MODEL_HIGH_RISK"
+            ]
+          }
         ],
         "diagnosticSignals": [],
-        "warnings": [{"warningCode": "ENGINE_RESULT_LIMIT_APPLIED", "count": 1}]
+        "warnings": [
+          {
+            "warningCode": "ENGINE_RESULT_LIMIT_APPLIED",
+            "count": 1
+          }
+        ]
       }
     },
     {
@@ -357,10 +1414,37 @@
         "status": "DEGRADED",
         "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "AGREEMENT", "riskMismatchStatus": "SAME_RISK_LEVEL", "scoreDeltaBucket": "NONE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "AGREEMENT",
+          "riskMismatchStatus": "SAME_RISK_LEVEL",
+          "scoreDeltaBucket": "NONE"
+        },
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["MODEL_HIGH_RISK"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "MODEL_HIGH_RISK"
+            ]
+          }
         ],
         "diagnosticSignals": [],
         "warnings": []
@@ -373,10 +1457,37 @@
         "status": "ABSENT",
         "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "AGREEMENT", "riskMismatchStatus": "SAME_RISK_LEVEL", "scoreDeltaBucket": "NONE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "AGREEMENT",
+          "riskMismatchStatus": "SAME_RISK_LEVEL",
+          "scoreDeltaBucket": "NONE"
+        },
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["MODEL_HIGH_RISK"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "MODEL_HIGH_RISK"
+            ]
+          }
         ],
         "diagnosticSignals": [],
         "warnings": []
@@ -389,10 +1500,37 @@
         "status": "UNAVAILABLE",
         "contractVersion": 2,
         "generatedAt": "2026-05-31T10:00:00Z",
-        "comparison": {"comparisonType": "RULES_VS_ML", "comparedEngineIds": ["rules.primary", "ml.python.primary"], "agreementStatus": "AGREEMENT", "riskMismatchStatus": "SAME_RISK_LEVEL", "scoreDeltaBucket": "NONE"},
+        "comparison": {
+          "comparisonType": "RULES_VS_ML",
+          "comparedEngineIds": [
+            "rules.primary",
+            "ml.python.primary"
+          ],
+          "agreementStatus": "AGREEMENT",
+          "riskMismatchStatus": "SAME_RISK_LEVEL",
+          "scoreDeltaBucket": "NONE"
+        },
         "engines": [
-          {"engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"]},
-          {"engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["MODEL_HIGH_RISK"]}
+          {
+            "engineId": "rules.primary",
+            "engineType": "RULES",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "HIGH_VELOCITY"
+            ]
+          },
+          {
+            "engineId": "ml.python.primary",
+            "engineType": "ML_MODEL",
+            "status": "AVAILABLE",
+            "riskLevel": "HIGH",
+            "scoreBucket": "HIGH",
+            "reasonCodes": [
+              "MODEL_HIGH_RISK"
+            ]
+          }
         ],
         "diagnosticSignals": [],
         "warnings": []

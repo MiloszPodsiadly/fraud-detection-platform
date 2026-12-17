@@ -41,8 +41,7 @@ class AlertServiceEngineIntelligenceProjectionFixtureTest {
                 AlertServiceTransactionScoredEventFixtureLoader.minimalEngineIntelligence()
         );
 
-        assertThat(projection.getContractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
-        assertThat(projection.getEngineCount()).isEqualTo(2);
+        assertThat(projection.getEngineCount()).isEqualTo(6);
     }
 
     @Test
@@ -51,7 +50,7 @@ class AlertServiceEngineIntelligenceProjectionFixtureTest {
                 AlertServiceTransactionScoredEventFixtureLoader.fullBoundedEngineIntelligence()
         );
 
-        assertThat(projection.getEngineCount()).isEqualTo(2);
+        assertThat(projection.getEngineCount()).isEqualTo(6);
         assertThat(projection.getDiagnosticSignalCount()).isEqualTo(2);
         assertThat(projection.getWarningCount()).isEqualTo(2);
     }

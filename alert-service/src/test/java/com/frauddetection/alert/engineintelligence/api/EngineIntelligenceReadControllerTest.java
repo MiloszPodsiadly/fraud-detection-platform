@@ -48,7 +48,6 @@ class EngineIntelligenceReadControllerTest {
     void apiReturnsBoundedEngineIntelligenceWhenProjectionExists() throws Exception {
         when(service.read("txn-1")).thenReturn(EngineIntelligenceReadModel.projected(
                 "txn-1",
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-02T13:00:00Z"),
                 new EngineIntelligenceComparisonReadModel(
                         EngineIntelligenceComparisonType.RULES_VS_ML,

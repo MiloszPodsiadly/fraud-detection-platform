@@ -31,7 +31,6 @@ class EngineIntelligenceContractCorpusConsumerTest {
             List<String> engineIds = new ArrayList<>();
             summary.engines().forEach(engine -> engineIds.add(engine.engineId()));
 
-            assertThat(summary.contractVersion()).isEqualTo(3);
             assertThat(engineIds).containsExactlyElementsOf(textValues(fixtureCase.get("expectedEngineIds")));
             assertThat(summary.diagnosticSignals()).hasSize(fixtureCase.get("expectedDiagnosticCount").intValue());
 
@@ -49,8 +48,8 @@ class EngineIntelligenceContractCorpusConsumerTest {
             ).projection().orElseThrow();
             var readModel = new EngineIntelligenceReadModelMapper().map(projection);
 
-            assertThat(projection.getContractVersion()).isEqualTo(3);
-            assertThat(readModel.contractVersion()).isEqualTo(3);
+            assertThat(projection.getEngineCount()).isEqualTo(6);
+            assertThat(readModel.engineCount()).isEqualTo(6);
             assertThat(readModel.engines()).extracting(engine -> engine.engineId())
                     .containsExactlyElementsOf(engineIds);
         }

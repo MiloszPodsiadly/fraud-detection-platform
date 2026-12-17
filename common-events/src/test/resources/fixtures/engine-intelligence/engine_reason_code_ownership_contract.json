@@ -82,7 +82,7 @@
     "VELOCITY_FEATURE_VALUE_INVALID",
     "VELOCITY_FEATURES_INCONSISTENT"
   ],
-  "expandedCandidateReasonCodes": {
+  "candidateReasonCodes": {
     "merchant.primary": [
       "MERCHANT_SCORE_NOT_CALIBRATED",
       "MERCHANT_SIGNALS_UNAVAILABLE",

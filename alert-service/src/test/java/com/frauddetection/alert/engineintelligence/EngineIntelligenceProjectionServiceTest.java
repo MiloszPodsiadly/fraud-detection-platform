@@ -13,6 +13,9 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
 import com.frauddetection.common.events.enums.RiskLevel;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceAgreementStatus;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceRiskMismatchStatus;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreDeltaBucket;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
 
 import java.time.Clock;
@@ -32,7 +35,6 @@ import static org.mockito.Mockito.when;
 
 class EngineIntelligenceProjectionServiceTest {
 
-    private static final int UNSUPPORTED_EI_V1 = 1;
     private static final Instant NOW = Instant.parse("2026-06-02T08:00:00Z");
     private static final Instant LATER = Instant.parse("2026-06-02T08:05:00Z");
 
@@ -150,7 +152,7 @@ class EngineIntelligenceProjectionServiceTest {
                 EngineIntelligenceProjectionTestFixtures.fullSummary()
         )).projection().orElseThrow();
 
-        assertThat(projection.getEngines()).hasSize(2);
+        assertThat(projection.getEngines()).hasSize(6);
         assertThat(projection.getDiagnosticSignals()).hasSize(2);
         assertThat(projection.getWarnings()).hasSize(2);
     }
@@ -183,7 +185,7 @@ class EngineIntelligenceProjectionServiceTest {
         service.project(event);
 
         assertThat(state.get()).isNotNull();
-        assertThat(state.get().getEngines()).hasSize(2);
+        assertThat(state.get().getEngines()).hasSize(6);
         assertThat(state.get().getEngines().stream()
                 .filter(engine -> engine.engineId().equals("ml.python.primary"))
                 .findFirst()
@@ -216,7 +218,7 @@ class EngineIntelligenceProjectionServiceTest {
         assertThat(state.get()).isNotNull();
         assertThat(state.get().getCreatedAt()).isEqualTo(NOW);
         assertThat(state.get().getUpdatedAt()).isEqualTo(LATER);
-        assertThat(state.get().getEngines()).hasSize(2);
+        assertThat(state.get().getEngines()).hasSize(6);
         assertThat(state.get().getDiagnosticSignals()).hasSize(2);
         assertThat(state.get().getWarnings()).hasSize(2);
     }
@@ -235,21 +237,23 @@ class EngineIntelligenceProjectionServiceTest {
     }
 
     @Test
-    void unsupportedV1EngineIntelligenceIsOmittedWithoutSave() {
-        EngineIntelligenceSummary validV2 = EngineIntelligenceProjectionTestFixtures.minimalSummary();
+    void incompleteEngineInventoryIsOmittedWithoutSave() {
         EngineIntelligenceSummary summary = mock(EngineIntelligenceSummary.class);
-        when(summary.contractVersion()).thenReturn(UNSUPPORTED_EI_V1);
-        when(summary.generatedAt()).thenReturn(validV2.generatedAt());
-        when(summary.engines()).thenReturn(validV2.engines());
-        when(summary.comparison()).thenReturn(validV2.comparison());
-        when(summary.diagnosticSignals()).thenReturn(validV2.diagnosticSignals());
-        when(summary.warnings()).thenReturn(validV2.warnings());
+        when(summary.generatedAt()).thenReturn(EngineIntelligenceProjectionTestFixtures.GENERATED_AT);
+        when(summary.engines()).thenReturn(List.of());
+        when(summary.comparison()).thenReturn(EngineIntelligenceProjectionTestFixtures.comparison(
+                EngineIntelligenceAgreementStatus.INSUFFICIENT_DATA,
+                EngineIntelligenceRiskMismatchStatus.NOT_COMPARABLE,
+                EngineIntelligenceScoreDeltaBucket.UNAVAILABLE
+        ));
+        when(summary.diagnosticSignals()).thenReturn(List.of());
+        when(summary.warnings()).thenReturn(List.of());
         EngineIntelligenceProjectionResult result =
                 service.project(EngineIntelligenceProjectionTestFixtures.event(summary));
 
         assertThat(result.projection()).isEmpty();
         assertThat(result.omissionReason()).contains(
-                EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_UNSUPPORTED_CONTRACT_VERSION
+                EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_INVALID_SHAPE
         );
         verify(writeFence, never()).write(any());
         assertThat(meterRegistry.get("engine_intelligence_projection_omitted_total")
@@ -259,9 +263,8 @@ class EngineIntelligenceProjectionServiceTest {
     }
 
     @Test
-    void incompleteV2ProjectionIsOmittedWithoutSaveAndRecordsMetrics() {
+    void incompleteProjectionIsOmittedWithoutSaveAndRecordsMetrics() {
         EngineIntelligenceSummary summary = mock(EngineIntelligenceSummary.class);
-        when(summary.contractVersion()).thenReturn(EngineIntelligenceSummary.CONTRACT_VERSION);
         EngineIntelligenceProjectionResult result =
                 service.project(EngineIntelligenceProjectionTestFixtures.event(summary));
 
@@ -422,7 +425,6 @@ class EngineIntelligenceProjectionServiceTest {
         return new EngineIntelligenceProjection(
                 projection.getTransactionId(),
                 projection.scoringOccurrenceOwnership(),
-                projection.getContractVersion(),
                 projection.getGeneratedAt(),
                 projection.getComparisonType(),
                 projection.getComparedEngineIds(),

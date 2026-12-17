@@ -302,7 +302,6 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
 
     private EngineIntelligenceSummary summary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
                 List.of(
                         new EngineIntelligenceEngineResult(
@@ -321,7 +320,11 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
                                 EngineIntelligenceScoreBucket.VERY_HIGH,
                                 List.of("MODEL_HIGH_RISK"),
                                 MODEL_IDENTITY
-                        )
+                        ),
+                        skipped("velocity.primary", FraudEngineType.VELOCITY),
+                        skipped("device.primary", FraudEngineType.DEVICE_RISK),
+                        skipped("merchant.primary", FraudEngineType.MERCHANT_RISK),
+                        skipped("graph.primary", FraudEngineType.GRAPH_RISK)
                 ),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
@@ -337,7 +340,6 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
 
     private EngineIntelligenceSummary summaryWithUnavailableMl() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
                 List.of(
                         new EngineIntelligenceEngineResult(
@@ -355,7 +357,11 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
                                 null,
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_UNAVAILABLE")
-                        )
+                        ),
+                        skipped("velocity.primary", FraudEngineType.VELOCITY),
+                        skipped("device.primary", FraudEngineType.DEVICE_RISK),
+                        skipped("merchant.primary", FraudEngineType.MERCHANT_RISK),
+                        skipped("graph.primary", FraudEngineType.GRAPH_RISK)
                 ),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
@@ -367,6 +373,11 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
                 List.of(),
                 List.of()
         );
+    }
+
+    private EngineIntelligenceEngineResult skipped(String engineId, FraudEngineType type) {
+        return new EngineIntelligenceEngineResult(engineId, type, FraudEngineStatus.SKIPPED, null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE, List.of());
     }
 
     private MlPredictionEvidence evidence(double score, RiskLevel riskLevel, MlModelIdentity identity) {

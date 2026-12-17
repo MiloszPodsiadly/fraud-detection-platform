@@ -48,7 +48,7 @@ class ProducerEngineIntelligenceKafkaTransportTest {
             new JacksonKafkaDeserializer<>(TransactionScoredEvent.class);
 
     @Test
-    void shippingEmissionPathsRoundTripAsNestedV2WithoutChangingCanonicalScoring() throws Exception {
+    void shippingEmissionPathsRoundTripCanonicalSummaryWithoutChangingScoring() throws Exception {
         TransactionScoredEvent disabled = publishAndRoundTrip(harness(Optional.empty()).scoreAndCapture());
 
         var currentSummary = summary();
@@ -68,8 +68,6 @@ class ProducerEngineIntelligenceKafkaTransportTest {
 
         assertThat(enabled.eventContractVersion()).isEqualTo(TransactionScoredEvent.CURRENT_CONTRACT_VERSION);
         assertThat(enabled.engineIntelligence()).isEqualTo(currentSummary);
-        assertThat(enabled.engineIntelligence().contractVersion())
-                .isEqualTo(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
         assertThat(enabled.engineIntelligence().comparison()).isEqualTo(currentSummary.comparison());
         assertThat(enabled.mlPredictionEvidence()).isNull();
         assertThat(enabled.analystRecommendation().status().name()).isEqualTo("DEGRADED");
@@ -90,14 +88,14 @@ class ProducerEngineIntelligenceKafkaTransportTest {
     }
 
     @Test
-    void sharedExpandedFixturesPassThroughTheRealKafkaPublisherAndWireSerializer() throws Exception {
+    void sharedCanonicalFixturesPassThroughTheRealKafkaPublisherAndWireSerializer() throws Exception {
         Path corpusPath = repositoryRoot().resolve(
                 "common-events/src/test/resources/fixtures/engine-intelligence/engine_intelligence_contract_corpus.json"
         );
         JsonNode corpus = objectMapper.readTree(Files.readString(corpusPath));
         List<JsonNode> cases = new ArrayList<>();
-        corpus.path("expandedSummaryCases").forEach(cases::add);
-        assertThat(cases).hasSize(5);
+        corpus.path("canonicalSummaryCases").forEach(cases::add);
+        assertThat(cases).hasSize(2);
 
         for (JsonNode fixtureCase : cases) {
             Path fixturePath = corpusPath.getParent().resolve(fixtureCase.path("fixture").asString());
@@ -126,8 +124,7 @@ class ProducerEngineIntelligenceKafkaTransportTest {
             assertThat(decoded.eventId()).isEqualTo(event.eventId());
             assertThat(decoded.transactionId()).isEqualTo(event.transactionId());
             assertThat(decoded.engineIntelligence()).isEqualTo(summary);
-            assertThat(decoded.engineIntelligence().contractVersion())
-                    .isEqualTo(FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION);
+            assertThat(objectMapper.writeValueAsString(decoded.engineIntelligence())).doesNotContain("contractVersion");
             assertThat(decoded.engineIntelligence().engines())
                     .extracting(engine -> engine.engineId())
                     .containsExactlyElementsOf(expectedEngineIds);

@@ -45,7 +45,7 @@ class TransactionScoredEventEngineIntelligenceContractTest {
 
     @Test
     void currentComparisonWithExplicitIdentityIsAccepted() throws Exception {
-        TransactionScoredEvent event = read(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        TransactionScoredEvent event = read(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
 
         assertThat(event.engineIntelligence().comparison().comparisonType())
                 .isEqualTo(EngineIntelligenceComparisonType.RULES_VS_ML);
@@ -55,25 +55,22 @@ class TransactionScoredEventEngineIntelligenceContractTest {
     }
 
     @Test
-    void approvedExpandedSummaryRoundTripsThroughCanonicalOuterEventAndKafkaBytes() throws Exception {
+    void canonicalSixEngineSummaryRoundTripsThroughCanonicalOuterEventAndKafkaBytes() throws Exception {
         ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
-        ((ObjectNode) eventJson.get("engineIntelligence")).put("contractVersion", 3);
-
         TransactionScoredEvent event = read(eventJson.toString());
         assertThat(event.eventContractVersion()).isEqualTo(TransactionScoredEvent.CURRENT_CONTRACT_VERSION);
-        assertThat(event.engineIntelligence().contractVersion()).isEqualTo(3);
+        assertThat(event.engineIntelligence().engines()).hasSize(6);
 
         byte[] published = new JacksonKafkaSerializer<TransactionScoredEvent>()
                 .serialize("transactions.scored", event);
         TransactionScoredEvent replayed = kafkaDeserializer.deserialize("transactions.scored", published);
         assertThat(replayed.engineIntelligence()).isEqualTo(event.engineIntelligence());
-        assertThat(replayed.engineIntelligence().contractVersion()).isEqualTo(3);
+        assertThat(replayed.engineIntelligence().engines()).hasSize(6);
     }
 
     @Test
-    void expandedSummaryCannotRepairInvalidOuterContractOrNestedVersion() throws Exception {
+    void nestedLegacyVersionIsRejectedAndCannotRepairInvalidOuterContract() throws Exception {
         ObjectNode invalidOuter = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
-        ((ObjectNode) invalidOuter.get("engineIntelligence")).put("contractVersion", 3);
         invalidOuter.put("eventContractVersion", 1);
 
         assertThatThrownBy(() -> kafkaDeserializer.deserialize(
@@ -84,10 +81,9 @@ class TransactionScoredEventEngineIntelligenceContractTest {
         ((ObjectNode) invalidNested.get("engineIntelligence")).put("contractVersion", 4);
         assertThatThrownBy(() -> kafkaDeserializer.deserialize(
                 "transactions.scored", invalidNested.toString().getBytes(StandardCharsets.UTF_8)))
-                .hasRootCauseMessage("ENGINE_INTELLIGENCE_UNSUPPORTED_CONTRACT_VERSION");
+                .isInstanceOf(org.apache.kafka.common.errors.SerializationException.class);
 
         ObjectNode invalidMlOutcome = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
-        ((ObjectNode) invalidMlOutcome.get("engineIntelligence")).put("contractVersion", 3);
         ObjectNode evidence = objectMapper.createObjectNode();
         evidence.put("mlScore", 0.42);
         evidence.put("mlRiskLevel", "LOW");
@@ -103,21 +99,31 @@ class TransactionScoredEventEngineIntelligenceContractTest {
     }
 
     @Test
+    void historicalShortEngineInventoryIsRejected() throws Exception {
+        ObjectNode shortInventory = eventJson(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        ArrayNode engines = (ArrayNode) shortInventory.path("engineIntelligence").path("engines");
+        while (engines.size() > 2) engines.remove(engines.size() - 1);
+
+        assertThatThrownBy(() -> read(shortInventory.toString()))
+                .isInstanceOf(Exception.class);
+    }
+
+    @Test
     void historicalComparisonNormalizationIsRejectedEvenWhenOuterModelVersionIsV1() throws Exception {
-        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
         eventJson.put("modelVersion", "v1");
         comparison(eventJson).remove("comparisonType");
         comparison(eventJson).remove("comparedEngineIds");
 
         assertThatThrownBy(() -> read(eventJson.toString()))
                 .isInstanceOf(Exception.class)
-                .hasRootCauseInstanceOf(NullPointerException.class)
-                .hasMessageContaining("comparisonType is required");
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasRootCauseMessage("ENGINE_INTELLIGENCE_COMPARISON_TYPE_INVALID");
     }
 
     @Test
     void kafkaReplayDoesNotNormalizeHistoricalComparisonIdentity() throws Exception {
-        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
         eventJson.put("modelVersion", "v1");
         comparison(eventJson).remove("comparisonType");
         comparison(eventJson).remove("comparedEngineIds");
@@ -128,29 +134,29 @@ class TransactionScoredEventEngineIntelligenceContractTest {
         ))
                 .isInstanceOf(org.apache.kafka.common.errors.SerializationException.class)
                 .hasRootCauseInstanceOf(IllegalArgumentException.class)
-                .hasRootCauseMessage("ENGINE_INTELLIGENCE_JSON_INVALID");
+                .hasRootCauseMessage("ENGINE_INTELLIGENCE_COMPARISON_TYPE_INVALID");
     }
 
     @Test
     void incompleteComparisonIdentityIsRejected() throws Exception {
-        ObjectNode withoutIds = eventJson(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        ObjectNode withoutIds = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
         comparison(withoutIds).remove("comparedEngineIds");
-        ObjectNode withoutType = eventJson(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        ObjectNode withoutType = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
         comparison(withoutType).remove("comparisonType");
 
         assertThatThrownBy(() -> read(withoutIds.toString()))
                 .isInstanceOf(Exception.class)
-                .hasRootCauseInstanceOf(NullPointerException.class)
-                .hasMessageContaining("comparedEngineIds is required");
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasRootCauseMessage("ENGINE_INTELLIGENCE_COMPARISON_ENGINE_IDS_INVALID");
         assertThatThrownBy(() -> read(withoutType.toString()))
                 .isInstanceOf(Exception.class)
-                .hasRootCauseInstanceOf(NullPointerException.class)
-                .hasMessageContaining("comparisonType is required");
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasRootCauseMessage("ENGINE_INTELLIGENCE_COMPARISON_TYPE_INVALID");
     }
 
     @Test
     void unsupportedComparisonEngineIdsAreRejected() throws Exception {
-        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
         ArrayNode comparedEngineIds = objectMapper.createArrayNode();
         comparedEngineIds.add("rules.primary");
         comparedEngineIds.add("unknown.primary");
@@ -164,23 +170,22 @@ class TransactionScoredEventEngineIntelligenceContractTest {
 
     @Test
     void unsupportedComparisonTypeIsRejected() throws Exception {
-        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
         comparison(eventJson).put("comparisonType", "RULES_VS_RULES");
 
         assertThatThrownBy(() -> read(eventJson.toString()))
                 .isInstanceOf(Exception.class)
-                .hasMessageContaining("RULES_VS_RULES");
+                .hasRootCauseMessage("ENGINE_INTELLIGENCE_COMPARISON_TYPE_INVALID");
     }
 
     @Test
     void incorrectEngineOrderingIsRejected() throws Exception {
-        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
         ArrayNode engines = (ArrayNode) eventJson.path("engineIntelligence").path("engines");
         JsonNode rules = engines.get(0);
         JsonNode ml = engines.get(1);
-        engines.removeAll();
-        engines.add(ml);
-        engines.add(rules);
+        engines.set(0, ml);
+        engines.set(1, rules);
 
         assertThatThrownBy(() -> read(eventJson.toString()))
                 .isInstanceOf(Exception.class)
@@ -190,7 +195,7 @@ class TransactionScoredEventEngineIntelligenceContractTest {
 
     @Test
     void invalidComparisonSemanticsAreRejected() throws Exception {
-        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
         comparison(eventJson).put("agreementStatus", "AGREEMENT");
 
         assertThatThrownBy(() -> read(eventJson.toString()))

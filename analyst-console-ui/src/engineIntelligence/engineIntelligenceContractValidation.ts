@@ -1,8 +1,5 @@
-export const ENGINE_INTELLIGENCE_CONTRACT_VERSION = 2;
-export const EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION = 3;
 export const MAX_ENGINE_INTELLIGENCE_SERIALIZED_BYTES = 16_384;
 export const MAX_ENGINE_INTELLIGENCE_ENGINES = 6;
-export const V2_MAX_ENGINE_INTELLIGENCE_ENGINES = 4;
 export const MAX_ENGINE_INTELLIGENCE_DIAGNOSTIC_SIGNALS = 5;
 export const MAX_ENGINE_INTELLIGENCE_WARNINGS = 10;
 export const MAX_ENGINE_INTELLIGENCE_REASON_CODES = 5;
@@ -31,7 +28,9 @@ export const RISK_MISMATCH_STATUSES = new Set([
 ]);
 export const SCORE_DELTA_BUCKETS = new Set(["NONE", "SMALL", "MEDIUM", "LARGE", "UNAVAILABLE"]);
 export const ENGINE_TYPES = new Set(["RULES", "ML_MODEL", "VELOCITY", "DEVICE_RISK", "MERCHANT_RISK", "GRAPH_RISK"]);
-export const ENGINE_STATUSES = new Set(["AVAILABLE", "UNAVAILABLE", "TIMEOUT", "DEGRADED", "NOT_APPLICABLE"]);
+export const ENGINE_STATUSES = new Set([
+  "AVAILABLE", "UNAVAILABLE", "TIMEOUT", "DEGRADED", "FALLBACK_USED", "SKIPPED", "NOT_APPLICABLE"
+]);
 export const RISK_LEVELS = new Set(["LOW", "MEDIUM", "HIGH", "CRITICAL"]);
 export const SCORE_BUCKETS = new Set(["NONE", "LOW", "MEDIUM", "HIGH", "VERY_HIGH", "UNAVAILABLE"]);
 export const SIGNAL_CATEGORIES = new Set(["FRAUD_SIGNAL", "OPERATIONAL_SIGNAL", "DIAGNOSTIC_SIGNAL"]);
@@ -49,11 +48,9 @@ export const ENGINE_TYPE_BY_ID = Object.freeze({
   "merchant.primary": "MERCHANT_RISK",
   "graph.primary": "GRAPH_RISK"
 });
-export const ENGINE_ORDER = Object.freeze(["rules.primary", "ml.python.primary", "velocity.primary", "device.primary"]);
-export const ENGINE_ORDER_BY_VERSION = Object.freeze({
-  2: ENGINE_ORDER,
-  3: Object.freeze([...ENGINE_ORDER, "merchant.primary", "graph.primary"])
-});
+export const ENGINE_ORDER = Object.freeze([
+  "rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary"
+]);
 
 const DEVICE_SIGNAL_REASON_CODES = new Set([
   "DEVICE_SIGNALS_UNSUPPORTED", "DEVICE_NOVELTY_NOT_SEEN_IN_WINDOW", "DEVICE_NOVELTY_SEEN_IN_WINDOW",
@@ -101,6 +98,18 @@ const SHARED_ORCHESTRATOR_REASON_CODES = new Set([
   "ORCHESTRATOR_ENGINE_EXCEPTION", "ORCHESTRATOR_ENGINE_NULL_RESULT", "ORCHESTRATOR_ENGINE_PUBLICATION_FAILURE",
   "ORCHESTRATOR_ENGINE_REJECTED", "ORCHESTRATOR_ENGINE_TIMEOUT"
 ]);
+const CANDIDATE_REASON_CODES_BY_ID = Object.freeze({
+  "merchant.primary": new Set([
+    "MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_SIGNALS_UNAVAILABLE",
+    "MERCHANT_FIRST_OBSERVED_IN_WINDOW", "MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW"
+  ]),
+  "graph.primary": new Set([
+    "GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED",
+    "GRAPH_OWNER_EVIDENCE_PENDING", "GRAPH_PROVIDER_NOT_CONFIGURED",
+    "GRAPH_AUTHORITY_UNAVAILABLE", "GRAPH_READ_DEADLINE_EXCEEDED", "GRAPH_ACCESS_REJECTED",
+    "GRAPH_AUTHORITY_DENIED", "GRAPH_OWNER_CONFLICT", "GRAPH_CANDIDATE_SET_INCOMPLETE"
+  ])
+});
 export const ENGINE_REASON_CODES_BY_ID = Object.freeze({
   "rules.primary": new Set([
     ...NON_DEVICE_SHARED_REASON_CODES, ...RULES_ML_SHARED_REASON_CODES, ...RULES_REASON_CODES,
@@ -114,23 +123,8 @@ export const ENGINE_REASON_CODES_BY_ID = Object.freeze({
     ...NON_DEVICE_SHARED_REASON_CODES, ...ML_VELOCITY_SHARED_REASON_CODES, ...VELOCITY_REASON_CODES,
     ...SHARED_ORCHESTRATOR_REASON_CODES
   ]),
-  "device.primary": new Set([...DEVICE_OWNED_REASON_CODES, ...SHARED_ORCHESTRATOR_REASON_CODES])
-});
-const EXPANDED_CANDIDATE_REASON_CODES_BY_ID = Object.freeze({
-  "merchant.primary": new Set([
-    "MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_SIGNALS_UNAVAILABLE",
-    "MERCHANT_FIRST_OBSERVED_IN_WINDOW", "MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW"
-  ]),
-  "graph.primary": new Set([
-    "GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED",
-    "GRAPH_OWNER_EVIDENCE_PENDING", "GRAPH_PROVIDER_NOT_CONFIGURED",
-    "GRAPH_AUTHORITY_UNAVAILABLE", "GRAPH_READ_DEADLINE_EXCEEDED", "GRAPH_ACCESS_REJECTED",
-    "GRAPH_AUTHORITY_DENIED", "GRAPH_OWNER_CONFLICT", "GRAPH_CANDIDATE_SET_INCOMPLETE"
-  ])
-});
-export const ENGINE_REASON_CODES_BY_VERSION = Object.freeze({
-  2: ENGINE_REASON_CODES_BY_ID,
-  3: Object.freeze({ ...ENGINE_REASON_CODES_BY_ID, ...EXPANDED_CANDIDATE_REASON_CODES_BY_ID })
+  "device.primary": new Set([...DEVICE_OWNED_REASON_CODES, ...SHARED_ORCHESTRATOR_REASON_CODES]),
+  ...CANDIDATE_REASON_CODES_BY_ID
 });
 
 export const CANONICAL_UTC_TIMESTAMP_PATTERN = "^(?:(?:(?!0000)(?:(?:[02468][048]|[13579][26])00|[0-9]{2}(?:0[48]|[2468][048]|[13579][26])))-02-29|(?:[0-9]{3}[1-9]|[0-9]{2}[1-9][0-9]|[0-9][1-9][0-9]{2}|[1-9][0-9]{3})-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8])))T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,9})?Z$";
@@ -197,13 +191,12 @@ export function normalizeComparison(value: unknown): EngineComparison | null {
 
 export function isEngineIntelligenceResponseShape(value: unknown): boolean {
   if (!isPlainObject(value)
-    || !hasOnlyKeys(value, ["status", "contractVersion", "generatedAt", "comparison", "engines", "diagnosticSignals", "warnings"])
+    || !hasOnlyKeys(value, ["status", "generatedAt", "comparison", "engines", "diagnosticSignals", "warnings"])
     || !oneOf(value.status, RESPONSE_STATUSES)) {
     return false;
   }
   if (value.status === "ABSENT" || value.status === "UNAVAILABLE") {
-    return value.contractVersion === null
-      && value.generatedAt === null
+    return value.generatedAt === null
       && value.comparison === null
       && Array.isArray(value.engines)
       && value.engines.length === 0
@@ -212,29 +205,27 @@ export function isEngineIntelligenceResponseShape(value: unknown): boolean {
       && Array.isArray(value.warnings)
       && value.warnings.length === 0;
   }
-  const version = value.contractVersion;
-  return isSupportedEngineIntelligenceVersion(version)
-    && isCanonicalUtcTimestamp(value.generatedAt)
+  return isCanonicalUtcTimestamp(value.generatedAt)
     && isComparisonShape(value.comparison)
-    && isBoundedArray(value.engines, maxEngineCountForVersion(version))
-    && value.engines.length >= 2
-    && value.engines.every((engine) => isEngineShape(engine, version))
-    && hasRequiredRulesMlEngineSet(value.engines, version)
+    && isBoundedArray(value.engines, MAX_ENGINE_INTELLIGENCE_ENGINES)
+    && value.engines.length === MAX_ENGINE_INTELLIGENCE_ENGINES
+    && value.engines.every((engine) => isEngineShape(engine))
+    && hasRequiredRulesMlEngineSet(value.engines)
     && isComparisonCoherent(value.comparison, value.engines)
     && isBoundedArray(value.diagnosticSignals, MAX_ENGINE_INTELLIGENCE_DIAGNOSTIC_SIGNALS)
-    && value.diagnosticSignals.every((signal) => isDiagnosticSignalShape(signal, version))
-    && areDiagnosticSignalsCoherent(value.diagnosticSignals, value.engines, version)
+    && value.diagnosticSignals.every((signal) => isDiagnosticSignalShape(signal))
+    && areDiagnosticSignalsCoherent(value.diagnosticSignals, value.engines)
     && isBoundedArray(value.warnings, MAX_ENGINE_INTELLIGENCE_WARNINGS)
     && value.warnings.every((warning) => isWarningShape(warning))
-    && value.status === deriveEngineIntelligenceResponseStatus(value.engines, value.warnings, version);
+    && value.status === deriveEngineIntelligenceResponseStatus(value.engines, value.warnings);
 }
 
 /** @param {unknown} engine @returns {engine is import("./engineIntelligenceContractTypes.js").EngineResult} */
-export function isEngineShape(engine: unknown, contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION): engine is EngineResult {
+export function isEngineShape(engine: unknown): engine is EngineResult {
   if (!isPlainObject(engine)
       || !hasRequiredKeys(engine, ENGINE_RESULT_REQUIRED_KEYS)
       || !hasOnlyKnownKeys(engine, ENGINE_RESULT_ALLOWED_KEYS)
-      || !isSupportedEngineIntelligenceVersion(contractVersion)) return false;
+      ) return false;
   const engineId = engine.engineId;
   const status = engine.status;
   const scoreBucket = engine.scoreBucket;
@@ -242,16 +233,16 @@ export function isEngineShape(engine: unknown, contractVersion: unknown = ENGINE
   const reasonCodes = engine.reasonCodes;
   return safeString(engineId, MAX_PUBLIC_STRING_LENGTH)
     && oneOf(engine.engineType, ENGINE_TYPES)
-    && isExpectedEngineType(engineId, engine.engineType, contractVersion)
+    && isExpectedEngineType(engineId, engine.engineType)
     && oneOf(status, ENGINE_STATUSES)
     && optionalOneOf(riskLevel, RISK_LEVELS)
     && oneOf(scoreBucket, SCORE_BUCKETS)
     && safeStringArray(reasonCodes, MAX_ENGINE_INTELLIGENCE_REASON_CODES, MAX_PUBLIC_STRING_LENGTH)
-    && reasonCodes.every((reasonCode) => isAllowedReasonCode(contractVersion, engineId, reasonCode))
+    && reasonCodes.every((reasonCode) => isAllowedReasonCode(engineId, reasonCode))
     && isEngineModelIdentityConsistent(engine as unknown as EngineResult)
     && isEngineResultOperationallyConsistent(status, scoreBucket, riskLevel as string | null | undefined)
     && isDeviceEngineOperationallyConsistent(engine as unknown as EngineResult)
-    && isCandidateEngineOperationallyConsistent(engine, contractVersion);
+    && isCandidateEngineOperationallyConsistent(engine);
 }
 
 export function isModelIdentityShape(identity: unknown): boolean {
@@ -270,27 +261,26 @@ export function validateMlModelIdentityPart(value: unknown, maxLength: number): 
 }
 
 /** @param {unknown} signal @returns {signal is import("./engineIntelligenceContractTypes.js").EngineDiagnosticSignal} */
-export function isDiagnosticSignalShape(signal: unknown, contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION): signal is EngineDiagnosticSignal {
+export function isDiagnosticSignalShape(signal: unknown): signal is EngineDiagnosticSignal {
   return isPlainObject(signal)
     && hasRequiredKeys(signal, ["engineId", "engineType", "engineStatus", "signalCategory", "scoreBucket", "reasonCode"])
     && hasOnlyKnownKeys(signal, ["engineId", "engineType", "engineStatus", "signalCategory", "riskLevel", "scoreBucket", "reasonCode"])
-    && isSupportedEngineIntelligenceVersion(contractVersion)
     && safeString(signal.engineId, MAX_PUBLIC_STRING_LENGTH)
     && oneOf(signal.engineType, ENGINE_TYPES)
-    && isExpectedEngineType(signal.engineId, signal.engineType, contractVersion)
+    && isExpectedEngineType(signal.engineId, signal.engineType)
     && oneOf(signal.engineStatus, ENGINE_STATUSES)
     && oneOf(signal.signalCategory, SIGNAL_CATEGORIES)
     && optionalOneOf(signal.riskLevel, RISK_LEVELS)
     && oneOf(signal.scoreBucket, SCORE_BUCKETS)
     && safeString(signal.reasonCode, MAX_PUBLIC_STRING_LENGTH)
-    && isAllowedReasonCode(contractVersion, signal.engineId, signal.reasonCode)
-    && (isUncalibratedCandidateEngine(signal.engineId, contractVersion)
+    && isAllowedReasonCode(signal.engineId, signal.reasonCode)
+    && (isUncalibratedCandidateEngine(signal.engineId)
       || isDiagnosticSignalOperationallyConsistent(
         signal.signalCategory as string, signal.engineStatus as string, signal.scoreBucket as string,
         signal.riskLevel as string | null | undefined
       ))
     && isDeviceSignalOperationallyConsistent(signal as unknown as EngineDiagnosticSignal)
-    && isCandidateSignalOperationallyConsistent(signal, contractVersion);
+    && isCandidateSignalOperationallyConsistent(signal);
 }
 
 /**
@@ -308,13 +298,12 @@ export function isWarningShape(warning: unknown, allowedWarningCodes: ReadonlySe
     && warning.count >= 0;
 }
 
-export function hasUniqueCanonicalEngineOrder(values: readonly unknown[], contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION): boolean {
-  if (!isSupportedEngineIntelligenceVersion(contractVersion)) return false;
+export function hasUniqueCanonicalEngineOrder(values: readonly unknown[]): boolean {
   const seen = new Set<string>();
   let previousOrder = -1;
   for (const value of values) {
     const engineId = isPlainObject(value) && typeof value.engineId === "string" ? value.engineId : "";
-    const order = ENGINE_ORDER_BY_VERSION[contractVersion].indexOf(engineId);
+    const order = ENGINE_ORDER.indexOf(engineId);
     if (order < 0) {
       return false;
     }
@@ -327,8 +316,10 @@ export function hasUniqueCanonicalEngineOrder(values: readonly unknown[], contra
   return true;
 }
 
-export function hasRequiredRulesMlEngineSet(values: readonly unknown[], contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION): boolean {
-  return hasUniqueCanonicalEngineOrder(values, contractVersion)
+export function hasRequiredRulesMlEngineSet(values: readonly unknown[]): boolean {
+  return values.length === MAX_ENGINE_INTELLIGENCE_ENGINES
+    && hasUniqueCanonicalEngineOrder(values)
+    && ENGINE_ORDER.every((engineId, index) => isPlainObject(values[index]) && values[index].engineId === engineId)
     && values.length >= 2
     && isPlainObject(values[0]) && values[0].engineId === "rules.primary"
     && isPlainObject(values[1]) && values[1].engineId === "ml.python.primary";
@@ -356,17 +347,15 @@ export function isComparisonCoherent(comparison: unknown, engines: readonly Engi
 }
 
 export function areDiagnosticSignalsCoherent(
-  signals: readonly EngineDiagnosticSignal[], engines: readonly EngineResult[],
-  contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION
+  signals: readonly EngineDiagnosticSignal[], engines: readonly EngineResult[]
 ): boolean {
-  if (!isSupportedEngineIntelligenceVersion(contractVersion)) return false;
   const byEngineId = new Map(engines.map((engine) => [engine.engineId, engine]));
   return signals.every((signal) => {
     const engine = byEngineId.get(signal.engineId);
     if (!engine || signal.engineType !== engine.engineType || signal.engineStatus !== engine.status) {
       return false;
     }
-    if (isUncalibratedCandidateEngine(engine.engineId, contractVersion)) {
+    if (isUncalibratedCandidateEngine(engine.engineId)) {
       return signal.signalCategory === "DIAGNOSTIC_SIGNAL"
         && signal.scoreBucket === "UNAVAILABLE"
         && engine.reasonCodes.includes(signal.reasonCode);
@@ -385,10 +374,9 @@ export function areDiagnosticSignalsCoherent(
 }
 
 export function deriveEngineIntelligenceResponseStatus(
-  engines: readonly EngineResult[], warnings: readonly EngineWarning[],
-  contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION
+  engines: readonly EngineResult[], warnings: readonly EngineWarning[]
 ): "AVAILABLE" | "DEGRADED" {
-  if (!Array.isArray(engines) || !Array.isArray(warnings) || !isSupportedEngineIntelligenceVersion(contractVersion)) {
+  if (!Array.isArray(engines) || !Array.isArray(warnings)) {
     return "DEGRADED";
   }
   if (warnings.length > 0) {
@@ -402,10 +390,8 @@ export function deriveEngineIntelligenceResponseStatus(
   }
   const velocity = byEngineId.get("velocity.primary");
   const device = byEngineId.get("device.primary");
-  const merchant = contractVersion === EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
-    ? byEngineId.get("merchant.primary") : undefined;
-  const graph = contractVersion === EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
-    ? byEngineId.get("graph.primary") : undefined;
+  const merchant = byEngineId.get("merchant.primary");
+  const graph = byEngineId.get("graph.primary");
   if (isOptionalDiagnosticAvailable(velocity) && isOptionalDiagnosticAvailable(device)
     && isOptionalDiagnosticAvailable(merchant) && isOptionalDiagnosticAvailable(graph)) {
     return "AVAILABLE";
@@ -461,25 +447,11 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 }
 
 export function isExpectedEngineType(
-  engineId: unknown, engineType: unknown, contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION
+  engineId: unknown, engineType: unknown
 ): boolean {
-  return isSupportedEngineIntelligenceVersion(contractVersion)
-    && typeof engineId === "string"
-    && ENGINE_ORDER_BY_VERSION[contractVersion].includes(engineId)
+  return typeof engineId === "string"
+    && ENGINE_ORDER.includes(engineId)
     && ENGINE_TYPE_BY_ID[engineId as keyof typeof ENGINE_TYPE_BY_ID] === engineType;
-}
-
-export function isSupportedEngineIntelligenceVersion(
-  version: unknown
-): version is typeof ENGINE_INTELLIGENCE_CONTRACT_VERSION | typeof EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION {
-  return version === ENGINE_INTELLIGENCE_CONTRACT_VERSION
-    || version === EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
-}
-
-export function maxEngineCountForVersion(version: unknown): number {
-  if (version === ENGINE_INTELLIGENCE_CONTRACT_VERSION) return V2_MAX_ENGINE_INTELLIGENCE_ENGINES;
-  if (version === EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION) return MAX_ENGINE_INTELLIGENCE_ENGINES;
-  return 0;
 }
 
 export function isWithinEngineIntelligenceSerializedByteLimit(value: unknown): boolean {
@@ -495,30 +467,33 @@ export function isWithinEngineIntelligenceSerializedByteLimit(value: unknown): b
   }
 }
 
-function isAllowedReasonCode(contractVersion: unknown, engineId: string, reasonCode: string): boolean {
-  if (!isSupportedEngineIntelligenceVersion(contractVersion)) return false;
-  return ENGINE_REASON_CODES_BY_VERSION[contractVersion][engineId as keyof typeof ENGINE_REASON_CODES_BY_ID]?.has(reasonCode)
-    ?? EXPANDED_CANDIDATE_REASON_CODES_BY_ID[engineId as keyof typeof EXPANDED_CANDIDATE_REASON_CODES_BY_ID]?.has(reasonCode)
-    ?? false;
+function isAllowedReasonCode(engineId: string, reasonCode: string): boolean {
+  return ENGINE_REASON_CODES_BY_ID[engineId as keyof typeof ENGINE_REASON_CODES_BY_ID]?.has(reasonCode) ?? false;
 }
 
-function isCandidateEngineOperationallyConsistent(engine: Record<string, unknown>, contractVersion: unknown): boolean {
-  if (!isUncalibratedCandidateEngine(engine.engineId, contractVersion)) return true;
+function isCandidateEngineOperationallyConsistent(engine: Record<string, unknown>): boolean {
+  if (!isUncalibratedCandidateEngine(engine.engineId)) return true;
   const reasonCodes = engine.reasonCodes as string[];
+  if (engine.status === "NOT_APPLICABLE" || engine.status === "SKIPPED") {
+    return reasonCodes.length === 0
+      && engine.scoreBucket === "UNAVAILABLE"
+      && (engine.riskLevel === null || engine.riskLevel === undefined)
+      && !Object.prototype.hasOwnProperty.call(engine, "modelIdentity");
+  }
   return (engine.status === "DEGRADED" || engine.status === "UNAVAILABLE")
     && engine.scoreBucket === "UNAVAILABLE"
-    && !Object.prototype.hasOwnProperty.call(engine, "riskLevel")
+    && (engine.riskLevel === null || engine.riskLevel === undefined)
     && !Object.prototype.hasOwnProperty.call(engine, "modelIdentity")
     && reasonCodes.length > 0
     && isCandidateReasonStatusCoherent(engine.engineId as string, engine.status as string, reasonCodes);
 }
 
-function isCandidateSignalOperationallyConsistent(signal: Record<string, unknown>, contractVersion: unknown): boolean {
-  if (!isUncalibratedCandidateEngine(signal.engineId, contractVersion)) return true;
+function isCandidateSignalOperationallyConsistent(signal: Record<string, unknown>): boolean {
+  if (!isUncalibratedCandidateEngine(signal.engineId)) return true;
   return (signal.engineStatus === "DEGRADED" || signal.engineStatus === "UNAVAILABLE")
     && signal.signalCategory === "DIAGNOSTIC_SIGNAL"
     && signal.scoreBucket === "UNAVAILABLE"
-    && !Object.prototype.hasOwnProperty.call(signal, "riskLevel");
+    && (signal.riskLevel === null || signal.riskLevel === undefined);
 }
 
 function isCandidateReasonStatusCoherent(engineId: string, status: string, reasonCodes: readonly string[]): boolean {
@@ -537,13 +512,12 @@ function isCandidateReasonStatusCoherent(engineId: string, status: string, reaso
   return false;
 }
 
-function isUncalibratedCandidateEngine(engineId: unknown, contractVersion: unknown): boolean {
-  return contractVersion === EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
-    && (engineId === "merchant.primary" || engineId === "graph.primary");
+function isUncalibratedCandidateEngine(engineId: unknown): boolean {
+  return engineId === "merchant.primary" || engineId === "graph.primary";
 }
 
 function isOptionalDiagnosticAvailable(engine: EngineResult | undefined): boolean {
-  return !engine || engine.status === "AVAILABLE" || engine.status === "NOT_APPLICABLE";
+  return !engine || engine.status === "AVAILABLE" || engine.status === "NOT_APPLICABLE" || engine.status === "SKIPPED";
 }
 
 function isDeviceEngineOperationallyConsistent(engine: EngineResult): boolean {

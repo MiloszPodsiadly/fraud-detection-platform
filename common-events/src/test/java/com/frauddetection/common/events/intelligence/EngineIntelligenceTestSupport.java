@@ -7,7 +7,10 @@ import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 final class EngineIntelligenceTestSupport {
     static final Instant GENERATED_AT = Instant.parse("2026-06-01T06:00:00Z");
@@ -29,13 +32,38 @@ final class EngineIntelligenceTestSupport {
             List<EngineIntelligenceWarningSummary> warnings
     ) {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
-                engines,
+                completeEngineInventory(engines),
                 comparison(),
                 signals,
                 warnings
         );
+    }
+
+    static List<EngineIntelligenceEngineResult> completeEngineInventory(
+            List<EngineIntelligenceEngineResult> engines
+    ) {
+        Map<String, EngineIntelligenceEngineResult> byId = new LinkedHashMap<>();
+        for (EngineIntelligenceEngineResult engine : engines) {
+            if (byId.putIfAbsent(engine.engineId(), engine) != null) return engines;
+        }
+        if (!byId.containsKey("rules.primary") || !byId.containsKey("ml.python.primary")) return engines;
+        byId.putIfAbsent("velocity.primary", skipped("velocity.primary", FraudEngineType.VELOCITY));
+        byId.putIfAbsent("device.primary", skipped("device.primary", FraudEngineType.DEVICE_RISK));
+        byId.putIfAbsent("merchant.primary", skipped("merchant.primary", FraudEngineType.MERCHANT_RISK));
+        byId.putIfAbsent("graph.primary", skipped("graph.primary", FraudEngineType.GRAPH_RISK));
+        List<EngineIntelligenceEngineResult> canonical = new ArrayList<>();
+        for (String engineId : com.frauddetection.common.events.engine.FraudEngineIdentityContract.engineOrder()) {
+            EngineIntelligenceEngineResult engine = byId.get(engineId);
+            if (engine == null) return engines;
+            canonical.add(engine);
+        }
+        return List.copyOf(canonical);
+    }
+
+    static EngineIntelligenceEngineResult skipped(String engineId, FraudEngineType engineType) {
+        return new EngineIntelligenceEngineResult(engineId, engineType, FraudEngineStatus.SKIPPED, null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE, List.of());
     }
 
     static EngineIntelligenceEngineResult engine() {

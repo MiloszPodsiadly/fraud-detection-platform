@@ -40,14 +40,12 @@ public record EngineIntelligenceFeedbackDatasetRecord(
         List<String> reasonCodes,
         Map<String, List<String>> reasonCodesByEngine,
         List<String> diagnosticSignals,
-        Integer engineIntelligenceContractVersion,
         FraudEngineStatus deviceEngineStatus,
         EngineIntelligenceScoreBucket deviceScoreBucket,
         RiskLevel deviceRiskLevel
 ) {
 
-    static final int MAX_REASON_CODE_OCCURRENCES = FraudEngineIdentityContract.maxEngineIntelligenceEngines(
-            FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION)
+    static final int MAX_REASON_CODE_OCCURRENCES = FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_ENGINES
             * EngineIntelligenceProjectionPolicy.MAX_REASON_CODES_PER_ENGINE;
     static final int MAX_DIAGNOSTIC_SIGNALS = EngineIntelligenceProjectionPolicy.MAX_DIAGNOSTIC_SIGNALS;
 
@@ -63,13 +61,8 @@ public record EngineIntelligenceFeedbackDatasetRecord(
         projectionStatus = Objects.requireNonNull(projectionStatus, "projectionStatus is required");
         Objects.requireNonNull(reasonCodes, "reasonCodes is required");
         Objects.requireNonNull(diagnosticSignals, "diagnosticSignals is required");
-        int validationVersion = engineIntelligenceContractVersion == null
-                ? FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION
-                : engineIntelligenceContractVersion;
-        FraudEngineIdentityContract.definitionForVersion(validationVersion);
         reasonCodesByEngine = EngineIntelligenceFeedbackDatasetSafety.copyEngineReasonCodesByEngine(
-                reasonCodesByEngine,
-                validationVersion
+                reasonCodesByEngine
         );
         List<String> flattenedReasonCodes = reasonCodesByEngine.values().stream()
                 .flatMap(List::stream)
@@ -77,10 +70,8 @@ public record EngineIntelligenceFeedbackDatasetRecord(
         reasonCodes = EngineIntelligenceFeedbackDatasetSafety.copyMachineCodes(
                 reasonCodes,
                 "reasonCodes",
-                FraudEngineIdentityContract.maxEngineIntelligenceEngines(validationVersion)
-                        * EngineIntelligenceProjectionPolicy.MAX_REASON_CODES_PER_ENGINE,
-                code -> EngineIntelligenceReasonCodePolicy.isKnownReasonCode(validationVersion, code),
-                validationVersion);
+                MAX_REASON_CODE_OCCURRENCES,
+                code -> EngineIntelligenceReasonCodePolicy.isKnownReasonCode(code));
         if (!reasonCodes.equals(flattenedReasonCodes)) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DATASET_REASON_CODE_GROUPING_MISMATCH");
         }
@@ -88,8 +79,7 @@ public record EngineIntelligenceFeedbackDatasetRecord(
                 diagnosticSignals,
                 "diagnosticSignals",
                 MAX_DIAGNOSTIC_SIGNALS,
-                code -> EngineIntelligenceReasonCodePolicy.isKnownReasonCode(validationVersion, code),
-                validationVersion
+                code -> EngineIntelligenceReasonCodePolicy.isKnownReasonCode(code)
         );
         if (projectionStatus == EngineIntelligenceFeedbackDatasetProjectionStatus.AVAILABLE
                 && (!reasonCodesByEngine.containsKey(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID)
@@ -102,7 +92,6 @@ public record EngineIntelligenceFeedbackDatasetRecord(
         }
         validateProjectionSemantics(
                 projectionStatus,
-                engineIntelligenceContractVersion,
                 agreementStatus,
                 riskMismatchStatus,
                 scoreDeltaBucket,
@@ -121,7 +110,6 @@ public record EngineIntelligenceFeedbackDatasetRecord(
 
     private static void validateProjectionSemantics(
             EngineIntelligenceFeedbackDatasetProjectionStatus projectionStatus,
-            Integer engineIntelligenceContractVersion,
             EngineIntelligenceAgreementStatus agreementStatus,
             EngineIntelligenceRiskMismatchStatus riskMismatchStatus,
             EngineIntelligenceScoreDeltaBucket scoreDeltaBucket,
@@ -140,7 +128,7 @@ public record EngineIntelligenceFeedbackDatasetRecord(
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DATASET_DEVICE_RISK_LEVEL_INVALID");
         }
         boolean deviceGroupPresent = reasonCodesByEngine.containsKey(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID);
-        if (deviceGroupPresent != (deviceEngineStatus != null)) {
+        if (deviceGroupPresent != (deviceEngineStatus != null && deviceEngineStatus != FraudEngineStatus.SKIPPED)) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DATASET_DEVICE_STATE_INVALID");
         }
         if (deviceEngineStatus == null) {
@@ -153,8 +141,7 @@ public record EngineIntelligenceFeedbackDatasetRecord(
         }
 
         if (projectionStatus == EngineIntelligenceFeedbackDatasetProjectionStatus.MISSING) {
-            if (engineIntelligenceContractVersion != null
-                    || agreementStatus != null
+            if (agreementStatus != null
                     || riskMismatchStatus != null
                     || scoreDeltaBucket != null
                     || mlEngineStatus != null
@@ -170,10 +157,6 @@ public record EngineIntelligenceFeedbackDatasetRecord(
             return;
         }
 
-        if (engineIntelligenceContractVersion == null) {
-            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DATASET_CONTRACT_VERSION_UNSUPPORTED");
-        }
-        FraudEngineIdentityContract.definitionForVersion(engineIntelligenceContractVersion);
         if (!reasonCodesByEngine.containsKey(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID)
                 || !reasonCodesByEngine.containsKey(FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID)) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DATASET_REQUIRED_ENGINES_MISSING");

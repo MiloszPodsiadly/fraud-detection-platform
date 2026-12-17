@@ -3,7 +3,6 @@ package com.frauddetection.common.events.contract;
 import tools.jackson.databind.ObjectMapper;
 
 import com.frauddetection.common.events.enums.RiskLevel;
-import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
 import com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissionReason;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TransactionScoredEventCompatibilityTest {
 
@@ -33,7 +33,7 @@ class TransactionScoredEventCompatibilityTest {
         TransactionScoredEvent event = objectMapper().readValue(newJson(""), TransactionScoredEvent.class);
 
         assertThat(event.engineIntelligence()).isNotNull();
-        assertThat(event.engineIntelligence().contractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
+        assertThat(event.engineIntelligence().engines()).hasSize(6);
     }
 
     @Test
@@ -62,9 +62,10 @@ class TransactionScoredEventCompatibilityTest {
     }
 
     @Test
-    void unknownFutureEngineIntelligenceFieldsAreIgnored() throws Exception {
-        assertThat(objectMapper().readValue(newJson(", \"futureBoundedField\": \"ignored\""), TransactionScoredEvent.class)
-                .engineIntelligence()).isNotNull();
+    void unknownFutureEngineIntelligenceFieldsAreRejected() {
+        assertThatThrownBy(() -> objectMapper().readValue(
+                newJson(", \"futureBoundedField\": \"not-accepted\""), TransactionScoredEvent.class))
+                .isInstanceOf(Exception.class);
     }
 
     @Test
@@ -176,7 +177,6 @@ class TransactionScoredEventCompatibilityTest {
                 """
                 "alertRecommended": true,
                 "engineIntelligence": {
-                  "contractVersion": 2,
                   "generatedAt": "2026-06-01T06:00:00Z",
                   "engines": [
                     {
@@ -193,7 +193,11 @@ class TransactionScoredEventCompatibilityTest {
                       "status": "TIMEOUT",
                       "scoreBucket": "UNAVAILABLE",
                       "reasonCodes": ["ML_MODEL_TIMEOUT"]
-                    }
+                    },
+                    {"engineId":"velocity.primary","engineType":"VELOCITY","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]},
+                    {"engineId":"device.primary","engineType":"DEVICE_RISK","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]},
+                    {"engineId":"merchant.primary","engineType":"MERCHANT_RISK","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]},
+                    {"engineId":"graph.primary","engineType":"GRAPH_RISK","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]}
                   ],
                   "comparison": {
                     "comparisonType": "RULES_VS_ML",
@@ -247,7 +251,6 @@ class TransactionScoredEventCompatibilityTest {
                 """
                 "alertRecommended": true,
                 "engineIntelligence": {
-                  "contractVersion": 2,
                   "generatedAt": "2026-06-01T06:00:00Z",
                   "engines": [
                     {
@@ -270,7 +273,11 @@ class TransactionScoredEventCompatibilityTest {
                         "modelVersion": "ml-shadow-2026-06-01",
                         "featureContractVersion": "2026-05-30.feature-contract.v1"
                       }
-                    }
+                    },
+                    {"engineId":"velocity.primary","engineType":"VELOCITY","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]},
+                    {"engineId":"device.primary","engineType":"DEVICE_RISK","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]},
+                    {"engineId":"merchant.primary","engineType":"MERCHANT_RISK","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]},
+                    {"engineId":"graph.primary","engineType":"GRAPH_RISK","status":"SKIPPED","riskLevel":null,"scoreBucket":"UNAVAILABLE","reasonCodes":[]}
                   ],
                   "comparison": {
                     "comparisonType": "RULES_VS_ML",

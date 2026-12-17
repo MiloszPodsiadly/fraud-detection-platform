@@ -108,12 +108,31 @@ class FraudScoringOrchestratorRealAdapterCompositionTest {
         EngineIntelligenceSummary summary = publicMapper.map(aggregationService.aggregate(result));
         EngineIntelligenceSummary twoEngineSummary = publicMapper.map(aggregationService.aggregate(withoutVelocity));
 
-        assertThat(summary.contractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
         assertThat(summary.engines()).extracting(engine -> engine.engineId())
-                .containsExactlyElementsOf(ACTIVE_RULES_ML_VELOCITY_ENGINE_IDS);
+                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+        assertThat(summary.engines()).extracting(engine -> engine.status())
+                .containsExactly(
+                        FraudEngineStatus.AVAILABLE,
+                        FraudEngineStatus.AVAILABLE,
+                        FraudEngineStatus.AVAILABLE,
+                        FraudEngineStatus.SKIPPED,
+                        FraudEngineStatus.SKIPPED,
+                        FraudEngineStatus.SKIPPED
+                );
         assertThat(summary.comparison()).isEqualTo(twoEngineSummary.comparison());
         assertThat(summary.diagnosticSignals()).extracting(signal -> signal.engineId())
                 .contains(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID);
+        assertThat(twoEngineSummary.engines()).extracting(engine -> engine.engineId())
+                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+        assertThat(twoEngineSummary.engines()).extracting(engine -> engine.status())
+                .containsExactly(
+                        FraudEngineStatus.AVAILABLE,
+                        FraudEngineStatus.AVAILABLE,
+                        FraudEngineStatus.SKIPPED,
+                        FraudEngineStatus.SKIPPED,
+                        FraudEngineStatus.SKIPPED,
+                        FraudEngineStatus.SKIPPED
+                );
         assertThat(mlClient.calls()).isEqualTo(1);
     }
 

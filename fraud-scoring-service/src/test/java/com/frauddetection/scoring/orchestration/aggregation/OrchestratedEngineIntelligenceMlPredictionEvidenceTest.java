@@ -89,6 +89,7 @@ class OrchestratedEngineIntelligenceMlPredictionEvidenceTest {
         FraudScoringOrchestrationResult orchestration = new FraudScoringOrchestrationResult(
                 FraudScoringOrchestrationStatus.COMPLETE,
                 List.of(wrongType),
+                List.of("ml.python.primary"),
                 List.of(),
                 AggregationTestSupport.GENERATED_AT
         );
@@ -263,6 +264,7 @@ class OrchestratedEngineIntelligenceMlPredictionEvidenceTest {
         FraudScoringOrchestrationResult orchestration = new FraudScoringOrchestrationResult(
                 FraudScoringOrchestrationStatus.COMPLETE,
                 List.of(invalidMlResult),
+                List.of("ml.python.primary"),
                 List.of(),
                 AggregationTestSupport.GENERATED_AT
         );

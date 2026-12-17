@@ -48,12 +48,9 @@ class ProducerEngineIntelligenceEnabledEventContractTest {
                 .readTree(wire).path("engineIntelligence");
 
         assertThat(intelligence.isMissingNode()).isFalse();
-        assertThat(intelligence.path("contractVersion").intValue())
-                .isEqualTo(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
+        assertThat(intelligence.has("contractVersion")).isFalse();
         assertThat(decoded.eventContractVersion()).isEqualTo(TransactionScoredEvent.CURRENT_CONTRACT_VERSION);
         assertThat(decoded.engineIntelligence()).isEqualTo(summary);
-        assertThat(decoded.engineIntelligence().contractVersion())
-                .isEqualTo(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
         assertThat(decoded.fraudScore()).isEqualTo(event.fraudScore());
         assertThat(decoded.riskLevel()).isEqualTo(event.riskLevel());
         assertThat(decoded.alertRecommended()).isEqualTo(event.alertRecommended());
@@ -61,7 +58,9 @@ class ProducerEngineIntelligenceEnabledEventContractTest {
         assertThat(decoded.mlPredictionEvidence()).isNull();
         assertThat(decoded.mlPredictionEvidenceOmissionReason())
                 .isEqualTo(MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE);
-        assertThat(intelligence.path("engines")).hasSizeLessThanOrEqualTo(2);
+        assertThat(intelligence.path("engines")).hasSize(6);
+        assertThat(decoded.engineIntelligence().engines()).extracting(engine -> engine.engineId())
+                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
         assertThat(intelligence.path("diagnosticSignals")).hasSizeLessThanOrEqualTo(5);
         assertThat(intelligence.path("warnings")).hasSizeLessThanOrEqualTo(10);
         intelligence.path("engines").forEach(engine -> {

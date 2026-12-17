@@ -36,17 +36,16 @@ public class EngineIntelligenceReadModelMapper {
     private EngineIntelligenceReadModel mapValidated(EngineIntelligenceProjection projection) {
         EngineIntelligenceProjection source = Objects.requireNonNull(projection, "projection is required");
         policy.validate(source);
-        int maxEngines = policy.maxEngineCount(source.getContractVersion());
         List<EngineIntelligenceEngineReadModel> engines = bounded(
                 source.getEngines(),
-                maxEngines,
+                EngineIntelligenceProjectionPolicy.MAX_ENGINES,
                 "engine summaries"
-        ).stream().map(engine -> mapEngine(source.getContractVersion(), engine)).toList();
+        ).stream().map(this::mapEngine).toList();
         List<EngineIntelligenceDiagnosticSignalReadModel> diagnosticSignals = bounded(
                 source.getDiagnosticSignals(),
                 EngineIntelligenceProjectionPolicy.MAX_DIAGNOSTIC_SIGNALS,
                 "diagnostic signals"
-        ).stream().map(signal -> mapDiagnosticSignal(source.getContractVersion(), signal)).toList();
+        ).stream().map(this::mapDiagnosticSignal).toList();
         List<EngineIntelligenceWarningReadModel> warnings = bounded(
                 source.getWarnings(),
                 EngineIntelligenceProjectionPolicy.MAX_WARNINGS,
@@ -55,7 +54,6 @@ public class EngineIntelligenceReadModelMapper {
 
         return EngineIntelligenceReadModel.projected(
                 source.getTransactionId(),
-                source.getContractVersion(),
                 source.getGeneratedAt(),
                 new EngineIntelligenceComparisonReadModel(
                         source.getComparisonType(),
@@ -70,10 +68,7 @@ public class EngineIntelligenceReadModelMapper {
         );
     }
 
-    private EngineIntelligenceEngineReadModel mapEngine(
-            int contractVersion,
-            EngineIntelligenceEngineProjection engine
-    ) {
+    private EngineIntelligenceEngineReadModel mapEngine(EngineIntelligenceEngineProjection engine) {
         return new EngineIntelligenceEngineReadModel(
                 engine.engineId(),
                 engine.engineType(),
@@ -85,13 +80,11 @@ public class EngineIntelligenceReadModelMapper {
                         EngineIntelligenceProjectionPolicy.MAX_REASON_CODES_PER_ENGINE,
                         "engine reason codes"
                 ),
-                engine.modelIdentity(),
-                contractVersion
+                engine.modelIdentity()
         );
     }
 
     private EngineIntelligenceDiagnosticSignalReadModel mapDiagnosticSignal(
-            int contractVersion,
             EngineIntelligenceDiagnosticSignalProjection signal
     ) {
         return new EngineIntelligenceDiagnosticSignalReadModel(
@@ -101,8 +94,7 @@ public class EngineIntelligenceReadModelMapper {
                 signal.signalCategory(),
                 signal.riskLevel(),
                 signal.scoreBucket(),
-                signal.reasonCode(),
-                contractVersion
+                signal.reasonCode()
         );
     }
 

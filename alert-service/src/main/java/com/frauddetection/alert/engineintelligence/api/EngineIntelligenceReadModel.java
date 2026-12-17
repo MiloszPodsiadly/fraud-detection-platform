@@ -10,7 +10,6 @@ public record EngineIntelligenceReadModel(
         String transactionId,
         boolean available,
         String reason,
-        Integer contractVersion,
         Instant generatedAt,
         EngineIntelligenceComparisonReadModel comparison,
         Integer engineCount,
@@ -23,7 +22,6 @@ public record EngineIntelligenceReadModel(
 
     public static EngineIntelligenceReadModel projected(
             String transactionId,
-            int contractVersion,
             Instant generatedAt,
             EngineIntelligenceComparisonReadModel comparison,
             List<EngineIntelligenceEngineReadModel> engines,
@@ -37,7 +35,6 @@ public record EngineIntelligenceReadModel(
                 transactionId,
                 true,
                 null,
-                contractVersion,
                 generatedAt,
                 comparison,
                 boundedEngines.size(),
@@ -54,7 +51,6 @@ public record EngineIntelligenceReadModel(
                 transactionId,
                 false,
                 "NOT_PROJECTED",
-                null,
                 null,
                 null,
                 null,

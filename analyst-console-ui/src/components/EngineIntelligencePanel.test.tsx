@@ -61,7 +61,7 @@ describe("EngineIntelligencePanel", () => {
     expect(screen.getAllByText("HIGH_VELOCITY").length).toBeGreaterThan(0);
   });
 
-  it("rendersSharedThreeEngineGoldenFixture", async () => {
+  it("renders the shared canonical six-engine golden fixture", async () => {
     renderPanel(goldenPanelResult());
 
     expect(await screen.findByRole("heading", { name: "Engine intelligence" })).toBeInTheDocument();
@@ -69,25 +69,27 @@ describe("EngineIntelligencePanel", () => {
     expect(screen.getByText("ML model")).toBeInTheDocument();
     expect(screen.getByText("Velocity")).toBeInTheDocument();
     expect(panelText()).toContain("velocity.primary / VELOCITY");
-    expect(screen.getAllByText("RAPID_PLN_20K_BURST").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Not evaluated. No risk or score is reported.").length).toBeGreaterThan(0);
   });
 
-  it.each([
-    ["merchant_candidate.json", "Merchant diagnostic", "graph.primary"],
-    ["graph_candidate.json", "Graph diagnostic", "merchant.primary"]
-  ])("renders the present expanded %s as uncalibrated diagnostic content", async (fixture, label, absentEngineId) => {
-    renderPanel(expandedPanelResult(fixture));
+  it("renders both canonical candidate slots as uncalibrated diagnostic content", async () => {
+    renderPanel(candidateDiagnosticPanelResult());
 
     const panel = await screen.findByTestId("engine-intelligence-panel");
-    expect(within(panel).getByText(label)).toBeInTheDocument();
-    expect(within(panel).getByText("Diagnostic-only candidate. No calibrated risk or score is reported.")).toBeInTheDocument();
-    expect(panelText()).toContain("Score bucket");
-    expect(within(panel).queryByText(absentEngineId)).not.toBeInTheDocument();
-
-    const candidateCard = within(panel).getByText(label).closest("article");
-    expect(within(candidateCard).getByText("UNAVAILABLE")).toBeInTheDocument();
-    expect(within(candidateCard).queryByText("Risk level")).not.toBeInTheDocument();
-    expect(within(candidateCard).textContent ?? "").not.toMatch(/\bLOW\b|\bMEDIUM\b|\bHIGH\b|\bCRITICAL\b/);
+    for (const [label, engineId] of [
+      ["Merchant diagnostic", "merchant.primary"],
+      ["Graph diagnostic", "graph.primary"]
+    ]) {
+      const candidateCard = within(panel).getByText(label).closest("article");
+      expect(candidateCard).toHaveTextContent(engineId);
+      expect(within(candidateCard).getByText("Diagnostic-only candidate. No calibrated risk or score is reported.")).toBeInTheDocument();
+      expect(within(candidateCard).getByText("UNAVAILABLE")).toBeInTheDocument();
+      expect(within(candidateCard).queryByText("Risk level")).not.toBeInTheDocument();
+      expect(candidateCard?.textContent ?? "").not.toMatch(/\bLOW\b|\bMEDIUM\b|\bHIGH\b|\bCRITICAL\b/);
+    }
+    expect(panel).toHaveTextContent("velocity.primary");
+    expect(panel).toHaveTextContent("device.primary");
+    expect(panel).toHaveTextContent("Not evaluated. No risk or score is reported.");
   });
 
   it("rendersFeedbackControlsBelowEngineIntelligencePanelWhenSubmitClientIsProvided", async () => {
@@ -402,7 +404,7 @@ function availableResult({ engineStatus = "AVAILABLE", engineRiskLevel = "HIGH",
 function goldenPanelResult() {
   const golden = JSON.parse(readFileSync(resolve(
     process.cwd(),
-    "../common-events/src/test/resources/fixtures/engine-intelligence/engine_intelligence_three_engine_golden.json"
+    "../common-events/src/test/resources/fixtures/engine-intelligence/engine_intelligence_canonical_six_engine_golden.json"
   ), "utf8"));
   return {
     state: "available",
@@ -416,11 +418,10 @@ function goldenPanelResult() {
   };
 }
 
-function expandedPanelResult(fixtureName) {
+function candidateDiagnosticPanelResult() {
   const summary = JSON.parse(readFileSync(resolve(
     process.cwd(),
-    "../common-events/src/test/resources/fixtures/engine-intelligence/expanded",
-    fixtureName
+    "../common-events/src/test/resources/fixtures/engine-intelligence/engine_intelligence_candidate_diagnostics_golden.json"
   ), "utf8"));
   return {
     state: "available",

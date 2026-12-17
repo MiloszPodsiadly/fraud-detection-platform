@@ -57,7 +57,6 @@ class EngineIntelligenceOpenApiContractTest {
                 "transactionId:",
                 "available:",
                 "reason:",
-                "contractVersion:",
                 "generatedAt:",
                 "comparison:",
                 "comparisonType:",
@@ -72,6 +71,7 @@ class EngineIntelligenceOpenApiContractTest {
                 "diagnosticSignals:",
                 "warnings:"
         );
+        assertThat(schema).doesNotContain("contractVersion");
     }
 
     @Test
@@ -168,18 +168,19 @@ class EngineIntelligenceOpenApiContractTest {
                 "enum: [AVAILABLE, DEGRADED]",
                 "enum: [ABSENT]",
                 "enum: [UNAVAILABLE]",
-                "required: [status, contractVersion, generatedAt, comparison, engines, diagnosticSignals, warnings]",
+                "required: [status, generatedAt, comparison, engines, diagnosticSignals, warnings]",
                 "comparisonType:",
                 "comparedEngineIds:",
                 "ABSENT means no projection exists",
                 "UNAVAILABLE means the projection read path degraded",
-                "explicit null contractVersion, generatedAt, and comparison fields",
+                "explicit null generatedAt and comparison fields",
                 "EngineIntelligenceEngineResponse:",
                 "enum: [AVAILABLE, UNAVAILABLE, TIMEOUT, DEGRADED, NOT_APPLICABLE]",
                 "EngineIntelligenceDiagnosticSignalResponse:",
                 "EngineIntelligenceWarningResponse:"
-        ).contains("16,384 serialized bytes", "ContractVersion 2", "ContractVersion 3", "DEVICE_RISK",
+        ).contains("16,384 serialized bytes", "DEVICE_RISK",
                 "MERCHANT_RISK", "GRAPH_RISK", "merchant.primary", "graph.primary");
+        assertThat(schema).doesNotContain("contractVersion", "ContractVersion 2", "ContractVersion 3");
     }
 
     @Test
@@ -330,9 +331,9 @@ class EngineIntelligenceOpenApiContractTest {
                 .map(JsonNode::textValue)
                 .toList())
                 .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
-        assertThat(enumValues(property(response, "contractVersion")))
-                .containsExactly(2, 3);
+        assertThat(map(response.get("properties"))).doesNotContainKey("contractVersion");
         assertThat(property(response, "engines"))
+                .containsEntry("minItems", 6)
                 .containsEntry("maxItems", 6);
         Map<String, Object> comparison = schema(schemas, "EngineIntelligenceComparisonResponse");
         assertThat(list(comparison, "required")).containsExactly(

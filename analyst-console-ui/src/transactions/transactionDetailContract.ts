@@ -1,5 +1,5 @@
 import type {
-  EngineComparison, EngineDiagnosticSignal, EngineIntelligenceContractVersion, EngineResult, EngineWarning
+  EngineComparison, EngineDiagnosticSignal, EngineResult, EngineWarning
 } from "../engineIntelligence/engineIntelligenceContractTypes.js";
 import type { CanonicalUtcTimestamp } from "../governance/canonicalUtcTimestamp.js";
 import type { MoneyResponse } from "./moneyResponse.js";
@@ -45,7 +45,6 @@ export interface ScoredTransactionDetail {
   reasonCodes: readonly string[];
   engineIntelligence: {
     status: "AVAILABLE" | "ABSENT" | "UNAVAILABLE" | "DEGRADED";
-    contractVersion: EngineIntelligenceContractVersion | null;
     generatedAt: CanonicalUtcTimestamp | null;
     comparison: EngineComparison | null;
     engines: readonly EngineResult[];

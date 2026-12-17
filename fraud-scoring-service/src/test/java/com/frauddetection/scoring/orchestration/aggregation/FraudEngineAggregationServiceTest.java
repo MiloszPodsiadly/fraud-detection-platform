@@ -58,7 +58,7 @@ class FraudEngineAggregationServiceTest {
     }
 
     @Test
-    void optionalDeviceFitsTheFourEngineBoundWithoutChangingRulesMlComparison() {
+    void optionalDeviceAggregatesWithoutChangingRulesMlComparison() {
         FraudEngineAggregationResult result = service.aggregate(AggregationTestSupport.orchestration(
                 AggregationTestSupport.unavailable("device.primary", FraudEngineStatus.UNAVAILABLE,
                         "DEVICE_EVIDENCE_NOT_ADMITTED"),

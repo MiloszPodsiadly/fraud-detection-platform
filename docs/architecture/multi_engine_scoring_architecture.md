@@ -63,12 +63,12 @@ The reachable Velocity v1 score table is: rapid burst plus high rate -> `0.95`, 
 `0.75`, high amount activity -> `0.50`, and valid baseline -> `0.10`. `RECENT_TRANSACTION_SPIKE` is not emitted by
 Velocity v1 because the PT1M count threshold is the same official fact as the per-minute rate threshold.
 
-The current public Engine Intelligence contract allows four known engine identities in canonical order:
-`rules.primary`, `ml.python.primary`, `velocity.primary`, and `device.primary`. Rules and ML are required; Velocity and
-Device Risk are optional diagnostic engines. Merchant, Graph, or any fifth engine requires an intentional contract
-update. Velocity
-cannot authorize, block, create cases, alter final decision source, change thresholds, or change analyst recommended
-actions.
+The current public Engine Intelligence contract has exactly six canonical identities in order:
+`rules.primary`, `ml.python.primary`, `velocity.primary`, `device.primary`, `merchant.primary`, and `graph.primary`.
+Every present summary contains these six slots, with truthful execution status; the inventory does not imply every
+engine ran. Comparison remains Rules versus ML only. Contract presence does not register Merchant, Graph, or Device in
+the scoring runtime or grant scoring authority. Velocity cannot authorize, block, create cases, alter final decision
+source, change thresholds, or change analyst recommended actions.
 
 ## Shared Contract Boundary
 

@@ -86,7 +86,6 @@ final class MlPredictionEvidenceProjectionTestSupport {
                 "2026-05-30.feature-contract.v1"
         );
         EngineIntelligenceSummary summary = new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 EXECUTED_AT,
                 List.of(
                         new EngineIntelligenceEngineResult(

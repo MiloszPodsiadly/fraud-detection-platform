@@ -29,7 +29,6 @@ public class EngineIntelligenceResponseMapper {
             List<EngineIntelligenceWarningResponse> warnings = warnings(readModel);
             return new EngineIntelligenceResponse(
                     EngineIntelligenceResponseStatusPolicy.derive(engines, warnings),
-                    readModel.contractVersion(),
                     readModel.generatedAt(),
                     comparison,
                     engines,
@@ -67,8 +66,7 @@ public class EngineIntelligenceResponseMapper {
                         engine.riskLevel(),
                         engine.scoreBucket(),
                         list(engine.reasonCodes()),
-                        engine.modelIdentity(),
-                        readModel.contractVersion()
+                        engine.modelIdentity()
                 ))
                 .toList();
     }
@@ -82,8 +80,7 @@ public class EngineIntelligenceResponseMapper {
                         signal.signalCategory(),
                         signal.riskLevel(),
                         signal.scoreBucket(),
-                        signal.reasonCode(),
-                        readModel.contractVersion()
+                        signal.reasonCode()
                 ))
                 .toList();
     }
