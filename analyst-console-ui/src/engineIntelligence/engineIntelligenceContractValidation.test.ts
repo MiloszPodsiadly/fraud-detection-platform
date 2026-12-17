@@ -5,9 +5,14 @@ import {
   COMPARED_ENGINE_IDS,
   COMPARISON_TYPE,
   ENGINE_ORDER,
+  ENGINE_ORDER_BY_VERSION,
   ENGINE_TYPE_BY_ID,
   ENGINE_REASON_CODES_BY_ID,
+  ENGINE_REASON_CODES_BY_VERSION,
   MAX_ENGINE_INTELLIGENCE_ENGINES,
+  V2_MAX_ENGINE_INTELLIGENCE_ENGINES,
+  deriveEngineIntelligenceResponseStatus,
+  maxEngineCountForVersion,
   isCanonicalUtcTimestamp,
   isComparisonShape,
   isDiagnosticSignalShape,
@@ -34,12 +39,34 @@ describe("engineIntelligenceContractValidation", () => {
   it("matches shared canonical engine registry fixture", () => {
     const registry = sharedFixture("engine_registry_contract.json");
 
-    expect(registry.maxEngineCount).toBe(MAX_ENGINE_INTELLIGENCE_ENGINES);
+    expect(registry.maxEngineCount).toBe(V2_MAX_ENGINE_INTELLIGENCE_ENGINES);
     expect(registry.order).toEqual(ENGINE_ORDER);
     expect(registry.comparison.comparisonType).toBe(COMPARISON_TYPE);
     expect(registry.comparison.comparedEngineIds).toEqual(COMPARED_ENGINE_IDS);
-    expect(Object.fromEntries(registry.engines.map((engine) => [engine.engineId, engine.engineType]))).toEqual(ENGINE_TYPE_BY_ID);
+    expect(Object.fromEntries(registry.engines.map((engine) => [engine.engineId, engine.engineType])))
+      .toEqual(Object.fromEntries(ENGINE_ORDER.map((engineId) => [engineId, ENGINE_TYPE_BY_ID[engineId]])));
     expect(new Set(registry.engines.map((engine) => engine.engineId)).size).toBe(registry.engines.length);
+
+    expect(registry.expanded.contractVersion).toBe(3);
+    expect(registry.expanded.maxEngineCount).toBe(MAX_ENGINE_INTELLIGENCE_ENGINES);
+    expect(registry.expanded.order).toEqual(ENGINE_ORDER_BY_VERSION[3]);
+    expect(Object.fromEntries(registry.expanded.engines.map((engine) => [engine.engineId, engine.engineType])))
+      .toEqual(ENGINE_TYPE_BY_ID);
+    expect(maxEngineCountForVersion(2)).toBe(registry.maxEngineCount);
+    expect(maxEngineCountForVersion(3)).toBe(registry.expanded.maxEngineCount);
+  });
+
+  it("loads canonical expanded examples from the shared Java test contract corpus", () => {
+    const corpus = sharedFixture("engine_intelligence_contract_corpus.json");
+
+    expect(corpus.purpose).toContain("Synthetic");
+    for (const fixtureCase of corpus.expandedSummaryCases) {
+      const fixture = sharedFixture(fixtureCase.fixture);
+      expect(fixture.contractVersion).toBe(3);
+      expect(fixture.engines.map((engine) => engine.engineId)).toEqual(fixtureCase.expectedEngineIds);
+      expect(fixture.diagnosticSignals).toHaveLength(fixtureCase.expectedDiagnosticCount);
+      expect(isEngineIntelligenceResponseShape(expandedApiResponse(fixture)), fixtureCase.caseId).toBe(true);
+    }
   });
 
   it("applies the shared reason-code ownership matrix", () => {
@@ -51,6 +78,15 @@ describe("engineIntelligenceContractValidation", () => {
       .map(([engineId, reasonCodes]) => [engineId, [...reasonCodes].sort()]));
 
     expect(actual).toEqual(expected);
+
+    const expandedExpected = {
+      ...expected,
+      ...Object.fromEntries(Object.entries(ownership.expandedCandidateReasonCodes)
+        .map(([engineId, reasonCodes]) => [engineId, [...reasonCodes].sort()]))
+    };
+    const expandedActual = Object.fromEntries(Object.entries(ENGINE_REASON_CODES_BY_VERSION[3])
+      .map(([engineId, reasonCodes]) => [engineId, [...reasonCodes].sort()]));
+    expect(expandedActual).toEqual(expandedExpected);
 
     const candidates = [...new Set(Object.values(allowedByEngine).flat())];
     for (const engineId of ENGINE_ORDER) {
@@ -105,6 +141,40 @@ describe("engineIntelligenceContractValidation", () => {
     value.diagnosticSignals = value.diagnosticSignals.filter((signal) => signal.engineId !== "velocity.primary");
 
     expect(isEngineIntelligenceResponseShape(value)).toBe(true);
+  });
+
+  it("keeps expanded candidate identities outside v2", () => {
+    const merchant = expandedFixture("merchant_candidate.json");
+    const merchantCandidate = expandedApiResponse(merchant).engines[2];
+    merchant.contractVersion = 2;
+
+    expect(isEngineIntelligenceResponseShape(expandedApiResponse(merchant))).toBe(false);
+    expect(isEngineShape(merchantCandidate, 2)).toBe(false);
+    expect(isEngineShape(merchantCandidate, 3)).toBe(true);
+  });
+
+  it.each([
+    ["explicit null risk level", (response) => { response.engines[2].riskLevel = null; }],
+    ["calibrated score bucket", (response) => { response.engines[2].scoreBucket = "LOW"; }],
+    ["available status", (response) => { response.engines[2].status = "AVAILABLE"; }],
+    ["foreign reason", (response) => { response.engines[2].reasonCodes = ["HIGH_VELOCITY"]; }],
+    ["inconsistent informative reason", (response) => { response.engines[2].reasonCodes = ["MERCHANT_FIRST_OBSERVED_IN_WINDOW"]; response.engines[2].status = "UNAVAILABLE"; }]
+  ])("rejects expanded Merchant candidate with %s", (_name, mutate) => {
+    const response = expandedApiResponse(expandedFixture("merchant_candidate.json"));
+    mutate(response);
+
+    expect(isEngineIntelligenceResponseShape(response)).toBe(false);
+  });
+
+  it.each([
+    ["explicit null risk level", (response) => { response.diagnosticSignals[0].riskLevel = null; }],
+    ["operational signal category", (response) => { response.diagnosticSignals[0].signalCategory = "OPERATIONAL_SIGNAL"; }],
+    ["fraud signal category", (response) => { response.diagnosticSignals[0].signalCategory = "FRAUD_SIGNAL"; }]
+  ])("rejects expanded candidate diagnostic with %s", (_name, mutate) => {
+    const response = expandedApiResponse(expandedFixture("graph_candidate.json"));
+    mutate(response);
+
+    expect(isEngineIntelligenceResponseShape(response)).toBe(false);
   });
 
   it.each(reasonCodeOwnershipFixture().deviceOwnedReasonCodes)(
@@ -318,6 +388,26 @@ function sharedFixture(name) {
     "../common-events/src/test/resources/fixtures/engine-intelligence",
     name
   ), "utf8"));
+}
+
+function expandedFixture(name) {
+  return JSON.parse(JSON.stringify(sharedFixture(`expanded/${name}`)));
+}
+
+function expandedApiResponse(summary) {
+  const response = JSON.parse(JSON.stringify(summary));
+  for (const engine of response.engines) {
+    if (["merchant.primary", "graph.primary"].includes(engine.engineId) && engine.riskLevel === null) {
+      delete engine.riskLevel;
+    }
+  }
+  for (const signal of response.diagnosticSignals) {
+    if (["merchant.primary", "graph.primary"].includes(signal.engineId) && signal.riskLevel === null) {
+      delete signal.riskLevel;
+    }
+  }
+  response.status = deriveEngineIntelligenceResponseStatus(response.engines, response.warnings, response.contractVersion);
+  return response;
 }
 
 function timestampCases() {

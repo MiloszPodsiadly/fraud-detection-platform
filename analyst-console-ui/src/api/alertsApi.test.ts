@@ -12,6 +12,7 @@ import {
 import { normalizeSession } from "../auth/session.js";
 import { createBffAuthProvider, createDemoAuthProvider, createOidcAuthProvider } from "../auth/authProvider.js";
 import { createInMemoryOidcSessionSource } from "../auth/oidcSessionSource.js";
+import { deriveEngineIntelligenceResponseStatus } from "../engineIntelligence/engineIntelligenceContractValidation.js";
 
 const TIMESTAMP_CASES = JSON.parse(readFileSync(
   resolve("..", "contract-fixtures", "governance", "canonical-utc-timestamp-cases.json"),
@@ -2109,6 +2110,57 @@ describe("alertsApi auth headers", () => {
     });
   });
 
+  it("parses every supported expanded example from the shared Java contract corpus", async () => {
+    const corpus = sharedEngineIntelligenceFixture("engine_intelligence_contract_corpus.json");
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+
+    for (const fixtureCase of corpus.expandedSummaryCases) {
+      const response = expandedApiResponse(fixtureCase.fixture, "txn-expanded");
+      fetchMock.mockResolvedValueOnce(jsonResponse(response));
+
+      const result = await getEngineIntelligence("txn-expanded");
+
+      expect(result).toMatchObject({
+        state: "available",
+        available: true,
+        contractVersion: 3,
+        engineCount: fixtureCase.expectedEngineIds.length,
+        diagnosticSignalCount: fixtureCase.expectedDiagnosticCount
+      });
+      expect(result.engines.map((engine) => engine.engineId)).toEqual(fixtureCase.expectedEngineIds);
+      for (const engineId of ["merchant.primary", "graph.primary"]) {
+        const candidate = result.engines.find((engine) => engine.engineId === engineId);
+        if (candidate) {
+          expect(candidate.status).toMatch(/^(?:DEGRADED|UNAVAILABLE)$/);
+          expect(candidate.scoreBucket).toBe("UNAVAILABLE");
+          expect(candidate.riskLevel).toBe("");
+          expect(candidate).not.toHaveProperty("modelIdentity");
+        }
+      }
+    }
+  });
+
+  it.each([
+    ["explicit candidate risk", (response) => { response.engines[2].riskLevel = null; }],
+    ["candidate calibrated status", (response) => { response.engines[2].status = "AVAILABLE"; }],
+    ["candidate calibrated bucket", (response) => { response.engines[2].scoreBucket = "LOW"; }],
+    ["foreign candidate reason", (response) => { response.engines[2].reasonCodes = ["HIGH_VELOCITY"]; }]
+  ])("fails closed for expanded summary with %s", async (_name, mutate) => {
+    const response = expandedApiResponse("expanded/merchant_candidate.json", "txn-expanded");
+    mutate(response);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(response));
+
+    await expect(getEngineIntelligence("txn-expanded")).resolves.toMatchObject({ state: "unavailable", available: false });
+  });
+
+  it("fails closed when expanded candidate identities are mislabeled as v2", async () => {
+    const response = expandedApiResponse("expanded/merchant_candidate.json", "txn-expanded");
+    response.contractVersion = 2;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(response));
+
+    await expect(getEngineIntelligence("txn-expanded")).resolves.toMatchObject({ state: "unavailable", available: false });
+  });
+
   it("getEngineIntelligenceFailsClosedOnDeviceReasonOutsideAllowlist", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(engineIntelligenceAvailable({
       contractVersion: 2,
@@ -2313,7 +2365,7 @@ describe("alertsApi auth headers", () => {
       engineResult({ engineId: "velocity.primary", engineType: "RULES" })
     ] }],
     ["getEngineIntelligenceFailsClosedForRetiredNestedContractVersion", { contractVersion: 1 }],
-    ["getEngineIntelligenceFailsClosedForUnsupportedContractVersion", { contractVersion: 3 }],
+    ["getEngineIntelligenceFailsClosedForUnsupportedContractVersion", { contractVersion: 4 }],
     ["getEngineIntelligenceFailsClosedForUnparseableGeneratedAt", { generatedAt: "not-a-date" }],
     ["getEngineIntelligenceFailsClosedForOffsetGeneratedAt", { generatedAt: "2026-06-02T10:00:00+00:00" }],
     ["getEngineIntelligenceFailsClosedForTwentyFourHourGeneratedAt", { generatedAt: "2026-06-02T24:00:00Z" }],
@@ -2916,6 +2968,27 @@ function sharedEngineIntelligenceFixture(name) {
     "../common-events/src/test/resources/fixtures/engine-intelligence",
     name
   ), "utf8"));
+}
+
+function expandedApiResponse(fixturePath, transactionId) {
+  const summary = JSON.parse(JSON.stringify(sharedEngineIntelligenceFixture(fixturePath)));
+  for (const engine of summary.engines) {
+    if (["merchant.primary", "graph.primary"].includes(engine.engineId) && engine.riskLevel === null) {
+      delete engine.riskLevel;
+    }
+  }
+  for (const diagnosticSignal of summary.diagnosticSignals) {
+    if (["merchant.primary", "graph.primary"].includes(diagnosticSignal.engineId)
+      && diagnosticSignal.riskLevel === null) {
+      delete diagnosticSignal.riskLevel;
+    }
+  }
+  return {
+    transactionId,
+    available: true,
+    ...summary,
+    status: deriveEngineIntelligenceResponseStatus(summary.engines, summary.warnings, summary.contractVersion)
+  };
 }
 
 function sharedInvalidEngineIntelligenceCases() {

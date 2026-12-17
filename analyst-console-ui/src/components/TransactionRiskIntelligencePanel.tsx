@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createAlertsApiClient } from "../api/alertsApi.js";
-import type { EngineComparison, EngineDiagnosticSignal, EngineResult, EngineWarning } from "../engineIntelligence/engineIntelligenceContractTypes.js";
+import type {
+  EngineComparison, EngineDiagnosticSignal, EngineIntelligenceContractVersion, EngineResult, EngineWarning
+} from "../engineIntelligence/engineIntelligenceContractTypes.js";
 import type { ScoredTransactionDetail } from "../transactions/transactionDetailContract.js";
 import type { FraudFeedbackLabel } from "../transactions/fraudFeedbackValidation.js";
 import { formatAmount, formatDateTime, formatScore } from "../utils/format.js";
@@ -185,7 +187,7 @@ function TransactionRiskIntelligenceDetail({
         </section>
         <ComparisonSummary comparison={intelligence.comparison} />
         <AnalystRecommendationPanel recommendation={detail.analystRecommendation} />
-        <EngineResults engines={intelligence.engines} />
+        <EngineResults engines={intelligence.engines} contractVersion={intelligence.contractVersion} />
         <DiagnosticSignals diagnosticSignals={intelligence.diagnosticSignals} />
         <Warnings warnings={intelligence.warnings} />
       </InvestigationSection>
@@ -537,7 +539,10 @@ function ComparisonSummary({ comparison }: { comparison: EngineComparison | null
   );
 }
 
-function EngineResults({ engines }: { engines: readonly EngineResult[] }) {
+function EngineResults({ engines, contractVersion }: {
+  engines: readonly EngineResult[];
+  contractVersion: EngineIntelligenceContractVersion | null;
+}) {
   return (
     <BoundedEngineResultsView
       engines={engines}
@@ -549,6 +554,7 @@ function EngineResults({ engines }: { engines: readonly EngineResult[] }) {
       emptyCopy="No bounded engine results are available in the projected diagnostics."
       FieldComponent={Field}
       ReasonCodesComponent={() => null}
+      contractVersion={contractVersion}
       ariaLabel="Engine Results"
     />
   );

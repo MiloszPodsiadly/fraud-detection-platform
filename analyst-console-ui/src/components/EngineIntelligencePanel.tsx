@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createAlertsApiClient } from "../api/alertsApi.js";
 import { isAbortError } from "../api/apiErrors.js";
-import type { EngineComparison, EngineResult, EngineWarning } from "../engineIntelligence/engineIntelligenceContractTypes.js";
+import type {
+  EngineComparison, EngineIntelligenceContractVersion, EngineResult, EngineWarning
+} from "../engineIntelligence/engineIntelligenceContractTypes.js";
 import {
   BoundedEngineResultsView,
   DiagnosticComparisonView,
@@ -140,7 +142,7 @@ function EngineIntelligenceContent({ result }: { result: EnginePanelResult | nul
   return (
     <div className="engineIntelligenceBody">
       <ComparisonSection comparison={result.comparison} />
-      <EngineResultList engines={result.engines} />
+      <EngineResultList engines={result.engines} contractVersion={result.contractVersion} />
       <DiagnosticSignalList signals={result.diagnosticSignals} />
       <EngineIntelligenceWarningList warnings={result.warnings} />
     </div>
@@ -160,7 +162,10 @@ function ComparisonSection({ comparison }: { comparison: EngineComparison }) {
   );
 }
 
-function EngineResultList({ engines }: { engines: readonly EngineResult[] }) {
+function EngineResultList({ engines, contractVersion }: {
+  engines: readonly EngineResult[];
+  contractVersion: EngineIntelligenceContractVersion;
+}) {
   return (
     <BoundedEngineResultsView
       engines={engines}
@@ -173,6 +178,7 @@ function EngineResultList({ engines }: { engines: readonly EngineResult[] }) {
       ReasonCodesComponent={ReasonCodes}
       showDisplayName
       hideRiskForOperationalStatus
+      contractVersion={contractVersion}
     />
   );
 }
@@ -189,6 +195,9 @@ function DiagnosticSignalList({ signals }: { signals: readonly DisplayDiagnostic
                 <strong>{signal.signalCategory}</strong>
                 {signal.engineType && <span>{engineDisplayName(signal)} / {signal.engineId}</span>}
               </div>
+              {signal.signalCategory === "DIAGNOSTIC_SIGNAL" && (
+                <p className="sectionCopy" role="note">Diagnostic-only candidate signal. It is not a calibrated risk or score.</p>
+              )}
               <dl>
                 {signal.engineStatus && <Field label="Status" value={engineStatusLabel(signal.engineStatus)} />}
                 <Field label="Score bucket" value={signal.scoreBucket} />

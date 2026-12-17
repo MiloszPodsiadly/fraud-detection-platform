@@ -40,6 +40,24 @@ describe("transactionRiskIntelligenceValidation", () => {
     expect(validateTransactionRiskIntelligenceDetail(detail()).valid).toBe(true);
   });
 
+  it("accepts expanded candidate detail using the explicit nested contract version", () => {
+    const summary = sharedExpandedFixture("merchant_graph_candidates.json");
+    for (const engine of summary.engines) {
+      if (["merchant.primary", "graph.primary"].includes(engine.engineId) && engine.riskLevel === null) {
+        delete engine.riskLevel;
+      }
+    }
+    for (const signal of summary.diagnosticSignals) {
+      if (["merchant.primary", "graph.primary"].includes(signal.engineId) && signal.riskLevel === null) {
+        delete signal.riskLevel;
+      }
+    }
+
+    expect(validateTransactionRiskIntelligenceDetail(detail({
+      engineIntelligence: { ...summary, status: "DEGRADED" }
+    })).valid).toBe(true);
+  });
+
   it.each(["A".repeat(64), "a".repeat(63), "a".repeat(65), null, {}])(
     "rejects invalid scoring occurrence token %s",
     (scoringOccurrenceToken) => {
@@ -743,13 +761,21 @@ describe("transactionRiskIntelligenceValidation", () => {
 
   it("rejects unsupported available contract version", () => {
     expect(validateTransactionRiskIntelligenceDetail(detail({
-      engineIntelligence: { ...engineIntelligence(), contractVersion: 3 }
+      engineIntelligence: { ...engineIntelligence(), contractVersion: 4 }
     }))).toMatchObject({ valid: false, reason: "INVALID_ENGINE_INTELLIGENCE_METADATA" });
     expect(validateTransactionRiskIntelligenceDetail(detail({
       engineIntelligence: { ...engineIntelligence(), contractVersion: 1 }
     }))).toMatchObject({ valid: false, reason: "INVALID_ENGINE_INTELLIGENCE_METADATA" });
   });
 });
+
+function sharedExpandedFixture(name) {
+  return JSON.parse(readFileSync(resolve(
+    process.cwd(),
+    "../common-events/src/test/resources/fixtures/engine-intelligence/expanded",
+    name
+  ), "utf8"));
+}
 
 function detail(overrides = {}) {
   return {

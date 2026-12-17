@@ -993,13 +993,14 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
   ) {
     return unavailableEngineIntelligence(transactionId);
   }
+  const contractVersion = response.contractVersion;
   const comparisonResult = normalizeEngineComparison(response.comparison);
   if (!comparisonResult) {
     return unavailableEngineIntelligence(transactionId);
   }
 
-  const engineResults = normalizeEngineResults(response.engines);
-  const diagnosticSignalResults = normalizeDiagnosticSignals(response.diagnosticSignals);
+  const engineResults = normalizeEngineResults(response.engines, contractVersion);
+  const diagnosticSignalResults = normalizeDiagnosticSignals(response.diagnosticSignals, contractVersion);
   const warningResults = normalizeEngineWarnings(response.warnings);
   if (!engineResults || !diagnosticSignalResults || !warningResults) {
     return unavailableEngineIntelligence(transactionId);
@@ -1009,12 +1010,15 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
   const diagnosticSignals = diagnosticSignalResults.normalized;
   const warnings = warningResults.normalized;
   if (!engineIntelligenceContract.isComparisonCoherent(comparisonResult.source, engineResults.source)
-    || !engineIntelligenceContract.areDiagnosticSignalsCoherent(diagnosticSignalResults.source, engineResults.source)) {
+    || !engineIntelligenceContract.areDiagnosticSignalsCoherent(
+      diagnosticSignalResults.source, engineResults.source, contractVersion
+    )) {
     return unavailableEngineIntelligence(transactionId);
   }
   const derivedStatus = engineIntelligenceContract.deriveEngineIntelligenceResponseStatus(
     engineResults.source,
-    warningResults.source
+    warningResults.source,
+    contractVersion
   );
   if (response.status !== undefined && response.status !== derivedStatus) {
     return unavailableEngineIntelligence(transactionId);
@@ -1024,7 +1028,7 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
     state: "available",
     available: true,
     transactionId,
-    contractVersion: engineIntelligenceContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION,
+    contractVersion,
     generatedAt: response.generatedAt,
     comparison,
     engineCount: engines.length,
@@ -1062,21 +1066,21 @@ function normalizeEngineComparison(value: unknown): { normalized: EngineComparis
   return normalized ? { normalized, source: value } : null;
 }
 
-function normalizeEngineResults(values: unknown) {
+function normalizeEngineResults(values: unknown, contractVersion: number) {
   if (!Array.isArray(values)) {
     return null;
   }
-  if (values.length > engineIntelligenceContract.MAX_ENGINE_INTELLIGENCE_ENGINES) {
+  if (values.length > engineIntelligenceContract.maxEngineCountForVersion(contractVersion)) {
     return null;
   }
-  if (!engineIntelligenceContract.hasRequiredRulesMlEngineSet(values)) {
+  if (!engineIntelligenceContract.hasRequiredRulesMlEngineSet(values, contractVersion)) {
     return null;
   }
   const normalized = [];
   const source: EngineResult[] = [];
   const entries: unknown[] = values;
   for (const value of entries) {
-    if (!engineIntelligenceContract.isEngineShape(value)) {
+    if (!engineIntelligenceContract.isEngineShape(value, contractVersion)) {
       return null;
     }
     const reasonCodes = normalizeReasonCodes(value.reasonCodes);
@@ -1098,7 +1102,7 @@ function normalizeEngineResults(values: unknown) {
   return { normalized, source };
 }
 
-function normalizeDiagnosticSignals(values: unknown) {
+function normalizeDiagnosticSignals(values: unknown, contractVersion: number) {
   if (!Array.isArray(values)) {
     return null;
   }
@@ -1109,7 +1113,7 @@ function normalizeDiagnosticSignals(values: unknown) {
   const source: EngineDiagnosticSignal[] = [];
   const entries: unknown[] = values;
   for (const value of entries) {
-    if (!engineIntelligenceContract.isDiagnosticSignalShape(value)) {
+    if (!engineIntelligenceContract.isDiagnosticSignalShape(value, contractVersion)) {
       return null;
     }
     const reasonCode = safeRenderableString(value.reasonCode);

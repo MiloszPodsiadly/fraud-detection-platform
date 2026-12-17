@@ -1,6 +1,8 @@
 export const ENGINE_INTELLIGENCE_CONTRACT_VERSION = 2;
+export const EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION = 3;
 export const MAX_ENGINE_INTELLIGENCE_SERIALIZED_BYTES = 16_384;
-export const MAX_ENGINE_INTELLIGENCE_ENGINES = 4;
+export const MAX_ENGINE_INTELLIGENCE_ENGINES = 6;
+export const V2_MAX_ENGINE_INTELLIGENCE_ENGINES = 4;
 export const MAX_ENGINE_INTELLIGENCE_DIAGNOSTIC_SIGNALS = 5;
 export const MAX_ENGINE_INTELLIGENCE_WARNINGS = 10;
 export const MAX_ENGINE_INTELLIGENCE_REASON_CODES = 5;
@@ -28,14 +30,14 @@ export const RISK_MISMATCH_STATUSES = new Set([
   "NOT_COMPARABLE"
 ]);
 export const SCORE_DELTA_BUCKETS = new Set(["NONE", "SMALL", "MEDIUM", "LARGE", "UNAVAILABLE"]);
-export const ENGINE_TYPES = new Set(["RULES", "ML_MODEL", "VELOCITY", "DEVICE_RISK"]);
+export const ENGINE_TYPES = new Set(["RULES", "ML_MODEL", "VELOCITY", "DEVICE_RISK", "MERCHANT_RISK", "GRAPH_RISK"]);
 export const ENGINE_STATUSES = new Set(["AVAILABLE", "UNAVAILABLE", "TIMEOUT", "DEGRADED", "NOT_APPLICABLE"]);
 export const RISK_LEVELS = new Set(["LOW", "MEDIUM", "HIGH", "CRITICAL"]);
 export const SCORE_BUCKETS = new Set(["NONE", "LOW", "MEDIUM", "HIGH", "VERY_HIGH", "UNAVAILABLE"]);
-export const SIGNAL_CATEGORIES = new Set(["FRAUD_SIGNAL", "OPERATIONAL_SIGNAL"]);
+export const SIGNAL_CATEGORIES = new Set(["FRAUD_SIGNAL", "OPERATIONAL_SIGNAL", "DIAGNOSTIC_SIGNAL"]);
 export const RESPONSE_STATUSES = new Set(["AVAILABLE", "ABSENT", "UNAVAILABLE", "DEGRADED"]);
-const ENGINE_RESULT_REQUIRED_KEYS = Object.freeze(["engineId", "engineType", "status", "riskLevel", "scoreBucket", "reasonCodes"]);
-const ENGINE_RESULT_ALLOWED_KEYS = Object.freeze([...ENGINE_RESULT_REQUIRED_KEYS, "modelIdentity"]);
+const ENGINE_RESULT_REQUIRED_KEYS = Object.freeze(["engineId", "engineType", "status", "scoreBucket", "reasonCodes"]);
+const ENGINE_RESULT_ALLOWED_KEYS = Object.freeze([...ENGINE_RESULT_REQUIRED_KEYS, "riskLevel", "modelIdentity"]);
 const MODEL_IDENTITY_KEYS = Object.freeze(["modelName", "modelVersion", "featureContractVersion"]);
 const ML_MODEL_IDENTITY_PART_PATTERN = /^[A-Za-z0-9._-]+$/;
 
@@ -43,9 +45,15 @@ export const ENGINE_TYPE_BY_ID = Object.freeze({
   "rules.primary": "RULES",
   "ml.python.primary": "ML_MODEL",
   "velocity.primary": "VELOCITY",
-  "device.primary": "DEVICE_RISK"
+  "device.primary": "DEVICE_RISK",
+  "merchant.primary": "MERCHANT_RISK",
+  "graph.primary": "GRAPH_RISK"
 });
-export const ENGINE_ORDER = Object.freeze(Object.keys(ENGINE_TYPE_BY_ID));
+export const ENGINE_ORDER = Object.freeze(["rules.primary", "ml.python.primary", "velocity.primary", "device.primary"]);
+export const ENGINE_ORDER_BY_VERSION = Object.freeze({
+  2: ENGINE_ORDER,
+  3: Object.freeze([...ENGINE_ORDER, "merchant.primary", "graph.primary"])
+});
 
 const DEVICE_SIGNAL_REASON_CODES = new Set([
   "DEVICE_SIGNALS_UNSUPPORTED", "DEVICE_NOVELTY_NOT_SEEN_IN_WINDOW", "DEVICE_NOVELTY_SEEN_IN_WINDOW",
@@ -107,6 +115,22 @@ export const ENGINE_REASON_CODES_BY_ID = Object.freeze({
     ...SHARED_ORCHESTRATOR_REASON_CODES
   ]),
   "device.primary": new Set([...DEVICE_OWNED_REASON_CODES, ...SHARED_ORCHESTRATOR_REASON_CODES])
+});
+const EXPANDED_CANDIDATE_REASON_CODES_BY_ID = Object.freeze({
+  "merchant.primary": new Set([
+    "MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_SIGNALS_UNAVAILABLE",
+    "MERCHANT_FIRST_OBSERVED_IN_WINDOW", "MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW"
+  ]),
+  "graph.primary": new Set([
+    "GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED",
+    "GRAPH_OWNER_EVIDENCE_PENDING", "GRAPH_PROVIDER_NOT_CONFIGURED",
+    "GRAPH_AUTHORITY_UNAVAILABLE", "GRAPH_READ_DEADLINE_EXCEEDED", "GRAPH_ACCESS_REJECTED",
+    "GRAPH_AUTHORITY_DENIED", "GRAPH_OWNER_CONFLICT", "GRAPH_CANDIDATE_SET_INCOMPLETE"
+  ])
+});
+export const ENGINE_REASON_CODES_BY_VERSION = Object.freeze({
+  2: ENGINE_REASON_CODES_BY_ID,
+  3: Object.freeze({ ...ENGINE_REASON_CODES_BY_ID, ...EXPANDED_CANDIDATE_REASON_CODES_BY_ID })
 });
 
 export const CANONICAL_UTC_TIMESTAMP_PATTERN = "^(?:(?:(?!0000)(?:(?:[02468][048]|[13579][26])00|[0-9]{2}(?:0[48]|[2468][048]|[13579][26])))-02-29|(?:[0-9]{3}[1-9]|[0-9]{2}[1-9][0-9]|[0-9][1-9][0-9]{2}|[1-9][0-9]{3})-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8])))T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,9})?Z$";
@@ -192,24 +216,25 @@ export function isEngineIntelligenceResponseShape(value: unknown): boolean {
   return isSupportedEngineIntelligenceVersion(version)
     && isCanonicalUtcTimestamp(value.generatedAt)
     && isComparisonShape(value.comparison)
-    && isBoundedArray(value.engines, MAX_ENGINE_INTELLIGENCE_ENGINES)
+    && isBoundedArray(value.engines, maxEngineCountForVersion(version))
     && value.engines.length >= 2
-    && value.engines.every((engine) => isEngineShape(engine))
-    && hasRequiredRulesMlEngineSet(value.engines)
+    && value.engines.every((engine) => isEngineShape(engine, version))
+    && hasRequiredRulesMlEngineSet(value.engines, version)
     && isComparisonCoherent(value.comparison, value.engines)
     && isBoundedArray(value.diagnosticSignals, MAX_ENGINE_INTELLIGENCE_DIAGNOSTIC_SIGNALS)
-    && value.diagnosticSignals.every((signal) => isDiagnosticSignalShape(signal))
-    && areDiagnosticSignalsCoherent(value.diagnosticSignals, value.engines)
+    && value.diagnosticSignals.every((signal) => isDiagnosticSignalShape(signal, version))
+    && areDiagnosticSignalsCoherent(value.diagnosticSignals, value.engines, version)
     && isBoundedArray(value.warnings, MAX_ENGINE_INTELLIGENCE_WARNINGS)
     && value.warnings.every((warning) => isWarningShape(warning))
-    && value.status === deriveEngineIntelligenceResponseStatus(value.engines, value.warnings);
+    && value.status === deriveEngineIntelligenceResponseStatus(value.engines, value.warnings, version);
 }
 
 /** @param {unknown} engine @returns {engine is import("./engineIntelligenceContractTypes.js").EngineResult} */
-export function isEngineShape(engine: unknown): engine is EngineResult {
+export function isEngineShape(engine: unknown, contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION): engine is EngineResult {
   if (!isPlainObject(engine)
       || !hasRequiredKeys(engine, ENGINE_RESULT_REQUIRED_KEYS)
-      || !hasOnlyKnownKeys(engine, ENGINE_RESULT_ALLOWED_KEYS)) return false;
+      || !hasOnlyKnownKeys(engine, ENGINE_RESULT_ALLOWED_KEYS)
+      || !isSupportedEngineIntelligenceVersion(contractVersion)) return false;
   const engineId = engine.engineId;
   const status = engine.status;
   const scoreBucket = engine.scoreBucket;
@@ -217,15 +242,16 @@ export function isEngineShape(engine: unknown): engine is EngineResult {
   const reasonCodes = engine.reasonCodes;
   return safeString(engineId, MAX_PUBLIC_STRING_LENGTH)
     && oneOf(engine.engineType, ENGINE_TYPES)
-    && isExpectedEngineType(engineId, engine.engineType)
+    && isExpectedEngineType(engineId, engine.engineType, contractVersion)
     && oneOf(status, ENGINE_STATUSES)
     && optionalOneOf(riskLevel, RISK_LEVELS)
     && oneOf(scoreBucket, SCORE_BUCKETS)
     && safeStringArray(reasonCodes, MAX_ENGINE_INTELLIGENCE_REASON_CODES, MAX_PUBLIC_STRING_LENGTH)
-    && reasonCodes.every((reasonCode) => isAllowedReasonCode(engineId, reasonCode))
+    && reasonCodes.every((reasonCode) => isAllowedReasonCode(contractVersion, engineId, reasonCode))
     && isEngineModelIdentityConsistent(engine as unknown as EngineResult)
     && isEngineResultOperationallyConsistent(status, scoreBucket, riskLevel as string | null | undefined)
-    && isDeviceEngineOperationallyConsistent(engine as unknown as EngineResult);
+    && isDeviceEngineOperationallyConsistent(engine as unknown as EngineResult)
+    && isCandidateEngineOperationallyConsistent(engine, contractVersion);
 }
 
 export function isModelIdentityShape(identity: unknown): boolean {
@@ -244,23 +270,27 @@ export function validateMlModelIdentityPart(value: unknown, maxLength: number): 
 }
 
 /** @param {unknown} signal @returns {signal is import("./engineIntelligenceContractTypes.js").EngineDiagnosticSignal} */
-export function isDiagnosticSignalShape(signal: unknown): signal is EngineDiagnosticSignal {
+export function isDiagnosticSignalShape(signal: unknown, contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION): signal is EngineDiagnosticSignal {
   return isPlainObject(signal)
-    && hasOnlyKeys(signal, ["engineId", "engineType", "engineStatus", "signalCategory", "riskLevel", "scoreBucket", "reasonCode"])
+    && hasRequiredKeys(signal, ["engineId", "engineType", "engineStatus", "signalCategory", "scoreBucket", "reasonCode"])
+    && hasOnlyKnownKeys(signal, ["engineId", "engineType", "engineStatus", "signalCategory", "riskLevel", "scoreBucket", "reasonCode"])
+    && isSupportedEngineIntelligenceVersion(contractVersion)
     && safeString(signal.engineId, MAX_PUBLIC_STRING_LENGTH)
     && oneOf(signal.engineType, ENGINE_TYPES)
-    && isExpectedEngineType(signal.engineId, signal.engineType)
+    && isExpectedEngineType(signal.engineId, signal.engineType, contractVersion)
     && oneOf(signal.engineStatus, ENGINE_STATUSES)
     && oneOf(signal.signalCategory, SIGNAL_CATEGORIES)
     && optionalOneOf(signal.riskLevel, RISK_LEVELS)
     && oneOf(signal.scoreBucket, SCORE_BUCKETS)
     && safeString(signal.reasonCode, MAX_PUBLIC_STRING_LENGTH)
-    && isAllowedReasonCode(signal.engineId, signal.reasonCode)
-    && isDiagnosticSignalOperationallyConsistent(
-      signal.signalCategory as string, signal.engineStatus as string, signal.scoreBucket as string,
-      signal.riskLevel as string | null | undefined
-    )
-    && isDeviceSignalOperationallyConsistent(signal as unknown as EngineDiagnosticSignal);
+    && isAllowedReasonCode(contractVersion, signal.engineId, signal.reasonCode)
+    && (isUncalibratedCandidateEngine(signal.engineId, contractVersion)
+      || isDiagnosticSignalOperationallyConsistent(
+        signal.signalCategory as string, signal.engineStatus as string, signal.scoreBucket as string,
+        signal.riskLevel as string | null | undefined
+      ))
+    && isDeviceSignalOperationallyConsistent(signal as unknown as EngineDiagnosticSignal)
+    && isCandidateSignalOperationallyConsistent(signal, contractVersion);
 }
 
 /**
@@ -278,12 +308,13 @@ export function isWarningShape(warning: unknown, allowedWarningCodes: ReadonlySe
     && warning.count >= 0;
 }
 
-export function hasUniqueCanonicalEngineOrder(values: readonly unknown[]): boolean {
+export function hasUniqueCanonicalEngineOrder(values: readonly unknown[], contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION): boolean {
+  if (!isSupportedEngineIntelligenceVersion(contractVersion)) return false;
   const seen = new Set<string>();
   let previousOrder = -1;
   for (const value of values) {
     const engineId = isPlainObject(value) && typeof value.engineId === "string" ? value.engineId : "";
-    const order = ENGINE_ORDER.indexOf(engineId);
+    const order = ENGINE_ORDER_BY_VERSION[contractVersion].indexOf(engineId);
     if (order < 0) {
       return false;
     }
@@ -296,8 +327,8 @@ export function hasUniqueCanonicalEngineOrder(values: readonly unknown[]): boole
   return true;
 }
 
-export function hasRequiredRulesMlEngineSet(values: readonly unknown[]): boolean {
-  return hasUniqueCanonicalEngineOrder(values)
+export function hasRequiredRulesMlEngineSet(values: readonly unknown[], contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION): boolean {
+  return hasUniqueCanonicalEngineOrder(values, contractVersion)
     && values.length >= 2
     && isPlainObject(values[0]) && values[0].engineId === "rules.primary"
     && isPlainObject(values[1]) && values[1].engineId === "ml.python.primary";
@@ -324,12 +355,21 @@ export function isComparisonCoherent(comparison: unknown, engines: readonly Engi
     && deltaBucketCanDescribe(rules.scoreBucket, ml.scoreBucket, comparison.scoreDeltaBucket);
 }
 
-export function areDiagnosticSignalsCoherent(signals: readonly EngineDiagnosticSignal[], engines: readonly EngineResult[]): boolean {
+export function areDiagnosticSignalsCoherent(
+  signals: readonly EngineDiagnosticSignal[], engines: readonly EngineResult[],
+  contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION
+): boolean {
+  if (!isSupportedEngineIntelligenceVersion(contractVersion)) return false;
   const byEngineId = new Map(engines.map((engine) => [engine.engineId, engine]));
   return signals.every((signal) => {
     const engine = byEngineId.get(signal.engineId);
     if (!engine || signal.engineType !== engine.engineType || signal.engineStatus !== engine.status) {
       return false;
+    }
+    if (isUncalibratedCandidateEngine(engine.engineId, contractVersion)) {
+      return signal.signalCategory === "DIAGNOSTIC_SIGNAL"
+        && signal.scoreBucket === "UNAVAILABLE"
+        && engine.reasonCodes.includes(signal.reasonCode);
     }
     if (engine.status === "AVAILABLE") {
       return signal.signalCategory === "FRAUD_SIGNAL"
@@ -345,9 +385,10 @@ export function areDiagnosticSignalsCoherent(signals: readonly EngineDiagnosticS
 }
 
 export function deriveEngineIntelligenceResponseStatus(
-  engines: readonly EngineResult[], warnings: readonly EngineWarning[]
+  engines: readonly EngineResult[], warnings: readonly EngineWarning[],
+  contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION
 ): "AVAILABLE" | "DEGRADED" {
-  if (!Array.isArray(engines) || !Array.isArray(warnings)) {
+  if (!Array.isArray(engines) || !Array.isArray(warnings) || !isSupportedEngineIntelligenceVersion(contractVersion)) {
     return "DEGRADED";
   }
   if (warnings.length > 0) {
@@ -361,7 +402,12 @@ export function deriveEngineIntelligenceResponseStatus(
   }
   const velocity = byEngineId.get("velocity.primary");
   const device = byEngineId.get("device.primary");
-  if (isOptionalDiagnosticAvailable(velocity) && isOptionalDiagnosticAvailable(device)) {
+  const merchant = contractVersion === EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
+    ? byEngineId.get("merchant.primary") : undefined;
+  const graph = contractVersion === EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
+    ? byEngineId.get("graph.primary") : undefined;
+  if (isOptionalDiagnosticAvailable(velocity) && isOptionalDiagnosticAvailable(device)
+    && isOptionalDiagnosticAvailable(merchant) && isOptionalDiagnosticAvailable(graph)) {
     return "AVAILABLE";
   }
   return "DEGRADED";
@@ -414,12 +460,26 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
-export function isExpectedEngineType(engineId: unknown, engineType: unknown): boolean {
-  return typeof engineId === "string" && ENGINE_TYPE_BY_ID[engineId as keyof typeof ENGINE_TYPE_BY_ID] === engineType;
+export function isExpectedEngineType(
+  engineId: unknown, engineType: unknown, contractVersion: unknown = ENGINE_INTELLIGENCE_CONTRACT_VERSION
+): boolean {
+  return isSupportedEngineIntelligenceVersion(contractVersion)
+    && typeof engineId === "string"
+    && ENGINE_ORDER_BY_VERSION[contractVersion].includes(engineId)
+    && ENGINE_TYPE_BY_ID[engineId as keyof typeof ENGINE_TYPE_BY_ID] === engineType;
 }
 
-export function isSupportedEngineIntelligenceVersion(version: unknown): version is typeof ENGINE_INTELLIGENCE_CONTRACT_VERSION {
-  return version === ENGINE_INTELLIGENCE_CONTRACT_VERSION;
+export function isSupportedEngineIntelligenceVersion(
+  version: unknown
+): version is typeof ENGINE_INTELLIGENCE_CONTRACT_VERSION | typeof EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION {
+  return version === ENGINE_INTELLIGENCE_CONTRACT_VERSION
+    || version === EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
+}
+
+export function maxEngineCountForVersion(version: unknown): number {
+  if (version === ENGINE_INTELLIGENCE_CONTRACT_VERSION) return V2_MAX_ENGINE_INTELLIGENCE_ENGINES;
+  if (version === EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION) return MAX_ENGINE_INTELLIGENCE_ENGINES;
+  return 0;
 }
 
 export function isWithinEngineIntelligenceSerializedByteLimit(value: unknown): boolean {
@@ -435,8 +495,51 @@ export function isWithinEngineIntelligenceSerializedByteLimit(value: unknown): b
   }
 }
 
-function isAllowedReasonCode(engineId: string, reasonCode: string): boolean {
-  return ENGINE_REASON_CODES_BY_ID[engineId as keyof typeof ENGINE_REASON_CODES_BY_ID]?.has(reasonCode) ?? false;
+function isAllowedReasonCode(contractVersion: unknown, engineId: string, reasonCode: string): boolean {
+  if (!isSupportedEngineIntelligenceVersion(contractVersion)) return false;
+  return ENGINE_REASON_CODES_BY_VERSION[contractVersion][engineId as keyof typeof ENGINE_REASON_CODES_BY_ID]?.has(reasonCode)
+    ?? EXPANDED_CANDIDATE_REASON_CODES_BY_ID[engineId as keyof typeof EXPANDED_CANDIDATE_REASON_CODES_BY_ID]?.has(reasonCode)
+    ?? false;
+}
+
+function isCandidateEngineOperationallyConsistent(engine: Record<string, unknown>, contractVersion: unknown): boolean {
+  if (!isUncalibratedCandidateEngine(engine.engineId, contractVersion)) return true;
+  const reasonCodes = engine.reasonCodes as string[];
+  return (engine.status === "DEGRADED" || engine.status === "UNAVAILABLE")
+    && engine.scoreBucket === "UNAVAILABLE"
+    && !Object.prototype.hasOwnProperty.call(engine, "riskLevel")
+    && !Object.prototype.hasOwnProperty.call(engine, "modelIdentity")
+    && reasonCodes.length > 0
+    && isCandidateReasonStatusCoherent(engine.engineId as string, engine.status as string, reasonCodes);
+}
+
+function isCandidateSignalOperationallyConsistent(signal: Record<string, unknown>, contractVersion: unknown): boolean {
+  if (!isUncalibratedCandidateEngine(signal.engineId, contractVersion)) return true;
+  return (signal.engineStatus === "DEGRADED" || signal.engineStatus === "UNAVAILABLE")
+    && signal.signalCategory === "DIAGNOSTIC_SIGNAL"
+    && signal.scoreBucket === "UNAVAILABLE"
+    && !Object.prototype.hasOwnProperty.call(signal, "riskLevel");
+}
+
+function isCandidateReasonStatusCoherent(engineId: string, status: string, reasonCodes: readonly string[]): boolean {
+  if (engineId === "merchant.primary") {
+    const informative = reasonCodes.includes("MERCHANT_FIRST_OBSERVED_IN_WINDOW")
+      || reasonCodes.includes("MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW");
+    return (status === "DEGRADED") === informative
+      && (!reasonCodes.includes("MERCHANT_SCORE_NOT_CALIBRATED") || status === "DEGRADED")
+      && !(status === "DEGRADED" && reasonCodes.includes("MERCHANT_SIGNALS_UNAVAILABLE"));
+  }
+  if (engineId === "graph.primary") {
+    const observed = reasonCodes.includes("GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED");
+    const notCalibrated = reasonCodes.includes("GRAPH_SIGNAL_NOT_CALIBRATED");
+    return (status === "DEGRADED") === observed && observed === notCalibrated;
+  }
+  return false;
+}
+
+function isUncalibratedCandidateEngine(engineId: unknown, contractVersion: unknown): boolean {
+  return contractVersion === EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
+    && (engineId === "merchant.primary" || engineId === "graph.primary");
 }
 
 function isOptionalDiagnosticAvailable(engine: EngineResult | undefined): boolean {

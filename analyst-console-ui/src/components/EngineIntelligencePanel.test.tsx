@@ -72,6 +72,24 @@ describe("EngineIntelligencePanel", () => {
     expect(screen.getAllByText("RAPID_PLN_20K_BURST").length).toBeGreaterThan(0);
   });
 
+  it.each([
+    ["merchant_candidate.json", "Merchant diagnostic", "graph.primary"],
+    ["graph_candidate.json", "Graph diagnostic", "merchant.primary"]
+  ])("renders the present expanded %s as uncalibrated diagnostic content", async (fixture, label, absentEngineId) => {
+    renderPanel(expandedPanelResult(fixture));
+
+    const panel = await screen.findByTestId("engine-intelligence-panel");
+    expect(within(panel).getByText(label)).toBeInTheDocument();
+    expect(within(panel).getByText("Diagnostic-only candidate. No calibrated risk or score is reported.")).toBeInTheDocument();
+    expect(panelText()).toContain("Score bucket");
+    expect(within(panel).queryByText(absentEngineId)).not.toBeInTheDocument();
+
+    const candidateCard = within(panel).getByText(label).closest("article");
+    expect(within(candidateCard).getByText("UNAVAILABLE")).toBeInTheDocument();
+    expect(within(candidateCard).queryByText("Risk level")).not.toBeInTheDocument();
+    expect(within(candidateCard).textContent ?? "").not.toMatch(/\bLOW\b|\bMEDIUM\b|\bHIGH\b|\bCRITICAL\b/);
+  });
+
   it("rendersFeedbackControlsBelowEngineIntelligencePanelWhenSubmitClientIsProvided", async () => {
     render(
       <EngineIntelligencePanel
@@ -393,6 +411,26 @@ function goldenPanelResult() {
     ...golden,
     diagnosticSignals: golden.diagnosticSignals.map((signal) => ({
       ...signal,
+      reasonCodes: [signal.reasonCode]
+    }))
+  };
+}
+
+function expandedPanelResult(fixtureName) {
+  const summary = JSON.parse(readFileSync(resolve(
+    process.cwd(),
+    "../common-events/src/test/resources/fixtures/engine-intelligence/expanded",
+    fixtureName
+  ), "utf8"));
+  return {
+    state: "available",
+    available: true,
+    transactionId: "txn-1",
+    ...summary,
+    engines: summary.engines.map((engine) => ({ ...engine, riskLevel: engine.riskLevel ?? "" })),
+    diagnosticSignals: summary.diagnosticSignals.map((signal) => ({
+      ...signal,
+      riskLevel: signal.riskLevel ?? "",
       reasonCodes: [signal.reasonCode]
     }))
   };
