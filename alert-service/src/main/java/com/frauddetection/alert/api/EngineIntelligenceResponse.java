@@ -87,11 +87,11 @@ public record EngineIntelligenceResponse(
                 Objects.requireNonNull(contractVersion, "contractVersion is required"),
                 Objects.requireNonNull(generatedAt, "generatedAt is required"),
                 engines.stream()
-                        .map(EngineIntelligenceResponse::engineResult)
+                        .map(engine -> engineResult(contractVersion, engine))
                         .toList(),
                 comparison(comparison),
                 diagnosticSignals.stream()
-                        .map(EngineIntelligenceResponse::diagnosticSignal)
+                        .map(signal -> diagnosticSignal(contractVersion, signal))
                         .toList(),
                 warnings.stream()
                         .map(warning -> new EngineIntelligenceWarningSummary(warning.warningCode(), warning.count()))
@@ -103,9 +103,16 @@ public record EngineIntelligenceResponse(
         }
     }
 
-    private static EngineIntelligenceEngineResult engineResult(EngineIntelligenceEngineResponse engine) {
+    private static EngineIntelligenceEngineResult engineResult(
+            Integer contractVersion,
+            EngineIntelligenceEngineResponse engine
+    ) {
         Objects.requireNonNull(engine, "engines must not contain null entries");
-        return new EngineIntelligenceEngineResult(
+        if (engine.contractVersion() != contractVersion) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_RESPONSE_CHILD_VERSION_MISMATCH");
+        }
+        return EngineIntelligenceEngineResult.forContractVersion(
+                contractVersion,
                 engine.engineId(),
                 engine.engineType(),
                 engine.status().toFraudEngineStatus(),
@@ -116,9 +123,16 @@ public record EngineIntelligenceResponse(
         );
     }
 
-    private static EngineIntelligenceDiagnosticSignal diagnosticSignal(EngineIntelligenceDiagnosticSignalResponse signal) {
+    private static EngineIntelligenceDiagnosticSignal diagnosticSignal(
+            Integer contractVersion,
+            EngineIntelligenceDiagnosticSignalResponse signal
+    ) {
         Objects.requireNonNull(signal, "diagnosticSignals must not contain null entries");
-        return new EngineIntelligenceDiagnosticSignal(
+        if (signal.contractVersion() != contractVersion) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_RESPONSE_CHILD_VERSION_MISMATCH");
+        }
+        return EngineIntelligenceDiagnosticSignal.forContractVersion(
+                contractVersion,
                 signal.engineId(),
                 signal.engineType(),
                 signal.engineStatus().toFraudEngineStatus(),

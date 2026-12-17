@@ -6,6 +6,7 @@ import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceDiagnosticSignal;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreBucket;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceSignalCategory;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.util.Objects;
 
@@ -16,11 +17,13 @@ public record EngineIntelligenceDiagnosticSignalResponse(
         EngineIntelligenceSignalCategory signalCategory,
         RiskLevel riskLevel,
         EngineIntelligenceScoreBucket scoreBucket,
-        String reasonCode
+        String reasonCode,
+        @JsonIgnore int contractVersion
 ) {
     public EngineIntelligenceDiagnosticSignalResponse {
         Objects.requireNonNull(engineStatus, "engineStatus is required");
-        EngineIntelligenceDiagnosticSignal signal = new EngineIntelligenceDiagnosticSignal(
+        EngineIntelligenceDiagnosticSignal signal = EngineIntelligenceDiagnosticSignal.forContractVersion(
+                contractVersion,
                 engineId,
                 engineType,
                 contractStatus(engineStatus),
@@ -35,6 +38,19 @@ public record EngineIntelligenceDiagnosticSignalResponse(
         riskLevel = signal.riskLevel();
         scoreBucket = signal.scoreBucket();
         reasonCode = signal.reasonCode();
+    }
+
+    public EngineIntelligenceDiagnosticSignalResponse(
+            String engineId,
+            FraudEngineType engineType,
+            EngineIntelligenceEngineStatusResponse engineStatus,
+            EngineIntelligenceSignalCategory signalCategory,
+            RiskLevel riskLevel,
+            EngineIntelligenceScoreBucket scoreBucket,
+            String reasonCode
+    ) {
+        this(engineId, engineType, engineStatus, signalCategory, riskLevel, scoreBucket, reasonCode,
+                com.frauddetection.common.events.engine.FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION);
     }
 
     private static FraudEngineStatus contractStatus(EngineIntelligenceEngineStatusResponse status) {

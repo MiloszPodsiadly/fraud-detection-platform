@@ -1,0 +1,66 @@
+package com.frauddetection.alert.engineintelligence;
+
+import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
+import org.bson.Document;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.data.convert.ReadingConverter;
+import org.springframework.data.convert.WritingConverter;
+import org.springframework.core.convert.converter.Converter;
+import org.springframework.data.mongodb.core.convert.MongoCustomConversions;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.time.Instant;
+import java.util.Date;
+
+@Configuration(proxyBeanMethods = false)
+public class EngineIntelligenceMongoConversionsConfiguration {
+
+    @Bean
+    MongoCustomConversions engineIntelligenceMongoCustomConversions() {
+        return MongoCustomConversions.create(conversions -> {
+            conversions.registerConverter(new EngineIntelligenceSummaryReadConverter());
+            conversions.registerConverter(new EngineIntelligenceSummaryWriteConverter());
+        });
+    }
+
+    @ReadingConverter
+    static final class EngineIntelligenceSummaryReadConverter implements Converter<Document, EngineIntelligenceSummary> {
+
+        @Override
+        public EngineIntelligenceSummary convert(Document source) {
+            Object generatedAt = source.get("generatedAt");
+            String generatedAtText = switch (generatedAt) {
+                case String text -> text;
+                case Date date -> date.toInstant().toString();
+                case Instant instant -> instant.toString();
+                default -> throw new IllegalArgumentException("ENGINE_INTELLIGENCE_GENERATED_AT_INVALID");
+            };
+            return EngineIntelligenceSummary.fromJson(
+                    source.get("contractVersion"),
+                    generatedAtText,
+                    source.get("engines"),
+                    source.get("comparison"),
+                    source.get("diagnosticSignals"),
+                    source.get("warnings")
+            );
+        }
+    }
+
+    @WritingConverter
+    static final class EngineIntelligenceSummaryWriteConverter implements Converter<EngineIntelligenceSummary, Document> {
+
+        private static final ObjectMapper OBJECT_MAPPER = JsonMapper.builder().findAndAddModules().build();
+
+        @Override
+        public Document convert(EngineIntelligenceSummary source) {
+            try {
+                return Document.parse(OBJECT_MAPPER.writeValueAsString(source));
+            } catch (JacksonException exception) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_MONGO_ENCODING_FAILED", exception);
+            }
+        }
+    }
+}

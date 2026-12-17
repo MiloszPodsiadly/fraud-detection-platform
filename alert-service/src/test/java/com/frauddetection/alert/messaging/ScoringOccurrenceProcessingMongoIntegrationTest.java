@@ -52,6 +52,7 @@ import com.frauddetection.alert.suspicious.SuspiciousTransactionDocument;
 import com.frauddetection.alert.suspicious.SuspiciousTransactionProjectionService;
 import com.frauddetection.alert.suspicious.SuspiciousTransactionRepository;
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
@@ -429,7 +430,9 @@ class ScoringOccurrenceProcessingMongoIntegrationTest {
                 "model-b",
                 0.42d
         ));
-        when(invalidDiagnostics.contractVersion()).thenReturn(EngineIntelligenceSummary.CONTRACT_VERSION + 1);
+        when(invalidDiagnostics.contractVersion()).thenReturn(
+                FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION + 1
+        );
         TransactionScoredEvent newer = event(
                 "event-b",
                 BASE_TIME.plusSeconds(1),

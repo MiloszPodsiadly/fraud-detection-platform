@@ -24,8 +24,11 @@ import org.bson.Document;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -93,6 +96,31 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
 
         assertThat(repository.count()).isZero();
         assertThat(repository.findById("txn-fdp95-001")).isEmpty();
+    }
+
+    @Test
+    void mongoRoundTripPreservesExpandedContractVersionAndExactOccurrence() throws Exception {
+        var summary = JsonMapper.builder().findAndAddModules().build().readValue(
+                Files.readString(expandedFixture("merchant_graph_candidates.json")),
+                com.frauddetection.common.events.intelligence.EngineIntelligenceSummary.class
+        );
+        var event = EngineIntelligenceProjectionTestFixtures.event(summary);
+
+        serviceAt(T1).project(event);
+
+        EngineIntelligenceProjection projection = repository.findById(event.transactionId()).orElseThrow();
+        assertThat(projection.getContractVersion()).isEqualTo(3);
+        assertThat(projection.getSourceEventId()).isEqualTo(event.eventId());
+        assertThat(projection.getSourceEventFingerprint())
+                .isEqualTo(com.frauddetection.alert.persistence.ScoringOccurrenceFingerprint.from(event));
+        assertThat(projection.getEngines()).extracting(EngineIntelligenceEngineProjection::engineId)
+                .containsExactly("rules.primary", "ml.python.primary", "merchant.primary", "graph.primary");
+        assertThat(storedProjection().getInteger("contractVersion")).isEqualTo(3);
+
+        var readModel = new EngineIntelligenceReadModelMapper().map(projection);
+        assertThat(readModel.contractVersion()).isEqualTo(3);
+        assertThat(readModel.engines()).extracting(engine -> engine.engineId())
+                .containsExactly("rules.primary", "ml.python.primary", "merchant.primary", "graph.primary");
     }
 
     @Test
@@ -209,6 +237,20 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
         return mongoTemplate.getCollection("engine_intelligence_projections")
                 .find(new Document("_id", "txn-fdp95-001"))
                 .first();
+    }
+
+    private Path expandedFixture(String fixtureName) {
+        Path current = Path.of(".").toAbsolutePath().normalize();
+        for (Path candidate = current; candidate != null; candidate = candidate.getParent()) {
+            Path fixture = candidate.resolve(Path.of(
+                    "common-events", "src", "test", "resources", "fixtures", "engine-intelligence",
+                    "expanded", fixtureName
+            ));
+            if (Files.isRegularFile(fixture)) {
+                return fixture;
+            }
+        }
+        throw new IllegalStateException("ENGINE_INTELLIGENCE_EXPANDED_FIXTURE_MISSING");
     }
 
     private Update update() {

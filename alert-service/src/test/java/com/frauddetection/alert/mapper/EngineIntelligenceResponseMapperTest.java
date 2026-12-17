@@ -75,6 +75,88 @@ class EngineIntelligenceResponseMapperTest {
     }
 
     @Test
+    void mapsExpandedProjectionWithoutRelabelingItAsVersionTwoOrExposingChildVersions() throws Exception {
+        int expandedVersion = com.frauddetection.common.events.engine.FraudEngineIdentityContract
+                .EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
+        Instant generatedAt = Instant.parse("2026-06-18T10:00:00Z");
+        EngineIntelligenceReadModel expanded = EngineIntelligenceReadModel.projected(
+                "txn-expanded",
+                expandedVersion,
+                generatedAt,
+                new EngineIntelligenceComparisonReadModel(
+                        com.frauddetection.common.events.intelligence.EngineIntelligenceComparisonType.RULES_VS_ML,
+                        List.of("rules.primary", "ml.python.primary"),
+                        EngineIntelligenceAgreementStatus.DISAGREEMENT,
+                        EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
+                        EngineIntelligenceScoreDeltaBucket.LARGE
+                ),
+                List.of(
+                        new EngineIntelligenceEngineReadModel("rules.primary", FraudEngineType.RULES,
+                                FraudEngineStatus.AVAILABLE, RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH,
+                                List.of("HIGH_VELOCITY"), null, expandedVersion),
+                        new EngineIntelligenceEngineReadModel("ml.python.primary", FraudEngineType.ML_MODEL,
+                                FraudEngineStatus.AVAILABLE, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW,
+                                List.of("LOW_MODEL_RISK"), new com.frauddetection.common.events.intelligence.MlModelIdentity(
+                                "python-logistic-fraud-model", "2026-06-18", "feature-contract-2026-06"), expandedVersion),
+                        new EngineIntelligenceEngineReadModel("merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                FraudEngineStatus.DEGRADED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("MERCHANT_FIRST_OBSERVED_IN_WINDOW"), null, expandedVersion),
+                        new EngineIntelligenceEngineReadModel("graph.primary", FraudEngineType.GRAPH_RISK,
+                                FraudEngineStatus.UNAVAILABLE, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("GRAPH_PROVIDER_NOT_CONFIGURED"), null, expandedVersion)
+                ),
+                List.of(
+                        new EngineIntelligenceDiagnosticSignalReadModel("merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                FraudEngineStatus.DEGRADED, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "MERCHANT_FIRST_OBSERVED_IN_WINDOW", expandedVersion),
+                        new EngineIntelligenceDiagnosticSignalReadModel("graph.primary", FraudEngineType.GRAPH_RISK,
+                                FraudEngineStatus.UNAVAILABLE, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "GRAPH_PROVIDER_NOT_CONFIGURED", expandedVersion)
+                ),
+                List.of()
+        );
+
+        EngineIntelligenceResponse response = mapper.toResponse(expanded);
+        String json = objectMapper.writeValueAsString(response);
+
+        assertThat(response.status()).isEqualTo(EngineIntelligenceResponseStatus.DEGRADED);
+        assertThat(response.contractVersion()).isEqualTo(expandedVersion);
+        assertThat(response.engines()).extracting("engineId")
+                .containsExactly("rules.primary", "ml.python.primary", "merchant.primary", "graph.primary");
+        assertThat(response.engines()).filteredOn(engine -> engine.engineId().equals("merchant.primary"))
+                .singleElement().satisfies(engine -> {
+                    assertThat(engine.riskLevel()).isNull();
+                    assertThat(engine.scoreBucket()).isEqualTo(EngineIntelligenceScoreBucket.UNAVAILABLE);
+                    assertThat(engine.modelIdentity()).isNull();
+                });
+        assertThat(json).contains("\"contractVersion\":3", "MERCHANT_FIRST_OBSERVED_IN_WINDOW", "GRAPH_PROVIDER_NOT_CONFIGURED")
+                .doesNotContain("sourceEvidence", "graphWitness", "merchantIdentity", "customerIdentity", "authorityData")
+                .doesNotContain("\"contractVersion\":3,\"engineId\"");
+    }
+
+    @Test
+    void responseRejectsChildrenValidatedForAnotherContractVersion() {
+        EngineIntelligenceEngineResponse legacyEngine = new EngineIntelligenceEngineResponse(
+                "rules.primary", FraudEngineType.RULES, EngineIntelligenceEngineStatusResponse.AVAILABLE,
+                RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH, List.of("HIGH_VELOCITY")
+        );
+        assertThatThrownBy(() -> new EngineIntelligenceResponse(
+                EngineIntelligenceResponseStatus.DEGRADED,
+                com.frauddetection.common.events.engine.FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION,
+                Instant.parse("2026-06-18T10:00:00Z"),
+                new EngineIntelligenceComparisonResponse(
+                        com.frauddetection.common.events.intelligence.EngineIntelligenceComparisonType.RULES_VS_ML,
+                        List.of("rules.primary", "ml.python.primary"),
+                        EngineIntelligenceAgreementStatus.PARTIAL,
+                        EngineIntelligenceRiskMismatchStatus.NOT_COMPARABLE,
+                        EngineIntelligenceScoreDeltaBucket.UNAVAILABLE
+                ),
+                List.of(legacyEngine), List.of(), List.of()
+        )).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("ENGINE_INTELLIGENCE_RESPONSE_CHILD_VERSION_MISMATCH");
+    }
+
+    @Test
     void mapsMlModelIdentityFromReadModelToPublicResponse() {
         EngineIntelligenceResponse response = mapper.toResponse(readModel(
                 FraudEngineStatus.AVAILABLE,

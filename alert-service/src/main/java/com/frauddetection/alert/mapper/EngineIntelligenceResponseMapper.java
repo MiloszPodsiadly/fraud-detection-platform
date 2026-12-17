@@ -67,7 +67,8 @@ public class EngineIntelligenceResponseMapper {
                         engine.riskLevel(),
                         engine.scoreBucket(),
                         list(engine.reasonCodes()),
-                        engine.modelIdentity()
+                        engine.modelIdentity(),
+                        readModel.contractVersion()
                 ))
                 .toList();
     }
@@ -81,7 +82,8 @@ public class EngineIntelligenceResponseMapper {
                         signal.signalCategory(),
                         signal.riskLevel(),
                         signal.scoreBucket(),
-                        signal.reasonCode()
+                        signal.reasonCode(),
+                        readModel.contractVersion()
                 ))
                 .toList();
     }

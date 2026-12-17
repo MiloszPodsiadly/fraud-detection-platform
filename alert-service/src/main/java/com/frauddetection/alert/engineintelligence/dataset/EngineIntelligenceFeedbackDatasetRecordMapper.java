@@ -110,13 +110,17 @@ class EngineIntelligenceFeedbackDatasetRecordMapper {
     private EngineSignals signalsFrom(EngineIntelligenceFeedbackDocument feedback, EngineIntelligenceProjection projection) {
         if (projection.getTransactionId() == null
                 || !feedback.getTransactionId().equals(projection.getTransactionId())
-                || projection.getContractVersion() != FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION
                 || projection.getGeneratedAt() == null
                 || projection.getEngines() == null
                 || projection.getDiagnosticSignals() == null) {
             throw new CorruptedDatasetSourceException(
                     EngineIntelligenceFeedbackDatasetExportFailureReason.CORRUPTED_PROJECTION
             );
+        }
+        try {
+            FraudEngineIdentityContract.definitionForVersion(projection.getContractVersion());
+        } catch (IllegalArgumentException exception) {
+            throw corruptedProjection();
         }
         EngineIntelligenceSummary summary = validatedSummaryFrom(projection);
         EngineValues ml = EngineValues.missing();
@@ -164,7 +168,8 @@ class EngineIntelligenceFeedbackDatasetRecordMapper {
     private EngineIntelligenceSummary validatedSummaryFrom(EngineIntelligenceProjection projection) {
         try {
             List<EngineIntelligenceEngineResult> engines = projection.getEngines().stream()
-                    .map(engine -> new EngineIntelligenceEngineResult(
+                    .map(engine -> EngineIntelligenceEngineResult.forContractVersion(
+                            projection.getContractVersion(),
                             engine.engineId(),
                             engine.engineType(),
                             engine.status(),
@@ -182,7 +187,8 @@ class EngineIntelligenceFeedbackDatasetRecordMapper {
                     projection.getScoreDeltaBucket()
             );
             List<EngineIntelligenceDiagnosticSignal> diagnosticSignals = projection.getDiagnosticSignals().stream()
-                    .map(signal -> new EngineIntelligenceDiagnosticSignal(
+                    .map(signal -> EngineIntelligenceDiagnosticSignal.forContractVersion(
+                            projection.getContractVersion(),
                             signal.engineId(),
                             signal.engineType(),
                             signal.engineStatus(),

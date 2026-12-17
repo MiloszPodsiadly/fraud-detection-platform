@@ -119,6 +119,29 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
     }
 
     @Test
+    void instanceValidationAcceptsExpandedCandidateDiagnosticsWithoutCalibratedValues() {
+        assertValid("EngineIntelligenceResponse", v3CandidateResponse());
+    }
+
+    @Test
+    void instanceValidationAcceptsActualReadModelShapeForBothSupportedVersions() {
+        assertValid("EngineIntelligenceReadModel", v2ReadModel());
+        assertValid("EngineIntelligenceReadModel", v3ReadModel());
+        assertInvalid("EngineIntelligenceReadModel", mutate(v3ReadModel(), instance -> instance.put("contractVersion", 2)));
+        assertInvalid("EngineIntelligenceReadModel", mutate(v3ReadModel(), instance ->
+                engines(instance).get(4).put("riskLevel", "LOW")));
+        assertInvalid("EngineIntelligenceReadModel", mutate(v3ReadModel(), instance ->
+                engines(instance).get(4).put("riskLevel", null)));
+        assertInvalid("EngineIntelligenceReadModel", mutate(v3ReadModel(), instance ->
+                engines(instance).get(5).put("modelIdentity", Map.of(
+                        "modelName", "forbidden-model",
+                        "modelVersion", "forbidden-version",
+                        "featureContractVersion", "forbidden-contract"))));
+        assertInvalid("EngineIntelligenceReadModel", mutate(v3ReadModel(), instance ->
+                map(list(instance.get("diagnosticSignals")).getFirst()).put("riskLevel", null)));
+    }
+
+    @Test
     void instanceValidationAcceptsFullPathCompositionFixture() throws Exception {
         assertValid("EngineIntelligenceResponse", publicApiFixtureMap("engine-intelligence-full-path-composition-response.json"));
     }
@@ -163,6 +186,15 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                 "HIGH",
                 List.of("RAPID_TRANSFER_BURST_SIGNAL")
         ))));
+        assertInvalid("EngineIntelligenceResponse", mutate(v3CandidateResponse(), instance -> instance.put("contractVersion", 2)));
+        assertInvalid("EngineIntelligenceResponse", mutate(v3CandidateResponse(), instance ->
+                engines(instance).get(4).put("riskLevel", "LOW")));
+        assertInvalid("EngineIntelligenceResponse", mutate(v3CandidateResponse(), instance ->
+                engines(instance).get(5).put("scoreBucket", "LOW")));
+        assertInvalid("EngineIntelligenceResponse", mutate(v3CandidateResponse(), instance ->
+                map(list(instance.get("diagnosticSignals")).getFirst()).put("signalCategory", "FRAUD_SIGNAL")));
+        assertInvalid("EngineIntelligenceResponse", mutate(v3CandidateResponse(), instance ->
+                engines(instance).get(4).put("reasonCodes", List.of("GRAPH_OWNER_CONFLICT"))));
     }
 
     @Test
@@ -249,6 +281,65 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
         if ("ScoredTransactionDetailResponse".equals(schemaName)) {
             Map<String, Object> detail = toMap(instance);
             errors.addAll(validateEngineIntelligenceSemantics(map(detail.get("engineIntelligence"))));
+        }
+        if ("EngineIntelligenceReadModel".equals(schemaName)) {
+            errors.addAll(validateReadModelSemantics(toMap(instance)));
+        }
+        return errors;
+    }
+
+    private List<String> validateReadModelSemantics(Map<String, Object> instance) {
+        List<String> errors = new ArrayList<>();
+        if (!Boolean.TRUE.equals(instance.get("available"))) {
+            return errors;
+        }
+        Object versionValue = instance.get("contractVersion");
+        int version = versionValue instanceof Number number ? number.intValue() : 0;
+        if (version != EngineIntelligenceSummary.CONTRACT_VERSION
+                && version != FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION) {
+            errors.add("read model contract version must be explicitly supported");
+            return errors;
+        }
+        List<Map<String, Object>> readModelEngines = engines(instance);
+        if (!Integer.valueOf(readModelEngines.size()).equals(instance.get("engineCount"))) {
+            errors.add("read model engine count must match its rows");
+        }
+        FraudEngineIdentityContract.Definition versionDefinition = FraudEngineIdentityContract.definitionForVersion(version);
+        Map<String, Map<String, Object>> enginesById = new LinkedHashMap<>();
+        int previousOrder = -1;
+        for (Map<String, Object> engine : readModelEngines) {
+            String engineId = String.valueOf(engine.get("engineId"));
+            int currentOrder = FraudEngineIdentityContract.orderOf(version, engineId);
+            if (currentOrder == Integer.MAX_VALUE || currentOrder <= previousOrder
+                    || enginesById.put(engineId, engine) != null) {
+                errors.add("read model engine identities must use unique versioned canonical order");
+            }
+            previousOrder = currentOrder;
+            if (("merchant.primary".equals(engineId) || "graph.primary".equals(engineId))
+                    && ("AVAILABLE".equals(engine.get("status")) || engine.get("riskLevel") != null
+                    || !"UNAVAILABLE".equals(engine.get("scoreBucket"))
+                    || engine.get("modelIdentity") != null)) {
+                errors.add("candidate read model rows must remain uncalibrated");
+            }
+        }
+        if (readModelEngines.size() > versionDefinition.maxEngineCount()
+                || !enginesById.keySet().containsAll(versionDefinition.requiredEngineIds())) {
+            errors.add("read model rows must satisfy versioned engine membership and bounds");
+        }
+        List<Object> diagnosticSignals = list(instance.get("diagnosticSignals"));
+        if (!Integer.valueOf(diagnosticSignals.size()).equals(instance.get("diagnosticSignalCount"))) {
+            errors.add("read model diagnostic signal count must match its rows");
+        }
+        for (Object value : diagnosticSignals) {
+            Map<String, Object> signal = map(value);
+            String engineId = String.valueOf(signal.get("engineId"));
+            if (("merchant.primary".equals(engineId) || "graph.primary".equals(engineId))
+                    && (!"DIAGNOSTIC_SIGNAL".equals(signal.get("signalCategory"))
+                    || "AVAILABLE".equals(signal.get("engineStatus"))
+                    || signal.get("riskLevel") != null
+                    || !"UNAVAILABLE".equals(signal.get("scoreBucket")))) {
+                errors.add("candidate read model signals must remain diagnostic and uncalibrated");
+            }
         }
         return errors;
     }
@@ -339,6 +430,161 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                         null, EngineIntelligenceScoreBucket.UNAVAILABLE, "DEVICE_SCORE_NOT_CALIBRATED")),
                 List.of()
         );
+    }
+
+    private EngineIntelligenceResponse v3CandidateResponse() {
+        int version = FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
+        return new EngineIntelligenceResponse(
+                EngineIntelligenceResponseStatus.DEGRADED,
+                version,
+                Instant.parse("2026-06-18T10:00:02Z"),
+                comparisonResponse(
+                        EngineIntelligenceAgreementStatus.DISAGREEMENT,
+                        EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
+                        EngineIntelligenceScoreDeltaBucket.LARGE
+                ),
+                List.of(
+                        versionedEngineResponse(version, "rules.primary", FraudEngineType.RULES,
+                                EngineIntelligenceEngineStatusResponse.AVAILABLE, RiskLevel.HIGH,
+                                EngineIntelligenceScoreBucket.HIGH, List.of("HIGH_VELOCITY")),
+                        versionedEngineResponse(version, "ml.python.primary", FraudEngineType.ML_MODEL,
+                                EngineIntelligenceEngineStatusResponse.AVAILABLE, RiskLevel.LOW,
+                                EngineIntelligenceScoreBucket.LOW, List.of("LOW_MODEL_RISK")),
+                        versionedEngineResponse(version, "velocity.primary", FraudEngineType.VELOCITY,
+                                EngineIntelligenceEngineStatusResponse.AVAILABLE, RiskLevel.MEDIUM,
+                                EngineIntelligenceScoreBucket.MEDIUM, List.of("RAPID_PLN_20K_BURST")),
+                        versionedEngineResponse(version, "device.primary", FraudEngineType.DEVICE_RISK,
+                                EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE, null,
+                                EngineIntelligenceScoreBucket.UNAVAILABLE, List.of("DEVICE_SCORE_NOT_CALIBRATED")),
+                        versionedEngineResponse(version, "merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                EngineIntelligenceEngineStatusResponse.DEGRADED, null,
+                                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_FIRST_OBSERVED_IN_WINDOW")),
+                        versionedEngineResponse(version, "graph.primary", FraudEngineType.GRAPH_RISK,
+                                EngineIntelligenceEngineStatusResponse.DEGRADED, null,
+                                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED"))
+                ),
+                List.of(
+                        versionedSignalResponse(version, "merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                EngineIntelligenceEngineStatusResponse.DEGRADED,
+                                EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL, null,
+                                EngineIntelligenceScoreBucket.UNAVAILABLE, "MERCHANT_SCORE_NOT_CALIBRATED"),
+                        versionedSignalResponse(version, "graph.primary", FraudEngineType.GRAPH_RISK,
+                                EngineIntelligenceEngineStatusResponse.DEGRADED,
+                                EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL, null,
+                                EngineIntelligenceScoreBucket.UNAVAILABLE, "GRAPH_SIGNAL_NOT_CALIBRATED")
+                ),
+                List.of()
+        );
+    }
+
+    private EngineIntelligenceReadModel v2ReadModel() {
+        int version = FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION;
+        return EngineIntelligenceReadModel.projected(
+                "txn-v2",
+                version,
+                Instant.parse("2026-06-18T10:00:02Z"),
+                new EngineIntelligenceComparisonReadModel(
+                        EngineIntelligenceComparisonType.RULES_VS_ML,
+                        FraudEngineIdentityContract.rulesVsMlComparisonEngineIds(version),
+                        EngineIntelligenceAgreementStatus.DISAGREEMENT,
+                        EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
+                        EngineIntelligenceScoreDeltaBucket.LARGE
+                ),
+                List.of(
+                        new EngineIntelligenceEngineReadModel("rules.primary", FraudEngineType.RULES,
+                                FraudEngineStatus.AVAILABLE, RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH,
+                                List.of("HIGH_VELOCITY"), null, version),
+                        new EngineIntelligenceEngineReadModel("ml.python.primary", FraudEngineType.ML_MODEL,
+                                FraudEngineStatus.AVAILABLE, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW,
+                                List.of("LOW_MODEL_RISK"),
+                                new MlModelIdentity("python-logistic-fraud-model", "2026-06-18.v1", "feature-contract-v2"),
+                                version)
+                ),
+                List.of(),
+                List.of()
+        );
+    }
+
+    private EngineIntelligenceReadModel v3ReadModel() {
+        int version = FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION;
+        return EngineIntelligenceReadModel.projected(
+                "txn-v3",
+                version,
+                Instant.parse("2026-06-18T10:00:02Z"),
+                new EngineIntelligenceComparisonReadModel(
+                        EngineIntelligenceComparisonType.RULES_VS_ML,
+                        FraudEngineIdentityContract.rulesVsMlComparisonEngineIds(version),
+                        EngineIntelligenceAgreementStatus.DISAGREEMENT,
+                        EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
+                        EngineIntelligenceScoreDeltaBucket.LARGE
+                ),
+                List.of(
+                        new EngineIntelligenceEngineReadModel("rules.primary", FraudEngineType.RULES,
+                                FraudEngineStatus.AVAILABLE, RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH,
+                                List.of("HIGH_VELOCITY"), null, version),
+                        new EngineIntelligenceEngineReadModel("ml.python.primary", FraudEngineType.ML_MODEL,
+                                FraudEngineStatus.AVAILABLE, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW,
+                                List.of("LOW_MODEL_RISK"),
+                                new MlModelIdentity("python-logistic-fraud-model", "2026-06-18.v1", "feature-contract-v2"),
+                                version),
+                        new EngineIntelligenceEngineReadModel("velocity.primary", FraudEngineType.VELOCITY,
+                                FraudEngineStatus.AVAILABLE, RiskLevel.MEDIUM, EngineIntelligenceScoreBucket.MEDIUM,
+                                List.of("RAPID_PLN_20K_BURST"), null, version),
+                        new EngineIntelligenceEngineReadModel("device.primary", FraudEngineType.DEVICE_RISK,
+                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("DEVICE_SCORE_NOT_CALIBRATED"), null, version),
+                        new EngineIntelligenceEngineReadModel("merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                FraudEngineStatus.DEGRADED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_FIRST_OBSERVED_IN_WINDOW"), null,
+                                version),
+                        new EngineIntelligenceEngineReadModel("graph.primary", FraudEngineType.GRAPH_RISK,
+                                FraudEngineStatus.DEGRADED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED"), null,
+                                version)
+                ),
+                List.of(
+                        new EngineIntelligenceDiagnosticSignalReadModel("merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                FraudEngineStatus.DEGRADED, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "MERCHANT_SCORE_NOT_CALIBRATED", version),
+                        new EngineIntelligenceDiagnosticSignalReadModel("graph.primary", FraudEngineType.GRAPH_RISK,
+                                FraudEngineStatus.DEGRADED, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "GRAPH_SIGNAL_NOT_CALIBRATED", version)
+                ),
+                List.of()
+        );
+    }
+
+    private EngineIntelligenceEngineResponse versionedEngineResponse(
+            int version,
+            String engineId,
+            FraudEngineType engineType,
+            EngineIntelligenceEngineStatusResponse status,
+            RiskLevel riskLevel,
+            EngineIntelligenceScoreBucket scoreBucket,
+            List<String> reasonCodes
+    ) {
+        MlModelIdentity modelIdentity = engineType == FraudEngineType.ML_MODEL
+                && status == EngineIntelligenceEngineStatusResponse.AVAILABLE
+                ? new MlModelIdentity("python-logistic-fraud-model", "2026-06-18.v1", "feature-contract-v2")
+                : null;
+        return new EngineIntelligenceEngineResponse(engineId, engineType, status, riskLevel,
+                scoreBucket, reasonCodes, modelIdentity, version);
+    }
+
+    private EngineIntelligenceDiagnosticSignalResponse versionedSignalResponse(
+            int version,
+            String engineId,
+            FraudEngineType engineType,
+            EngineIntelligenceEngineStatusResponse engineStatus,
+            EngineIntelligenceSignalCategory signalCategory,
+            RiskLevel riskLevel,
+            EngineIntelligenceScoreBucket scoreBucket,
+            String reasonCode
+    ) {
+        return new EngineIntelligenceDiagnosticSignalResponse(engineId, engineType, engineStatus,
+                signalCategory, riskLevel, scoreBucket, reasonCode, version);
     }
 
     private EngineIntelligenceResponse degradedResponse() {
@@ -528,11 +774,12 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
         }
         Object versionValue = instance.get("contractVersion");
         int version = versionValue instanceof Number number ? number.intValue() : 0;
-        if (version != EngineIntelligenceSummary.CONTRACT_VERSION) {
+        if (version != EngineIntelligenceSummary.CONTRACT_VERSION
+                && version != FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION) {
             errors.add("unsupported engine-intelligence contract version");
             return errors;
         }
-        if (!FraudEngineIdentityContract.rulesVsMlComparisonEngineIds().equals(list(comparison(instance).get("comparedEngineIds")))) {
+        if (!FraudEngineIdentityContract.rulesVsMlComparisonEngineIds(version).equals(list(comparison(instance).get("comparedEngineIds")))) {
             errors.add("comparison ids must be exact and ordered");
         }
         Map<String, Map<String, Object>> enginesById = new LinkedHashMap<>();
@@ -540,10 +787,10 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
         for (Map<String, Object> engine : engines(instance)) {
             String engineId = engine.get("engineId").toString();
             if (!FraudEngineIdentityContract.hasExpectedType(
-                    engineId, FraudEngineType.valueOf(engine.get("engineType").toString()))) {
+                    version, engineId, FraudEngineType.valueOf(engine.get("engineType").toString()))) {
                 errors.add("unknown or mismatched engine identity");
             }
-            int currentOrder = FraudEngineIdentityContract.engineOrder().indexOf(engineId);
+            int currentOrder = FraudEngineIdentityContract.orderOf(version, engineId);
             if (enginesById.put(engineId, engine) != null || currentOrder <= previousOrder) {
                 errors.add("engine ids must be unique and canonical ordered");
             }
@@ -557,11 +804,18 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
             if (!available && (riskPresent || !"UNAVAILABLE".equals(engine.get("scoreBucket")))) {
                 errors.add("non-available engine must not expose risk");
             }
+            if (version == FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION
+                    && ("merchant.primary".equals(engineId) || "graph.primary".equals(engineId))
+                    && (available || riskPresent || !"UNAVAILABLE".equals(engine.get("scoreBucket"))
+                    || engine.get("modelIdentity") != null || list(engine.get("reasonCodes")).isEmpty())) {
+                errors.add("uncalibrated candidate must remain diagnostic without a score or model identity");
+            }
         }
-        if (enginesById.size() < 2 || enginesById.size() > FraudEngineIdentityContract.maxEngineIntelligenceEngines()) {
-            errors.add("engine set must remain within the current contract bound");
+        FraudEngineIdentityContract.Definition versionDefinition = FraudEngineIdentityContract.definitionForVersion(version);
+        if (enginesById.size() < 2 || enginesById.size() > versionDefinition.maxEngineCount()) {
+            errors.add("engine set must remain within its versioned contract bound");
         }
-        if (!enginesById.containsKey("rules.primary") || !enginesById.containsKey("ml.python.primary")) {
+        if (!enginesById.keySet().containsAll(versionDefinition.requiredEngineIds())) {
             errors.add("required Rules and ML engines missing");
         }
         Map<String, Object> device = enginesById.get("device.primary");
@@ -570,6 +824,7 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                 || !"UNAVAILABLE".equals(device.get("scoreBucket")))) {
             errors.add("Device Risk must remain uncalibrated");
         }
+        validateCandidateStatusSemantics(enginesById, errors);
         if (enginesById.containsKey("rules.primary") && enginesById.containsKey("ml.python.primary")) {
             errors.addAll(validateComparisonCoherence(comparison(instance), enginesById.get("rules.primary"), enginesById.get("ml.python.primary")));
         }
@@ -588,6 +843,8 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                 errors.add("diagnostic signal must match engine identity and status");
             }
             boolean fraudSignal = "FRAUD_SIGNAL".equals(signal.get("signalCategory"));
+            boolean candidateSignal = "merchant.primary".equals(signal.get("engineId"))
+                    || "graph.primary".equals(signal.get("engineId"));
             boolean available = "AVAILABLE".equals(signal.get("engineStatus"));
             boolean riskPresent = signal.get("riskLevel") != null;
             boolean usableBucket = List.of("LOW", "MEDIUM", "HIGH", "VERY_HIGH").contains(signal.get("scoreBucket"));
@@ -596,6 +853,10 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
             }
             if ((!available || !fraudSignal) && (riskPresent || !"UNAVAILABLE".equals(signal.get("scoreBucket")))) {
                 errors.add("operational signal must not expose fraud risk");
+            }
+            if (candidateSignal && (!"DIAGNOSTIC_SIGNAL".equals(signal.get("signalCategory"))
+                    || available || riskPresent || !"UNAVAILABLE".equals(signal.get("scoreBucket")))) {
+                errors.add("uncalibrated candidate signal must remain diagnostic without risk");
             }
             if (!list(engine.get("reasonCodes")).contains(signal.get("reasonCode"))) {
                 errors.add("diagnostic signal reason must belong to engine reason codes");
@@ -614,10 +875,42 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
         }
         Object velocityStatus = statusFor(enginesById, FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID);
         Object deviceStatus = statusFor(enginesById, FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID);
+        Object merchantStatus = statusFor(enginesById, FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID);
+        Object graphStatus = statusFor(enginesById, FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID);
         if (isOptionalDiagnosticAvailable(velocityStatus) && isOptionalDiagnosticAvailable(deviceStatus)) {
-            return "AVAILABLE";
+            if (isOptionalDiagnosticAvailable(merchantStatus) && isOptionalDiagnosticAvailable(graphStatus)) {
+                return "AVAILABLE";
+            }
         }
         return "DEGRADED";
+    }
+
+    private void validateCandidateStatusSemantics(
+            Map<String, Map<String, Object>> enginesById,
+            List<String> errors
+    ) {
+        Map<String, Object> merchant = enginesById.get("merchant.primary");
+        if (merchant != null) {
+            List<Object> reasons = list(merchant.get("reasonCodes"));
+            boolean informative = reasons.contains("MERCHANT_FIRST_OBSERVED_IN_WINDOW")
+                    || reasons.contains("MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW");
+            boolean degraded = "DEGRADED".equals(merchant.get("status"));
+            if (degraded != informative
+                    || (reasons.contains("MERCHANT_SCORE_NOT_CALIBRATED") && !degraded)
+                    || (degraded && reasons.contains("MERCHANT_SIGNALS_UNAVAILABLE"))) {
+                errors.add("Merchant candidate status must match its bounded observation reasons");
+            }
+        }
+        Map<String, Object> graph = enginesById.get("graph.primary");
+        if (graph != null) {
+            List<Object> reasons = list(graph.get("reasonCodes"));
+            boolean observed = reasons.contains("GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED");
+            boolean notCalibrated = reasons.contains("GRAPH_SIGNAL_NOT_CALIBRATED");
+            boolean degraded = "DEGRADED".equals(graph.get("status"));
+            if (degraded != observed || observed != notCalibrated) {
+                errors.add("Graph candidate status must match its bounded observation reasons");
+            }
+        }
     }
 
     private boolean isOptionalDiagnosticAvailable(Object status) {

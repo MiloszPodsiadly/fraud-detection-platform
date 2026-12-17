@@ -104,19 +104,21 @@
     },
     "reasonCodes": {
       "type": "array",
-      "maxItems": 20,
+      "maxItems": 30,
       "items": {
         "$ref": "#/$defs/knownReasonCode"
       }
     },
     "reasonCodesByEngine": {
       "type": "object",
-      "maxProperties": 4,
+      "maxProperties": 6,
       "properties": {
         "rules.primary": { "$ref": "#/$defs/rulesReasonCodes" },
         "ml.python.primary": { "$ref": "#/$defs/mlReasonCodes" },
         "velocity.primary": { "$ref": "#/$defs/velocityReasonCodes" },
-        "device.primary": { "$ref": "#/$defs/deviceReasonCodes" }
+        "device.primary": { "$ref": "#/$defs/deviceReasonCodes" },
+        "merchant.primary": { "$ref": "#/$defs/merchantCandidateReasonCodes" },
+        "graph.primary": { "$ref": "#/$defs/graphCandidateReasonCodes" }
       },
       "additionalProperties": false
     },
@@ -128,7 +130,7 @@
       }
     },
     "engineIntelligenceContractVersion": {
-      "enum": [2, null]
+      "enum": [2, 3, null]
     },
     "deviceEngineStatus": {
       "$ref": "#/$defs/nullableEngineStatus"
@@ -149,7 +151,7 @@
       },
       "then": {
         "properties": {
-          "engineIntelligenceContractVersion": { "const": 2 },
+          "engineIntelligenceContractVersion": { "enum": [2, 3] },
           "reasonCodesByEngine": {
             "minProperties": 2,
             "required": ["rules.primary", "ml.python.primary"]
@@ -234,6 +236,79 @@
       "then": {
         "properties": {
           "reasonCodesByEngine": { "required": ["device.primary"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "projectionStatus": { "const": "AVAILABLE" },
+          "engineIntelligenceContractVersion": { "const": 2 }
+        },
+        "required": ["projectionStatus", "engineIntelligenceContractVersion"]
+      },
+      "then": {
+        "properties": {
+          "reasonCodes": {
+            "maxItems": 20,
+            "items": {
+              "not": {
+                "enum": [
+                  "MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_SIGNALS_UNAVAILABLE",
+                  "MERCHANT_FIRST_OBSERVED_IN_WINDOW", "MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW",
+                  "GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED",
+                  "GRAPH_OWNER_EVIDENCE_PENDING", "GRAPH_PROVIDER_NOT_CONFIGURED",
+                  "GRAPH_AUTHORITY_UNAVAILABLE", "GRAPH_READ_DEADLINE_EXCEEDED", "GRAPH_ACCESS_REJECTED",
+                  "GRAPH_AUTHORITY_DENIED", "GRAPH_OWNER_CONFLICT", "GRAPH_CANDIDATE_SET_INCOMPLETE"
+                ]
+              }
+            }
+          },
+          "diagnosticSignals": {
+            "items": {
+              "not": {
+                "enum": [
+                  "MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_SIGNALS_UNAVAILABLE",
+                  "MERCHANT_FIRST_OBSERVED_IN_WINDOW", "MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW",
+                  "GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED",
+                  "GRAPH_OWNER_EVIDENCE_PENDING", "GRAPH_PROVIDER_NOT_CONFIGURED",
+                  "GRAPH_AUTHORITY_UNAVAILABLE", "GRAPH_READ_DEADLINE_EXCEEDED", "GRAPH_ACCESS_REJECTED",
+                  "GRAPH_AUTHORITY_DENIED", "GRAPH_OWNER_CONFLICT", "GRAPH_CANDIDATE_SET_INCOMPLETE"
+                ]
+              }
+            }
+          },
+          "reasonCodesByEngine": { "maxProperties": 4 }
+        },
+        "not": {
+          "properties": {
+            "reasonCodesByEngine": {
+              "anyOf": [
+                { "required": ["merchant.primary"] },
+                { "required": ["graph.primary"] }
+              ]
+            }
+          },
+          "required": ["reasonCodesByEngine"]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "projectionStatus": { "const": "AVAILABLE" },
+          "engineIntelligenceContractVersion": { "const": 3 }
+        },
+        "required": ["projectionStatus", "engineIntelligenceContractVersion"]
+      },
+      "then": {
+        "properties": {
+          "reasonCodes": { "maxItems": 30 },
+          "reasonCodesByEngine": {
+            "maxProperties": 6,
+            "minProperties": 2,
+            "required": ["rules.primary", "ml.python.primary"]
+          }
         }
       }
     }
@@ -361,12 +436,44 @@
         ]
       }
     },
+    "merchantCandidateReasonCodes": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "enum": [
+          "MERCHANT_SCORE_NOT_CALIBRATED",
+          "MERCHANT_SIGNALS_UNAVAILABLE",
+          "MERCHANT_FIRST_OBSERVED_IN_WINDOW",
+          "MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW"
+        ]
+      }
+    },
+    "graphCandidateReasonCodes": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "enum": [
+          "GRAPH_SIGNAL_NOT_CALIBRATED",
+          "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED",
+          "GRAPH_OWNER_EVIDENCE_PENDING",
+          "GRAPH_PROVIDER_NOT_CONFIGURED",
+          "GRAPH_AUTHORITY_UNAVAILABLE",
+          "GRAPH_READ_DEADLINE_EXCEEDED",
+          "GRAPH_ACCESS_REJECTED",
+          "GRAPH_AUTHORITY_DENIED",
+          "GRAPH_OWNER_CONFLICT",
+          "GRAPH_CANDIDATE_SET_INCOMPLETE"
+        ]
+      }
+    },
     "knownReasonCode": {
       "anyOf": [
         { "$ref": "#/$defs/rulesReasonCodes/items" },
         { "$ref": "#/$defs/mlReasonCodes/items" },
         { "$ref": "#/$defs/velocityReasonCodes/items" },
-        { "$ref": "#/$defs/deviceReasonCodes/items" }
+        { "$ref": "#/$defs/deviceReasonCodes/items" },
+        { "$ref": "#/$defs/merchantCandidateReasonCodes/items" },
+        { "$ref": "#/$defs/graphCandidateReasonCodes/items" }
       ]
     },
     "rulesEngineProfile": {

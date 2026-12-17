@@ -20,6 +20,7 @@ import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreDelt
 import com.frauddetection.common.events.intelligence.EngineIntelligenceSignalCategory;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceWarningCode;
+import com.frauddetection.common.events.intelligence.MlModelIdentity;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration;
@@ -101,6 +102,39 @@ class EngineIntelligenceReadControllerSerializationTest {
                 "_id", "createdAt", "updatedAt", "EngineIntelligenceProjection", "finalDecision",
                 "recommendedAction", "approve", "decline", "block", "winningEngine", "platformRiskScore",
                 "paymentAuthorization"
+        );
+    }
+
+    @Test
+    void apiReturnsExpandedCandidatesAsUncalibratedDiagnosticsWithoutInternalEvidence() throws Exception {
+        when(scoredTransactionRepository.findById("txn-expanded"))
+                .thenReturn(Optional.of(authoritativeOccurrence("txn-expanded", "event-expanded")));
+        when(projectionRepository.findById("txn-expanded")).thenReturn(Optional.of(expandedCandidateProjection()));
+
+        String response = mockMvc.perform(get("/api/v1/transactions/scored/txn-expanded/engine-intelligence"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(true))
+                .andExpect(jsonPath("$.contractVersion").value(3))
+                .andExpect(jsonPath("$.engines.length()").value(6))
+                .andExpect(jsonPath("$.engines[4].engineId").value("merchant.primary"))
+                .andExpect(jsonPath("$.engines[4].status").value("DEGRADED"))
+                .andExpect(jsonPath("$.engines[4].riskLevel").doesNotExist())
+                .andExpect(jsonPath("$.engines[4].scoreBucket").value("UNAVAILABLE"))
+                .andExpect(jsonPath("$.engines[4].modelIdentity").doesNotExist())
+                .andExpect(jsonPath("$.engines[5].engineId").value("graph.primary"))
+                .andExpect(jsonPath("$.engines[5].riskLevel").doesNotExist())
+                .andExpect(jsonPath("$.diagnosticSignals[0].signalCategory").value("DIAGNOSTIC_SIGNAL"))
+                .andExpect(jsonPath("$.diagnosticSignals[0].riskLevel").doesNotExist())
+                .andExpect(jsonPath("$.diagnosticSignals[0].scoreBucket").value("UNAVAILABLE"))
+                .andExpect(jsonPath("$.engines[4].contractVersion").doesNotExist())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        assertThat(response).doesNotContain(
+                "customerId", "merchantId", "deviceId", "graphWitness", "sourceEvidence", "rawEvidence",
+                "authorityResponse", "tenantId", "featureSnapshot", "featureVector", "rawPayload",
+                "winningEngine", "finalDecision", "recommendedAction", "platformRiskScore"
         );
     }
 
@@ -200,6 +234,52 @@ class EngineIntelligenceReadControllerSerializationTest {
                         List.of("rawEvidence")
                 )),
                 List.of(),
+                List.of(),
+                GENERATED_AT,
+                GENERATED_AT
+        );
+    }
+
+    private EngineIntelligenceProjection expandedCandidateProjection() {
+        return new EngineIntelligenceProjection(
+                "txn-expanded",
+                new ScoringOccurrenceOwnership("event-expanded", GENERATED_AT, SOURCE_EVENT_FINGERPRINT),
+                3,
+                GENERATED_AT,
+                EngineIntelligenceComparisonType.RULES_VS_ML,
+                List.of("rules.primary", "ml.python.primary"),
+                EngineIntelligenceAgreementStatus.DISAGREEMENT,
+                EngineIntelligenceRiskMismatchStatus.MATERIAL_RISK_MISMATCH,
+                EngineIntelligenceScoreDeltaBucket.LARGE,
+                List.of(
+                        new EngineIntelligenceEngineProjection("rules.primary", FraudEngineType.RULES,
+                                FraudEngineStatus.AVAILABLE, RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH,
+                                List.of("HIGH_VELOCITY")),
+                        new EngineIntelligenceEngineProjection("ml.python.primary", FraudEngineType.ML_MODEL,
+                                FraudEngineStatus.AVAILABLE, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW,
+                                List.of("LOW_MODEL_RISK"),
+                                new MlModelIdentity("python-logistic-fraud-model", "2026-06-18.v1", "feature-contract-v2")),
+                        new EngineIntelligenceEngineProjection("velocity.primary", FraudEngineType.VELOCITY,
+                                FraudEngineStatus.AVAILABLE, RiskLevel.MEDIUM, EngineIntelligenceScoreBucket.MEDIUM,
+                                List.of("RAPID_PLN_20K_BURST")),
+                        new EngineIntelligenceEngineProjection("device.primary", FraudEngineType.DEVICE_RISK,
+                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("DEVICE_SCORE_NOT_CALIBRATED")),
+                        new EngineIntelligenceEngineProjection("merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                FraudEngineStatus.DEGRADED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_FIRST_OBSERVED_IN_WINDOW")),
+                        new EngineIntelligenceEngineProjection("graph.primary", FraudEngineType.GRAPH_RISK,
+                                FraudEngineStatus.DEGRADED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED"))
+                ),
+                List.of(
+                        new EngineIntelligenceDiagnosticSignalProjection("merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                FraudEngineStatus.DEGRADED, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "MERCHANT_SCORE_NOT_CALIBRATED"),
+                        new EngineIntelligenceDiagnosticSignalProjection("graph.primary", FraudEngineType.GRAPH_RISK,
+                                FraudEngineStatus.DEGRADED, EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL,
+                                null, EngineIntelligenceScoreBucket.UNAVAILABLE, "GRAPH_SIGNAL_NOT_CALIBRATED")
+                ),
                 List.of(),
                 GENERATED_AT,
                 GENERATED_AT

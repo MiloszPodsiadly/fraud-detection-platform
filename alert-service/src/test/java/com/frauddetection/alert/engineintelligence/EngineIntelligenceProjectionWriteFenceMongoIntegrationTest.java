@@ -7,6 +7,7 @@ import org.bson.Document;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
 import org.springframework.data.mapping.model.MappingInstantiationException;
 import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -18,6 +19,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -132,6 +135,34 @@ class EngineIntelligenceProjectionWriteFenceMongoIntegrationTest {
     }
 
     @Test
+    void nestedContractVersionConflictForSameOccurrenceFailsClosed() throws Exception {
+        EngineIntelligenceProjection acceptedV2 = projection("event-current", LATER, "a".repeat(64));
+        EngineIntelligenceSummary expanded = tools.jackson.databind.json.JsonMapper.builder()
+                .findAndAddModules()
+                .build()
+                .readValue(Files.readString(expandedFixture()), EngineIntelligenceSummary.class);
+        EngineIntelligenceProjection conflictingV3 = new EngineIntelligenceProjectionMapper(
+                new EngineIntelligenceProjectionPolicy(),
+                Clock.fixed(LATER, ZoneOffset.UTC)
+        ).map(
+                "transaction-current",
+                new ScoringOccurrenceOwnership("event-current", LATER, "b".repeat(64)),
+                expanded,
+                null
+        ).projection().orElseThrow();
+
+        assertThat(acceptedV2.getContractVersion()).isEqualTo(2);
+        assertThat(conflictingV3.getContractVersion()).isEqualTo(3);
+        assertThat(writeFence.write(acceptedV2).status())
+                .isEqualTo(EngineIntelligenceProjectionWriteResult.Status.ACCEPTED);
+        assertThat(writeFence.write(conflictingV3).status())
+                .isEqualTo(EngineIntelligenceProjectionWriteResult.Status.SOURCE_PAYLOAD_CONFLICT);
+
+        assertThat(stored().getContractVersion()).isEqualTo(2);
+        assertThat(stored().getSourceEventFingerprint()).isEqualTo("a".repeat(64));
+    }
+
+    @Test
     void sameSourceEventWithDifferentTimestampFailsClosedBeforeReplacement() {
         EngineIntelligenceProjection accepted = projection("event-current", EARLIER, "a".repeat(64));
         EngineIntelligenceProjection conflicting = projection("event-current", LATER, "a".repeat(64));
@@ -206,5 +237,19 @@ class EngineIntelligenceProjectionWriteFenceMongoIntegrationTest {
 
     private EngineIntelligenceProjection stored() {
         return mongoTemplate.findById("transaction-current", EngineIntelligenceProjection.class);
+    }
+
+    private Path expandedFixture() {
+        Path current = Path.of(".").toAbsolutePath().normalize();
+        for (Path candidate = current; candidate != null; candidate = candidate.getParent()) {
+            Path fixture = candidate.resolve(Path.of(
+                    "common-events", "src", "test", "resources", "fixtures", "engine-intelligence",
+                    "expanded", "merchant_graph_candidates.json"
+            ));
+            if (Files.isRegularFile(fixture)) {
+                return fixture;
+            }
+        }
+        throw new IllegalStateException("ENGINE_INTELLIGENCE_EXPANDED_FIXTURE_MISSING");
     }
 }

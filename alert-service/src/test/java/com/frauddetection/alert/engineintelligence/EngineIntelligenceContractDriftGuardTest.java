@@ -115,10 +115,17 @@ class EngineIntelligenceContractDriftGuardTest {
                 .contains("contractVersion=2")
                 .contains("Current readers reject nested version 1")
                 .contains("external consumer")
-                .contains("Retained v1 records")
+                .contains("Retained v2 records")
                 .contains("no global backwards-compatibility claim");
         assertThat(consumerReadiness)
-                .contains("no direct `TransactionScoredEvent` deserializer in API or analyst console UI");
+                .contains("EngineIntelligenceProjectionEventListener")
+                .contains("EngineIntelligencePendingProjectionService")
+                .contains("EngineIntelligenceRedriveListener")
+                .contains("EngineIntelligenceReadModelMapper")
+                .contains("alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligenceMongoConversionsConfiguration.java")
+                .contains("alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligencePendingProjectionWorker.java")
+                .contains("no direct `TransactionScoredEvent` deserializer in API or analyst console UI")
+                .contains("Compatibility is unknown until every external consumer is identified and verified.");
     }
 
     private Map<String, Object> readJson(String relativePath) throws IOException {

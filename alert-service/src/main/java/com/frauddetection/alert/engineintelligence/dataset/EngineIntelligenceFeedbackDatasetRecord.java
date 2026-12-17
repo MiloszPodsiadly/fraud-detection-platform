@@ -46,7 +46,8 @@ public record EngineIntelligenceFeedbackDatasetRecord(
         RiskLevel deviceRiskLevel
 ) {
 
-    static final int MAX_REASON_CODE_OCCURRENCES = FraudEngineIdentityContract.maxEngineIntelligenceEngines()
+    static final int MAX_REASON_CODE_OCCURRENCES = FraudEngineIdentityContract.maxEngineIntelligenceEngines(
+            FraudEngineIdentityContract.EXPANDED_ENGINE_INTELLIGENCE_CONTRACT_VERSION)
             * EngineIntelligenceProjectionPolicy.MAX_REASON_CODES_PER_ENGINE;
     static final int MAX_DIAGNOSTIC_SIGNALS = EngineIntelligenceProjectionPolicy.MAX_DIAGNOSTIC_SIGNALS;
 
@@ -62,15 +63,24 @@ public record EngineIntelligenceFeedbackDatasetRecord(
         projectionStatus = Objects.requireNonNull(projectionStatus, "projectionStatus is required");
         Objects.requireNonNull(reasonCodes, "reasonCodes is required");
         Objects.requireNonNull(diagnosticSignals, "diagnosticSignals is required");
-        reasonCodesByEngine = EngineIntelligenceFeedbackDatasetSafety.copyEngineReasonCodesByEngine(reasonCodesByEngine);
+        int validationVersion = engineIntelligenceContractVersion == null
+                ? FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION
+                : engineIntelligenceContractVersion;
+        FraudEngineIdentityContract.definitionForVersion(validationVersion);
+        reasonCodesByEngine = EngineIntelligenceFeedbackDatasetSafety.copyEngineReasonCodesByEngine(
+                reasonCodesByEngine,
+                validationVersion
+        );
         List<String> flattenedReasonCodes = reasonCodesByEngine.values().stream()
                 .flatMap(List::stream)
                 .toList();
         reasonCodes = EngineIntelligenceFeedbackDatasetSafety.copyMachineCodes(
                 reasonCodes,
                 "reasonCodes",
-                MAX_REASON_CODE_OCCURRENCES,
-                EngineIntelligenceReasonCodePolicy::isKnownReasonCode);
+                FraudEngineIdentityContract.maxEngineIntelligenceEngines(validationVersion)
+                        * EngineIntelligenceProjectionPolicy.MAX_REASON_CODES_PER_ENGINE,
+                code -> EngineIntelligenceReasonCodePolicy.isKnownReasonCode(validationVersion, code),
+                validationVersion);
         if (!reasonCodes.equals(flattenedReasonCodes)) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DATASET_REASON_CODE_GROUPING_MISMATCH");
         }
@@ -78,7 +88,8 @@ public record EngineIntelligenceFeedbackDatasetRecord(
                 diagnosticSignals,
                 "diagnosticSignals",
                 MAX_DIAGNOSTIC_SIGNALS,
-                EngineIntelligenceReasonCodePolicy::isKnownReasonCode
+                code -> EngineIntelligenceReasonCodePolicy.isKnownReasonCode(validationVersion, code),
+                validationVersion
         );
         if (projectionStatus == EngineIntelligenceFeedbackDatasetProjectionStatus.AVAILABLE
                 && (!reasonCodesByEngine.containsKey(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID)
@@ -159,10 +170,10 @@ public record EngineIntelligenceFeedbackDatasetRecord(
             return;
         }
 
-        if (engineIntelligenceContractVersion == null
-                || engineIntelligenceContractVersion != FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION) {
+        if (engineIntelligenceContractVersion == null) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DATASET_CONTRACT_VERSION_UNSUPPORTED");
         }
+        FraudEngineIdentityContract.definitionForVersion(engineIntelligenceContractVersion);
         if (!reasonCodesByEngine.containsKey(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID)
                 || !reasonCodesByEngine.containsKey(FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID)) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DATASET_REQUIRED_ENGINES_MISSING");

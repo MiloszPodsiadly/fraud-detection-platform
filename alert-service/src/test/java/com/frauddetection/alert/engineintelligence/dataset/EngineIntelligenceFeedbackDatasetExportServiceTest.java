@@ -961,7 +961,7 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
 
     @Test
     void unsupportedProjectionVersionDoesNotCreateDatasetRecord() {
-        EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(projection(3, "txn-1", projectionEngines()));
+        EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(projection(4, "txn-1", projectionEngines()));
 
         assertThat(result.failed()).isTrue();
         assertThat(result.records()).isEmpty();

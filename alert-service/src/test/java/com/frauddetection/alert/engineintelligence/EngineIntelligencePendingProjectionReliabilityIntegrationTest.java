@@ -5,6 +5,10 @@ import com.frauddetection.alert.persistence.AlertDocument;
 import com.frauddetection.alert.persistence.FraudCaseDocument;
 import com.frauddetection.alert.persistence.ScoredTransactionDocument;
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
+import com.frauddetection.common.events.intelligence.MlModelIdentity;
+import com.frauddetection.common.events.intelligence.MlPredictionEvidence;
+import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.kafka.JacksonKafkaSerializer;
 import com.frauddetection.common.testsupport.container.FraudPlatformContainers;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -38,6 +42,8 @@ import org.springframework.test.context.DynamicPropertySource;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -104,7 +110,7 @@ class EngineIntelligencePendingProjectionReliabilityIntegrationTest {
 
     @Test
     void dedicatedRedriveSurvivesWorkerRestartAndCannotRepeatBaselineEffects() throws Exception {
-        TransactionScoredEvent event = event(
+        TransactionScoredEvent event = expandedEvent(
                 "engine-intelligence-recovery-event",
                 "engine-intelligence-recovery-transaction",
                 "engine-intelligence-recovery-correlation",
@@ -164,8 +170,12 @@ class EngineIntelligencePendingProjectionReliabilityIntegrationTest {
                 )
                 .isNull();
         assertThat(mongoTemplate.findById(event.transactionId(), EngineIntelligenceProjection.class))
-                .extracting(EngineIntelligenceProjection::getSourceEventId)
-                .isEqualTo(event.eventId());
+                .satisfies(projection -> {
+                    assertThat(projection.getSourceEventId()).isEqualTo(event.eventId());
+                    assertThat(projection.getContractVersion()).isEqualTo(3);
+                    assertThat(projection.getEngines()).extracting(EngineIntelligenceEngineProjection::engineId)
+                            .containsExactly("rules.primary", "ml.python.primary", "merchant.primary", "graph.primary");
+                });
         assertThat(baselineSnapshot()).isEqualTo(baselineBefore);
         assertThat(mongoTemplate.findById(fraudCaseBefore.getCaseId(), FraudCaseDocument.class))
                 .extracting(FraudCaseDocument::getUpdatedAt)
@@ -198,14 +208,114 @@ class EngineIntelligencePendingProjectionReliabilityIntegrationTest {
     }
 
     @Test
+    void expandedEventFlowsThroughScoringProjectionAndExactMlReadersIdempotently() throws Exception {
+        TransactionScoredEvent event = expandedEvent(
+                "engine-intelligence-expanded-event",
+                "engine-intelligence-expanded-transaction",
+                "engine-intelligence-expanded-correlation",
+                Instant.parse("2026-10-04T19:07:00Z")
+        );
+
+        RecordMetadata firstDelivery = send(event);
+        await(() -> mongoTemplate.exists(
+                Query.query(Criteria.where("_id").is(event.transactionId())),
+                ScoredTransactionDocument.class
+        ), "authoritative scored reader did not accept the expanded event");
+        awaitCommittedOffset(
+                EI_SOURCE_GROUP,
+                new TopicPartition(firstDelivery.topic(), firstDelivery.partition()),
+                firstDelivery.offset() + 1L
+        );
+        // The independent EI group may observe the event before baseline persistence and durably defer it.
+        // Recover after the authoritative occurrence is visible so the assertion covers both valid arrival orders.
+        newWorker().recoverPendingProjections();
+        await(() -> mongoTemplate.exists(
+                Query.query(new Criteria().andOperator(
+                        Criteria.where("_id").is(event.transactionId()),
+                        Criteria.where("contractVersion").is(3)
+                )),
+                EngineIntelligenceProjection.class
+        ), "EI projection reader did not persist the expanded contract version");
+        await(() -> mongoTemplate.exists(
+                Query.query(Criteria.where("_id").is(event.eventId())),
+                MlPredictionEvidenceProjection.class
+        ), "exact ML evidence reader did not accept the expanded event");
+        assertThat(mongoTemplate.findById(event.eventId(), EngineIntelligencePendingProjection.class)).isNull();
+        assertThat(countRecords(EI_DLT, event.transactionId())).isZero();
+
+        awaitCommittedOffset(
+                "authoritative-scoring.ei-pending." + SUFFIX,
+                new TopicPartition(firstDelivery.topic(), firstDelivery.partition()),
+                firstDelivery.offset() + 1L
+        );
+        awaitCommittedOffset(EI_SOURCE_GROUP,
+                new TopicPartition(firstDelivery.topic(), firstDelivery.partition()), firstDelivery.offset() + 1L);
+        awaitCommittedOffset("ml-evidence.ei-pending." + SUFFIX,
+                new TopicPartition(firstDelivery.topic(), firstDelivery.partition()), firstDelivery.offset() + 1L);
+
+        EngineIntelligenceProjection projection = mongoTemplate.findById(
+                event.transactionId(),
+                EngineIntelligenceProjection.class
+        );
+        assertThat(projection.getSourceEventId()).isEqualTo(event.eventId());
+        assertThat(projection.getSourceEventFingerprint())
+                .isEqualTo(com.frauddetection.alert.persistence.ScoringOccurrenceFingerprint.from(event));
+        assertThat(projection.getContractVersion()).isEqualTo(3);
+        assertThat(mongoTemplate.findById(event.eventId(), MlPredictionEvidenceProjection.class).hasEvidence())
+                .isTrue();
+
+        Map<String, Long> baselineCountsBeforeDuplicate = baselineCollectionCounts();
+        Document mlEvidenceBeforeDuplicate = mongoTemplate.getCollection("ml_prediction_evidence_projections")
+                .find(new Document("_id", event.eventId()))
+                .first();
+        RecordMetadata duplicateDelivery = send(event);
+        awaitCommittedOffset(
+                "authoritative-scoring.ei-pending." + SUFFIX,
+                new TopicPartition(duplicateDelivery.topic(), duplicateDelivery.partition()),
+                duplicateDelivery.offset() + 1L
+        );
+        awaitCommittedOffset(EI_SOURCE_GROUP,
+                new TopicPartition(duplicateDelivery.topic(), duplicateDelivery.partition()), duplicateDelivery.offset() + 1L);
+        awaitCommittedOffset("ml-evidence.ei-pending." + SUFFIX,
+                new TopicPartition(duplicateDelivery.topic(), duplicateDelivery.partition()), duplicateDelivery.offset() + 1L);
+
+        assertThat(baselineCollectionCounts()).isEqualTo(baselineCountsBeforeDuplicate);
+        assertThat(mongoTemplate.findById(event.transactionId(), ScoredTransactionDocument.class))
+                .satisfies(stored -> {
+                    assertThat(stored.getSourceEventId()).isEqualTo(event.eventId());
+                    assertThat(stored.getSourceEventFingerprint())
+                            .isEqualTo(com.frauddetection.alert.persistence.ScoringOccurrenceFingerprint.from(event));
+                });
+        AlertDocument storedAlert = mongoTemplate.findOne(
+                Query.query(Criteria.where("transactionId").is(event.transactionId())),
+                AlertDocument.class
+        );
+        assertThat(storedAlert).isNotNull();
+        assertThat(storedAlert.getSourceEventId()).isEqualTo(event.eventId());
+        assertThat(mongoTemplate.getCollection("ml_prediction_evidence_projections")
+                .find(new Document("_id", event.eventId())).first()).isEqualTo(mlEvidenceBeforeDuplicate);
+        assertThat(mongoTemplate.count(
+                Query.query(Criteria.where("_id").is(event.transactionId())),
+                EngineIntelligenceProjection.class
+        )).isEqualTo(1L);
+        assertThat(mongoTemplate.count(
+                Query.query(Criteria.where("_id").is(event.eventId())),
+                MlPredictionEvidenceProjection.class
+        )).isEqualTo(1L);
+        assertThat(countRecords(EI_DLT, event.transactionId())).isZero();
+    }
+
+    @Test
     void durableDeferralSurvivesWorkerRestartUntilBaselineBecomesAuthoritative() throws Exception {
         Instant occurrenceCreatedAt = Instant.parse("2026-10-04T19:10:00.000000100Z");
-        TransactionScoredEvent event = event(
+        TransactionScoredEvent event = expandedEvent(
                 "engine-intelligence-pending-precision-event",
                 "engine-intelligence-pending-precision-transaction",
                 "engine-intelligence-pending-precision-correlation",
                 occurrenceCreatedAt
         );
+        EngineIntelligenceSummary expandedSummary = event.engineIntelligence();
+        MlPredictionEvidence exactMlEvidence = event.mlPredictionEvidence();
         mongoTemplate.remove(Query.query(Criteria.where("_id").is(event.eventId())),
                 EngineIntelligencePendingProjection.class);
         mongoTemplate.remove(Query.query(Criteria.where("_id").is(event.transactionId())),
@@ -223,6 +333,10 @@ class EngineIntelligencePendingProjectionReliabilityIntegrationTest {
                     Query.query(Criteria.where("_id").is(event.eventId())),
                     EngineIntelligencePendingProjection.class
             ), "EI consumer did not durably hand off the pending projection");
+            await(() -> mongoTemplate.exists(
+                    Query.query(Criteria.where("_id").is(event.eventId())),
+                    MlPredictionEvidenceProjection.class
+            ), "ML evidence consumer did not persist the exact evidence");
             awaitCommittedOffset(
                     "engine-intelligence.ei-pending." + SUFFIX,
                     new TopicPartition(sourceRecord.topic(), sourceRecord.partition()),
@@ -243,6 +357,23 @@ class EngineIntelligencePendingProjectionReliabilityIntegrationTest {
             assertThat(deferred.getSourceEventCreatedAtEpochSecond())
                     .isEqualTo(occurrenceCreatedAt.getEpochSecond());
             assertThat(deferred.getSourceEventCreatedAtNano()).isEqualTo(occurrenceCreatedAt.getNano());
+            assertThat(deferred.getEngineIntelligence()).isEqualTo(expandedSummary);
+            assertThat(deferred.getEngineIntelligence().contractVersion()).isEqualTo(3);
+
+            MlPredictionEvidenceProjection evidenceProjection = mongoTemplate.findById(
+                    event.eventId(),
+                    MlPredictionEvidenceProjection.class
+            );
+            assertThat(evidenceProjection).isNotNull();
+            assertThat(evidenceProjection.hasEvidence()).isTrue();
+            assertThat(evidenceProjection.getMlScore()).isEqualTo(exactMlEvidence.mlScore());
+            assertThat(evidenceProjection.getMlRiskLevel()).isEqualTo(exactMlEvidence.mlRiskLevel());
+            assertThat(evidenceProjection.getModelName()).isEqualTo(exactMlEvidence.modelName());
+            assertThat(evidenceProjection.getModelVersion()).isEqualTo(exactMlEvidence.modelVersion());
+            assertThat(evidenceProjection.getFeatureContractVersion()).isEqualTo(exactMlEvidence.featureContractVersion());
+            assertThat(evidenceProjection.getModelArtifactSha256()).isEqualTo(exactMlEvidence.modelArtifactSha256());
+            assertThat(evidenceProjection.getSourceExecutionTimestamp())
+                    .isEqualTo(exactMlEvidence.sourceExecutionTimestamp());
 
             baseline.resume();
             await(() -> mongoTemplate.exists(
@@ -259,6 +390,14 @@ class EngineIntelligencePendingProjectionReliabilityIntegrationTest {
                     )),
                     EngineIntelligenceProjection.class
             ), "restarted EI worker did not project the authoritative occurrence");
+
+            EngineIntelligenceProjection committed = mongoTemplate.findById(
+                    event.transactionId(),
+                    EngineIntelligenceProjection.class
+            );
+            assertThat(committed.getContractVersion()).isEqualTo(3);
+            assertThat(committed.getEngines()).extracting(EngineIntelligenceEngineProjection::engineId)
+                    .containsExactly("rules.primary", "ml.python.primary", "merchant.primary", "graph.primary");
 
             assertThat(mongoTemplate.findById(event.eventId(), EngineIntelligencePendingProjection.class)).isNull();
             assertThat(mongoTemplate.count(
@@ -414,6 +553,20 @@ class EngineIntelligencePendingProjectionReliabilityIntegrationTest {
         );
     }
 
+    private Map<String, Long> baselineCollectionCounts() {
+        return Map.of(
+                "scored_transactions", mongoTemplate.getCollection("scored_transactions").countDocuments(),
+                "alerts", mongoTemplate.getCollection("alerts").countDocuments(),
+                "fraud_cases", mongoTemplate.getCollection("fraud_cases").countDocuments(),
+                "suspicious_transactions", mongoTemplate.getCollection("suspicious_transactions").countDocuments(),
+                "fraud_alert_outbox_records", mongoTemplate.getCollection("fraud_alert_outbox_records").countDocuments(),
+                "ml_prediction_evidence_projections",
+                mongoTemplate.getCollection("ml_prediction_evidence_projections").countDocuments(),
+                "fraud_feedback_records", mongoTemplate.getCollection("fraud_feedback_records").countDocuments(),
+                "engine_intelligence_feedback", mongoTemplate.getCollection("engine_intelligence_feedback").countDocuments()
+        );
+    }
+
     private List<String> documents(String collection) {
         List<Document> documents = mongoTemplate.getCollection(collection)
                 .find()
@@ -430,8 +583,47 @@ class EngineIntelligencePendingProjectionReliabilityIntegrationTest {
             String correlationId,
             Instant createdAt
     ) {
+        return event(
+                eventId,
+                transactionId,
+                correlationId,
+                createdAt,
+                EngineIntelligenceProjectionTestFixtures.minimalSummary(),
+                null
+        );
+    }
+
+    private TransactionScoredEvent expandedEvent(
+            String eventId,
+            String transactionId,
+            String correlationId,
+            Instant createdAt
+    ) throws Exception {
+        EngineIntelligenceSummary summary = expandedSummary("merchant_graph_candidates.json");
+        MlPredictionEvidence evidence = new MlPredictionEvidence(
+                0.18d,
+                RiskLevel.LOW,
+                new MlModelIdentity(
+                        "python-logistic-fraud-model",
+                        "2026-06-18",
+                        "feature-contract-2026-06"
+                ),
+                "c".repeat(64),
+                summary.generatedAt()
+        );
+        return event(eventId, transactionId, correlationId, createdAt, summary, evidence);
+    }
+
+    private TransactionScoredEvent event(
+            String eventId,
+            String transactionId,
+            String correlationId,
+            Instant createdAt,
+            EngineIntelligenceSummary summary,
+            MlPredictionEvidence evidence
+    ) {
         TransactionScoredEvent source = EngineIntelligenceProjectionTestFixtures.event(
-                EngineIntelligenceProjectionTestFixtures.minimalSummary()
+                summary
         );
         return new TransactionScoredEvent(
                 eventId,
@@ -457,11 +649,31 @@ class EngineIntelligencePendingProjectionReliabilityIntegrationTest {
                 source.featureSnapshot(),
                 source.alertRecommended(),
                 source.scoringEvidence(),
-                source.engineIntelligence(),
-                source.mlPredictionEvidence(),
-                source.mlPredictionEvidenceOmissionReason(),
+                summary,
+                evidence,
+                evidence == null ? source.mlPredictionEvidenceOmissionReason() : null,
                 source.analystRecommendation()
         );
+    }
+
+    private EngineIntelligenceSummary expandedSummary(String fixtureName) throws Exception {
+        Path current = Path.of(".").toAbsolutePath().normalize();
+        Path fixture = null;
+        for (Path candidate = current; candidate != null; candidate = candidate.getParent()) {
+            Path possible = candidate.resolve(Path.of(
+                    "common-events", "src", "test", "resources", "fixtures", "engine-intelligence",
+                    "expanded", fixtureName
+            ));
+            if (Files.isRegularFile(possible)) {
+                fixture = possible;
+                break;
+            }
+        }
+        if (fixture == null) {
+            throw new IllegalStateException("ENGINE_INTELLIGENCE_EXPANDED_FIXTURE_MISSING");
+        }
+        return tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build()
+                .readValue(Files.readString(fixture), EngineIntelligenceSummary.class);
     }
 
     private FraudCaseDocument baselineFraudCase(TransactionScoredEvent event) {
