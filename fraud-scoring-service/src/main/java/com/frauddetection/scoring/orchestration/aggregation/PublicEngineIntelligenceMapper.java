@@ -80,10 +80,8 @@ public final class PublicEngineIntelligenceMapper {
     }
 
     private EngineIntelligenceEngineResult mapEngineResult(NormalizedFraudEngineResult result) {
-        if (result.status() == FraudEngineStatus.SKIPPED
-                && (result.score() != null || result.riskLevel() != null || !result.reasonCodes().isEmpty()
-                || result.modelIdentity() != null)) {
-            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_SKIPPED_ENGINE_HAS_OBSERVATIONS");
+        if (result.status() == FraudEngineStatus.SKIPPED) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REGISTERED_ENGINE_SKIPPED");
         }
         FraudEngineStatus status = publicStatus(result);
         return new EngineIntelligenceEngineResult(

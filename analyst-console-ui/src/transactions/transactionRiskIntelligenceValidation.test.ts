@@ -910,7 +910,7 @@ function sharedInvalidEngineIntelligenceResponseCases() {
 }
 
 function timestampCases() {
-  return publicApiFixture("canonical-utc-timestamp-cases.json").cases;
+  return publicApiFixture("engine-intelligence-generated-at-cases.json").cases;
 }
 
 function stringBoundaryCases() {

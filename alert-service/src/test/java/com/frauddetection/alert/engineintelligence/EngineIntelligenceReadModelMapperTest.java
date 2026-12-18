@@ -130,7 +130,7 @@ class EngineIntelligenceReadModelMapperTest {
                 .filteredOn(engine -> engine.engineId().equals("ml.python.primary"))
                 .singleElement()
                 .satisfies(engine -> assertThat(engine.modelIdentity().featureContractVersion())
-                        .isEqualTo("2026-05-30.feature-contract.v1"));
+                        .isEqualTo("feature-contract-v2"));
     }
 
     @Test
@@ -343,39 +343,15 @@ class EngineIntelligenceReadModelMapperTest {
     }
 
     private EngineIntelligenceProjection projectionWithStatus(FraudEngineStatus status) {
-        Instant now = EngineIntelligenceProjectionTestFixtures.GENERATED_AT;
-        return new EngineIntelligenceProjection(
-                "txn-fdp96-operational",
-                EngineIntelligenceProjectionTestFixtures.occurrence(),
-                now,
-                EngineIntelligenceComparisonType.RULES_VS_ML,
-                List.of("rules.primary", "ml.python.primary"),
-                EngineIntelligenceAgreementStatus.PARTIAL,
-                EngineIntelligenceRiskMismatchStatus.NOT_COMPARABLE,
-                EngineIntelligenceScoreDeltaBucket.UNAVAILABLE,
-                List.of(
-                        new EngineIntelligenceEngineProjection(
-                                "rules.primary",
-                                FraudEngineType.RULES,
-                                FraudEngineStatus.AVAILABLE,
-                                com.frauddetection.common.events.enums.RiskLevel.HIGH,
-                                EngineIntelligenceScoreBucket.HIGH,
-                                List.of("HIGH_VELOCITY")
-                        ),
-                        new EngineIntelligenceEngineProjection(
-                                "ml.python.primary",
-                                FraudEngineType.ML_MODEL,
-                                status,
-                                null,
-                                EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of("ML_MODEL_TIMEOUT")
-                        )
-                ),
-                List.of(),
-                List.of(),
-                now,
-                now
-        );
+        return new EngineIntelligenceProjectionMapper(new EngineIntelligenceProjectionPolicy())
+                .map(
+                        "txn-fdp96-operational",
+                        EngineIntelligenceProjectionTestFixtures.occurrence(),
+                        EngineIntelligenceProjectionTestFixtures.mlOperationalSummary(status),
+                        null
+                )
+                .projection()
+                .orElseThrow();
     }
 
     private EngineIntelligenceProjection projectionWithEngine(

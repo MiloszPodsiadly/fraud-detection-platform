@@ -68,8 +68,6 @@ class TransactionScoredEventListenerEngineIntelligenceToleranceTest {
                         AlertServiceTransactionScoredEventFixtureLoader.minimalEngineIntelligence()),
                 Arguments.of("full-bounded-engine-intelligence",
                         AlertServiceTransactionScoredEventFixtureLoader.fullBoundedEngineIntelligence()),
-                Arguments.of("unknown-nested-engine-intelligence-fields",
-                        AlertServiceTransactionScoredEventFixtureLoader.unknownNestedEngineIntelligenceFields()),
                 Arguments.of("unknown-top-level-field",
                         AlertServiceTransactionScoredEventFixtureLoader.unknownTopLevelField())
         );

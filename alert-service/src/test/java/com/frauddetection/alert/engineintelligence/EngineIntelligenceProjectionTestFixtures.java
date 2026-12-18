@@ -21,6 +21,7 @@ import com.frauddetection.common.events.intelligence.MlModelIdentity;
 import com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissionReason;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -102,6 +103,26 @@ final class EngineIntelligenceProjectionTestFixtures {
                 ),
                 List.of(),
                 List.of()
+        );
+    }
+
+    static EngineIntelligenceSummary mlOperationalSummary(FraudEngineStatus status) {
+        EngineIntelligenceSummary full = fullSummary();
+        List<EngineIntelligenceEngineResult> engines = new ArrayList<>(full.engines());
+        engines.set(1, new EngineIntelligenceEngineResult(
+                "ml.python.primary",
+                FraudEngineType.ML_MODEL,
+                status,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of("ML_MODEL_TIMEOUT")
+        ));
+        return new EngineIntelligenceSummary(
+                full.generatedAt(),
+                engines,
+                full.comparison(),
+                List.of(full.diagnosticSignals().getFirst()),
+                full.warnings()
         );
     }
 

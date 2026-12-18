@@ -2105,6 +2105,7 @@ describe("alertsApi auth headers", () => {
 
   it("parses both six-engine examples from the shared contract corpus", async () => {
     const corpus = sharedEngineIntelligenceFixture("engine_intelligence_contract_corpus.json");
+    expect(corpus.canonicalSummaryCases).toHaveLength(2);
     const fetchMock = vi.spyOn(globalThis, "fetch");
 
     for (const fixtureCase of corpus.canonicalSummaryCases) {
@@ -2166,6 +2167,7 @@ describe("alertsApi auth headers", () => {
 
   it("rejects all legacy summary examples from the shared cross-layer corpus", async () => {
     const corpus = sharedEngineIntelligenceFixture("engine_intelligence_contract_corpus.json");
+    expect(corpus.legacyRejectedFixtures).toHaveLength(7);
     const fetchMock = vi.spyOn(globalThis, "fetch");
 
     for (const fixture of corpus.legacyRejectedFixtures) {

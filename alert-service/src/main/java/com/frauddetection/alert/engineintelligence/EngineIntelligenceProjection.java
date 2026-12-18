@@ -48,7 +48,8 @@ public class EngineIntelligenceProjection {
             Long sourceEventCreatedAtEpochSecond,
             Integer sourceEventCreatedAtNano,
             String sourceEventFingerprint,
-            @Value("#root.contractVersion") Integer legacyContractVersion,
+            @Value("#root.containsKey('contractVersion') || #root.containsKey('engineIntelligenceContractVersion')")
+            boolean legacyContractVersionPresent,
             Instant generatedAt,
             EngineIntelligenceComparisonType comparisonType,
             List<String> comparedEngineIds,
@@ -61,7 +62,7 @@ public class EngineIntelligenceProjection {
             Instant createdAt,
             Instant updatedAt
     ) {
-        if (legacyContractVersion != null) {
+        if (legacyContractVersionPresent) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_MONGO_LEGACY_VERSION_FIELD_UNSUPPORTED");
         }
         ScoringOccurrenceOwnership ownership = ScoringOccurrenceOwnership.fromPersistedIdentity(
@@ -115,7 +116,7 @@ public class EngineIntelligenceProjection {
                 requiredOwnership(ownership).sourceEventCreatedAt().getEpochSecond(),
                 requiredOwnership(ownership).sourceEventCreatedAt().getNano(),
                 requiredOwnership(ownership).sourceEventFingerprint(),
-                null,
+                false,
                 generatedAt,
                 comparisonType,
                 comparedEngineIds,

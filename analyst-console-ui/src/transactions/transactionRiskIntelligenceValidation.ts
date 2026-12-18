@@ -360,7 +360,7 @@ function safeString(value: unknown, maxLength = engineIntelligenceContract.MAX_P
 }
 
 function parseableDateString(value: unknown): value is import("../governance/canonicalUtcTimestamp.js").CanonicalUtcTimestamp {
-  return engineIntelligenceContract.isCanonicalUtcTimestamp(value);
+  return engineIntelligenceContract.isCanonicalEngineIntelligenceTimestamp(value);
 }
 
 function validOptionalTimestamp(value: unknown): value is string | null | undefined {

@@ -300,18 +300,18 @@ class PublicEngineIntelligenceMapperTest {
     }
 
     @Test
-    void mapsRegisteredSkippedEngineOnlyWithNotEvaluatedSemantics() {
-        var summary = mapper.map(resultWithNormalizedEngine(
-                AggregationTestSupport.normalized("rules.primary", FraudEngineStatus.SKIPPED, null, null)
-        ));
+    void rejectsRegisteredRulesResultWithSkippedStatusEvenWhenEmpty() {
+        assertRegisteredSkippedEngineRejected("rules.primary");
+    }
 
-        EngineIntelligenceEngineResult skipped = summary.engines().getFirst();
-        assertThat(skipped.status()).isEqualTo(FraudEngineStatus.SKIPPED);
-        assertThat(skipped.riskLevel()).isNull();
-        assertThat(skipped.scoreBucket()).isEqualTo(EngineIntelligenceScoreBucket.UNAVAILABLE);
-        assertThat(skipped.reasonCodes()).isEmpty();
-        assertThat(skipped.modelIdentity()).isNull();
-        assertThat(summary.diagnosticSignals()).noneMatch(signal -> signal.engineId().equals("rules.primary"));
+    @Test
+    void rejectsRegisteredMlResultWithSkippedStatusEvenWhenEmpty() {
+        assertRegisteredSkippedEngineRejected("ml.python.primary");
+    }
+
+    @Test
+    void rejectsRegisteredOptionalResultWithSkippedStatusEvenWhenEmpty() {
+        assertRegisteredSkippedEngineRejected("velocity.primary");
     }
 
     @Test
@@ -527,6 +527,16 @@ class PublicEngineIntelligenceMapperTest {
                 List.of(),
                 AggregationTestSupport.GENERATED_AT
         );
+    }
+
+    private void assertRegisteredSkippedEngineRejected(String engineId) {
+        FraudEngineAggregationResult result = resultWithNormalizedEngine(
+                AggregationTestSupport.normalized(engineId, FraudEngineStatus.SKIPPED, null, null)
+        );
+
+        assertThatThrownBy(() -> mapper.map(result))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("ENGINE_INTELLIGENCE_REGISTERED_ENGINE_SKIPPED");
     }
 
     private void assertMappedEngineRiskLevelIsNull(FraudEngineStatus status, RiskLevel riskLevel) {

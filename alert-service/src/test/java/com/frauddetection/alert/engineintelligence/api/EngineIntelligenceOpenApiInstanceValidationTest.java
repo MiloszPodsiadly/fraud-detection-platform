@@ -52,6 +52,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -111,6 +112,41 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
     void instanceValidationAcceptsCanonicalSixEngineResponseAndCandidateDiagnostics() {
         assertValid("EngineIntelligenceResponse", canonicalResponse());
         assertValid("EngineIntelligenceResponse", candidateResponse());
+    }
+
+    @Test
+    void openApiAndRuntimeSemanticsMatchTheSharedCandidateCoherenceMatrix() throws Exception {
+        Map<String, Object> matrix = objectMapper.readValue(
+                sharedEngineIntelligenceFixturePath("engine_intelligence_candidate_coherence_matrix.json").toFile(),
+                new TypeReference<>() { }
+        );
+        List<Map<String, Object>> validCases = list(matrix.get("validCases"));
+        List<Map<String, Object>> invalidCases = list(matrix.get("invalidCases"));
+        assertThat(validCases).hasSize(15);
+        assertThat(invalidCases).hasSize(25);
+        assertThat(validCases.size()).isEqualTo(matrix.get("expectedValidCaseCount"));
+        assertThat(invalidCases.size()).isEqualTo(matrix.get("expectedInvalidCaseCount"));
+
+        int accepted = 0;
+        for (Map<String, Object> candidateCase : validCases) {
+            Map<String, Object> responseCase = candidateResponseCase(candidateCase, matrix);
+            assertThat(validate("EngineIntelligenceResponse", responseCase))
+                    .as(candidateCase.get("caseId").toString()).isEmpty();
+            assertThat(validate("EngineIntelligenceReadModel", candidateReadModelCase(candidateCase, matrix)))
+                    .as(candidateCase.get("caseId").toString()).isEmpty();
+            accepted++;
+        }
+        assertThat(accepted).isEqualTo(15);
+
+        int rejected = 0;
+        for (Map<String, Object> candidateCase : invalidCases) {
+            assertThat(validate("EngineIntelligenceResponse", candidateResponseCase(candidateCase, matrix)))
+                    .as(candidateCase.get("caseId").toString()).isNotEmpty();
+            assertThat(validate("EngineIntelligenceReadModel", candidateReadModelCase(candidateCase, matrix)))
+                    .as(candidateCase.get("caseId").toString()).isNotEmpty();
+            rejected++;
+        }
+        assertThat(rejected).isEqualTo(25);
     }
 
     @Test
@@ -193,16 +229,41 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
 
     @Test
     void instanceValidationUsesSharedTimestampMatrix() throws Exception {
-        for (Map<String, Object> timestampCase : publicApiFixture("canonical-utc-timestamp-cases.json")) {
+        List<Map<String, Object>> timestampCases = publicApiFixture("engine-intelligence-generated-at-cases.json");
+        assertThat(timestampCases).hasSize(27);
+        for (Map<String, Object> timestampCase : timestampCases) {
             String caseId = timestampCase.get("caseId").toString();
             boolean valid = Boolean.TRUE.equals(timestampCase.get("valid"));
             Object value = timestampCase.get("value");
             List<String> errors = validate("EngineIntelligenceResponse", mutate(canonicalResponse(), instance -> instance.put("generatedAt", value)));
+            List<String> readModelErrors = validate(
+                    "EngineIntelligenceReadModel",
+                    mutate(canonicalReadModel(), instance -> instance.put("generatedAt", value))
+            );
 
             assertThat(errors.isEmpty())
                     .as(caseId)
                     .isEqualTo(valid);
+            assertThat(readModelErrors.isEmpty())
+                    .as("read model %s", caseId)
+                    .isEqualTo(valid);
         }
+        assertThat(timestampCases.stream().filter(timestampCase -> Boolean.TRUE.equals(timestampCase.get("valid"))))
+                .hasSize(10);
+        assertThat(timestampCases.stream().filter(timestampCase -> Boolean.FALSE.equals(timestampCase.get("valid"))))
+                .hasSize(17);
+    }
+
+    @Test
+    void actualApiResponseSerializationPreservesCanonicalNanosecondGeneratedAt() throws Exception {
+        EngineIntelligenceResponse response = canonicalResponseAt(Instant.parse("2026-12-17T20:20:00.123456789Z"));
+        String encoded = objectMapper.writeValueAsString(response);
+        var serialized = objectMapper.readTree(encoded);
+
+        assertThat(serialized.path("generatedAt").textValue()).isEqualTo("2026-12-17T20:20:00.123456789Z");
+        assertThat(validate("EngineIntelligenceResponse", serialized)).isEmpty();
+        assertThat(objectMapper.readValue(encoded, EngineIntelligenceResponse.class).generatedAt())
+                .isEqualTo(response.generatedAt());
     }
 
     @Test
@@ -249,6 +310,86 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
 
     private void assertInvalid(String schemaName, Object instance) {
         assertThat(validate(schemaName, instance)).isNotEmpty();
+    }
+
+    private Map<String, Object> candidateResponseCase(
+            Map<String, Object> candidateCase,
+            Map<String, Object> matrix
+    ) throws Exception {
+        String baseFixture = matrix.get("baseFixture").toString();
+        Map<String, Object> response = objectMapper.readValue(
+                sharedEngineIntelligenceFixturePath(baseFixture).toFile(), new TypeReference<>() { });
+        List<Map<String, Object>> responseEngines = engines(response);
+        response.putIfAbsent("warnings", List.of());
+        String engineId = candidateCase.get("engineId").toString();
+        Map<String, Object> candidate = responseEngines.stream()
+                .filter(engine -> engineId.equals(engine.get("engineId"))).findFirst().orElseThrow();
+        candidate.put("status", apiCandidateStatus(candidateCase.get("status").toString()));
+        candidate.put("reasonCodes", new ArrayList<>(list(candidateCase.get("reasonCodes"))));
+        Map<String, Object> engineOverrides = map(candidateCase.get("engineOverrides"));
+        if (engineOverrides != null) candidate.putAll(engineOverrides);
+        for (Map<String, Object> engine : responseEngines) {
+            if ("SKIPPED".equals(engine.get("status"))) engine.put("status", "NOT_APPLICABLE");
+        }
+
+        List<Object> diagnosticSignals = list(response.get("diagnosticSignals"));
+        diagnosticSignals.removeIf(signal -> engineId.equals(map(signal).get("engineId")));
+        Map<String, Object> signalOverrides = map(candidateCase.get("signalOverrides"));
+        for (Object reason : list(candidateCase.get("diagnosticReasonCodes"))) {
+            String reasonCode = reason.toString();
+            Map<String, Object> signal = new LinkedHashMap<>();
+            signal.put("engineId", engineId);
+            signal.put("engineType", candidate.get("engineType"));
+            signal.put("engineStatus", signalOverrides != null && signalOverrides.containsKey("engineStatus")
+                    ? signalOverrides.get("engineStatus") : apiCandidateStatus(candidateCase.get("status").toString()));
+            signal.put("signalCategory", signalOverrides != null && signalOverrides.containsKey("signalCategory")
+                    ? signalOverrides.get("signalCategory") : "DIAGNOSTIC_SIGNAL");
+            signal.put("riskLevel", signalOverrides == null ? null : signalOverrides.get("riskLevel"));
+            signal.put("scoreBucket", signalOverrides != null && signalOverrides.containsKey("scoreBucket")
+                    ? signalOverrides.get("scoreBucket") : "UNAVAILABLE");
+            signal.put("reasonCode", reasonCode);
+            diagnosticSignals.add(signal);
+        }
+        response.put("status", deriveResponseStatus(responseEngines.stream().collect(
+                java.util.stream.Collectors.toMap(engine -> engine.get("engineId").toString(), engine -> engine,
+                        (first, ignored) -> first, LinkedHashMap::new)), list(response.get("warnings"))));
+        return response;
+    }
+
+    private String apiCandidateStatus(String status) {
+        return "SKIPPED".equals(status) ? "NOT_APPLICABLE" : status;
+    }
+
+    private Map<String, Object> candidateReadModelCase(
+            Map<String, Object> candidateCase,
+            Map<String, Object> matrix
+    ) throws Exception {
+        Map<String, Object> response = candidateResponseCase(candidateCase, matrix);
+        Map<String, Object> readModel = new LinkedHashMap<>();
+        readModel.put("transactionId", "txn-candidate-coherence");
+        readModel.put("available", true);
+        readModel.put("generatedAt", response.get("generatedAt"));
+        readModel.put("comparison", response.get("comparison"));
+        List<Map<String, Object>> engines = new ArrayList<>();
+        for (Map<String, Object> source : this.engines(response)) {
+            Map<String, Object> engine = new LinkedHashMap<>(source);
+            if ("NOT_APPLICABLE".equals(engine.get("status"))) engine.put("status", "SKIPPED");
+            if (engine.get("riskLevel") == null) engine.remove("riskLevel");
+            engines.add(engine);
+        }
+        readModel.put("engines", engines);
+        readModel.put("engineCount", engines.size());
+        List<Map<String, Object>> diagnosticSignals = new ArrayList<>();
+        for (Object value : list(response.get("diagnosticSignals"))) {
+            Map<String, Object> signal = new LinkedHashMap<>(map(value));
+            if (signal.get("riskLevel") == null) signal.remove("riskLevel");
+            diagnosticSignals.add(signal);
+        }
+        readModel.put("diagnosticSignals", diagnosticSignals);
+        readModel.put("diagnosticSignalCount", diagnosticSignals.size());
+        readModel.put("warnings", response.get("warnings"));
+        readModel.put("warningCount", list(response.get("warnings")).size());
+        return readModel;
     }
 
     private List<String> validate(String schemaName, Object instance) {
@@ -299,6 +440,7 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                 || !enginesById.keySet().equals(FraudEngineIdentityContract.definition().engineTypes().keySet())) {
             errors.add("read model rows must contain the exact canonical engine inventory");
         }
+        validateCandidateStatusSemantics(enginesById, errors);
         List<Object> diagnosticSignals = list(instance.get("diagnosticSignals"));
         if (!Integer.valueOf(diagnosticSignals.size()).equals(instance.get("diagnosticSignalCount"))) {
             errors.add("read model diagnostic signal count must match its rows");
@@ -312,6 +454,14 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                     || signal.get("riskLevel") != null
                     || !"UNAVAILABLE".equals(signal.get("scoreBucket")))) {
                 errors.add("candidate read model signals must remain diagnostic and uncalibrated");
+            }
+            Map<String, Object> engine = enginesById.get(engineId);
+            if (engine == null || !Objects.equals(signal.get("engineType"), engine.get("engineType"))
+                    || !Objects.equals(signal.get("engineStatus"), engine.get("status"))) {
+                errors.add("candidate read model signal identity and status must match its parent engine");
+            }
+            if (engine == null || !list(engine.get("reasonCodes")).contains(signal.get("reasonCode"))) {
+                errors.add("candidate read model signal reason must belong to its parent engine");
             }
         }
         return errors;
@@ -343,6 +493,14 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                 List.of(signalResponse("rules.primary", FraudEngineType.RULES, EngineIntelligenceEngineStatusResponse.AVAILABLE,
                         EngineIntelligenceSignalCategory.FRAUD_SIGNAL, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW, "HIGH_VELOCITY")),
                 List.of()
+        );
+    }
+
+    private EngineIntelligenceResponse canonicalResponseAt(Instant generatedAt) {
+        EngineIntelligenceResponse response = canonicalResponse();
+        return new EngineIntelligenceResponse(
+                response.status(), generatedAt, response.comparison(), response.engines(),
+                response.diagnosticSignals(), response.warnings()
         );
     }
 
@@ -731,12 +889,20 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
         Map<String, Object> merchant = enginesById.get("merchant.primary");
         if (merchant != null) {
             List<Object> reasons = list(merchant.get("reasonCodes"));
-            boolean informative = reasons.contains("MERCHANT_FIRST_OBSERVED_IN_WINDOW")
-                    || reasons.contains("MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW");
-            boolean degraded = "DEGRADED".equals(merchant.get("status"));
-            if (degraded != informative
-                    || (reasons.contains("MERCHANT_SCORE_NOT_CALIBRATED") && !degraded)
-                    || (degraded && reasons.contains("MERCHANT_SIGNALS_UNAVAILABLE"))) {
+            boolean firstObserved = reasons.contains("MERCHANT_FIRST_OBSERVED_IN_WINDOW");
+            boolean previouslyObserved = reasons.contains("MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW");
+            boolean informative = firstObserved || previouslyObserved;
+            boolean signalsUnavailable = reasons.contains("MERCHANT_SIGNALS_UNAVAILABLE");
+            boolean scoreNotCalibrated = reasons.contains("MERCHANT_SCORE_NOT_CALIBRATED");
+            boolean coherent = ("NOT_APPLICABLE".equals(merchant.get("status"))
+                    || "SKIPPED".equals(merchant.get("status")))
+                    ? reasons.isEmpty()
+                    : "DEGRADED".equals(merchant.get("status"))
+                    ? firstObserved != previouslyObserved && !signalsUnavailable
+                            && reasons.size() == (scoreNotCalibrated ? 2 : 1)
+                    : "UNAVAILABLE".equals(merchant.get("status"))
+                            && !informative && !scoreNotCalibrated && signalsUnavailable && reasons.size() == 1;
+            if (!coherent) {
                 errors.add("Merchant candidate status must match its bounded observation reasons");
             }
         }
@@ -745,8 +911,14 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
             List<Object> reasons = list(graph.get("reasonCodes"));
             boolean observed = reasons.contains("GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED");
             boolean notCalibrated = reasons.contains("GRAPH_SIGNAL_NOT_CALIBRATED");
-            boolean degraded = "DEGRADED".equals(graph.get("status"));
-            if (degraded != observed || observed != notCalibrated) {
+            boolean coherent = ("NOT_APPLICABLE".equals(graph.get("status"))
+                    || "SKIPPED".equals(graph.get("status")))
+                    ? reasons.isEmpty()
+                    : "DEGRADED".equals(graph.get("status"))
+                    ? observed && notCalibrated && reasons.size() == 2
+                    : "UNAVAILABLE".equals(graph.get("status"))
+                            && !observed && !notCalibrated && reasons.size() == 1;
+            if (!coherent) {
                 errors.add("Graph candidate status must match its bounded observation reasons");
             }
         }

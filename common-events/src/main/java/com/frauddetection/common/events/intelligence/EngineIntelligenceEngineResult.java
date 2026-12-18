@@ -108,19 +108,29 @@ public final class EngineIntelligenceEngineResult {
 
     private void requireCandidateReasonStatusCoherence() {
         if (FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)) {
-            boolean informative = reasonCodes.contains("MERCHANT_FIRST_OBSERVED_IN_WINDOW")
-                    || reasonCodes.contains("MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW");
-            if ((status == FraudEngineStatus.DEGRADED) != informative
-                    || (reasonCodes.contains("MERCHANT_SCORE_NOT_CALIBRATED")
-                    && status != FraudEngineStatus.DEGRADED)
-                    || (status == FraudEngineStatus.DEGRADED && reasonCodes.contains("MERCHANT_SIGNALS_UNAVAILABLE"))) {
+            boolean firstObserved = reasonCodes.contains("MERCHANT_FIRST_OBSERVED_IN_WINDOW");
+            boolean previouslyObserved = reasonCodes.contains("MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW");
+            boolean informative = firstObserved || previouslyObserved;
+            boolean signalsUnavailable = reasonCodes.contains("MERCHANT_SIGNALS_UNAVAILABLE");
+            boolean scoreNotCalibrated = reasonCodes.contains("MERCHANT_SCORE_NOT_CALIBRATED");
+            boolean coherent = status == FraudEngineStatus.DEGRADED
+                    ? firstObserved != previouslyObserved && !signalsUnavailable
+                            && reasonCodes.size() == (scoreNotCalibrated ? 2 : 1)
+                    : status == FraudEngineStatus.UNAVAILABLE
+                            && !informative && !scoreNotCalibrated && signalsUnavailable
+                            && reasonCodes.size() == 1;
+            if (!coherent) {
                 throw new IllegalArgumentException("ENGINE_INTELLIGENCE_CANDIDATE_REASON_STATUS_INCONSISTENT");
             }
         }
         if (FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId)) {
             boolean observed = reasonCodes.contains("GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED");
             boolean notCalibrated = reasonCodes.contains("GRAPH_SIGNAL_NOT_CALIBRATED");
-            if ((status == FraudEngineStatus.DEGRADED) != observed || observed != notCalibrated) {
+            boolean coherent = status == FraudEngineStatus.DEGRADED
+                    ? observed && notCalibrated && reasonCodes.size() == 2
+                    : status == FraudEngineStatus.UNAVAILABLE
+                            && !observed && !notCalibrated && reasonCodes.size() == 1;
+            if (!coherent) {
                 throw new IllegalArgumentException("ENGINE_INTELLIGENCE_CANDIDATE_REASON_STATUS_INCONSISTENT");
             }
         }

@@ -159,6 +159,35 @@ export function isCanonicalUtcTimestamp(value: unknown): value is import("../gov
     && instant.getUTCSeconds() === second;
 }
 
+const ENGINE_INTELLIGENCE_UTC_TIMESTAMP_PATTERN = /^(?!0000)(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,9}))?Z$(?![\s\S])/;
+
+/** Engine Intelligence uses the exact UTC spelling produced by Java Instant.toString(). */
+export function isCanonicalEngineIntelligenceTimestamp(value: unknown): value is import("../governance/canonicalUtcTimestamp.js").CanonicalUtcTimestamp {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const match = ENGINE_INTELLIGENCE_UTC_TIMESTAMP_PATTERN.exec(value);
+  if (!match || match[0] !== value) {
+    return false;
+  }
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, fraction = ""] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+    return false;
+  }
+  return fraction === "" || ([3, 6, 9].includes(fraction.length)
+    && (fraction.length === 3 ? fraction !== "000" : !fraction.endsWith("000")));
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
 /** @param {unknown} value @returns {value is import("./engineIntelligenceContractTypes.js").EngineComparison} */
 export function isComparisonShape(value: unknown): value is EngineComparison {
   return isPlainObject(value)
@@ -205,7 +234,7 @@ export function isEngineIntelligenceResponseShape(value: unknown): boolean {
       && Array.isArray(value.warnings)
       && value.warnings.length === 0;
   }
-  return isCanonicalUtcTimestamp(value.generatedAt)
+  return isCanonicalEngineIntelligenceTimestamp(value.generatedAt)
     && isComparisonShape(value.comparison)
     && isBoundedArray(value.engines, MAX_ENGINE_INTELLIGENCE_ENGINES)
     && value.engines.length === MAX_ENGINE_INTELLIGENCE_ENGINES
@@ -498,16 +527,23 @@ function isCandidateSignalOperationallyConsistent(signal: Record<string, unknown
 
 function isCandidateReasonStatusCoherent(engineId: string, status: string, reasonCodes: readonly string[]): boolean {
   if (engineId === "merchant.primary") {
-    const informative = reasonCodes.includes("MERCHANT_FIRST_OBSERVED_IN_WINDOW")
-      || reasonCodes.includes("MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW");
-    return (status === "DEGRADED") === informative
-      && (!reasonCodes.includes("MERCHANT_SCORE_NOT_CALIBRATED") || status === "DEGRADED")
-      && !(status === "DEGRADED" && reasonCodes.includes("MERCHANT_SIGNALS_UNAVAILABLE"));
+    const firstObserved = reasonCodes.includes("MERCHANT_FIRST_OBSERVED_IN_WINDOW");
+    const previouslyObserved = reasonCodes.includes("MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW");
+    const informative = firstObserved || previouslyObserved;
+    const signalsUnavailable = reasonCodes.includes("MERCHANT_SIGNALS_UNAVAILABLE");
+    const scoreNotCalibrated = reasonCodes.includes("MERCHANT_SCORE_NOT_CALIBRATED");
+    return status === "DEGRADED"
+      ? firstObserved !== previouslyObserved && !signalsUnavailable
+        && reasonCodes.length === (scoreNotCalibrated ? 2 : 1)
+      : status === "UNAVAILABLE" && !informative && !scoreNotCalibrated
+        && signalsUnavailable && reasonCodes.length === 1;
   }
   if (engineId === "graph.primary") {
     const observed = reasonCodes.includes("GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED");
     const notCalibrated = reasonCodes.includes("GRAPH_SIGNAL_NOT_CALIBRATED");
-    return (status === "DEGRADED") === observed && observed === notCalibrated;
+    return status === "DEGRADED"
+      ? observed && notCalibrated && reasonCodes.length === 2
+      : status === "UNAVAILABLE" && !observed && !notCalibrated && reasonCodes.length === 1;
   }
   return false;
 }

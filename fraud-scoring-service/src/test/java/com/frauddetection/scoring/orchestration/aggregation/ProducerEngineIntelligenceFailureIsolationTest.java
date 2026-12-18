@@ -2,12 +2,15 @@ package com.frauddetection.scoring.orchestration.aggregation;
 
 import tools.jackson.databind.ObjectMapper;
 import com.frauddetection.common.events.enums.RiskLevel;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
+import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissionReason;
 import com.frauddetection.scoring.domain.FraudScoreResult;
 import com.frauddetection.scoring.domain.FraudScoringRequest;
 import com.frauddetection.scoring.mapper.TransactionScoredEventMapper;
-import com.frauddetection.scoring.orchestration.FraudScoringOrchestrator;
 import com.frauddetection.scoring.orchestration.FraudScoringOrchestrationResult;
+import com.frauddetection.scoring.orchestration.FraudScoringOrchestrationStatus;
+import com.frauddetection.scoring.orchestration.FraudScoringOrchestrator;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -64,6 +67,16 @@ class ProducerEngineIntelligenceFailureIsolationTest {
     }
 
     @Test
+    void registeredSkippedEngineIsOmittedAtTheActualEmissionBoundary() {
+        assertRegisteredEngineFailureIsOmitted(orchestrationWithRegisteredVelocity(true));
+    }
+
+    @Test
+    void missingRegisteredEngineIsOmittedAtTheActualEmissionBoundary() {
+        assertRegisteredEngineFailureIsOmitted(orchestrationWithRegisteredVelocity(false));
+    }
+
+    @Test
     void warningIsBoundedAndDoesNotLogRawException() throws Exception {
         Path source = moduleRoot().resolve(
                 "src/main/java/com/frauddetection/scoring/orchestration/aggregation/EngineIntelligenceEmissionService.java"
@@ -87,6 +100,52 @@ class ProducerEngineIntelligenceFailureIsolationTest {
                 Map.of(),
                 Map.of(),
                 true
+        );
+    }
+
+    private void assertRegisteredEngineFailureIsOmitted(FraudScoringOrchestrationResult orchestration) {
+        FraudScoringOrchestrator orchestrator = mock(FraudScoringOrchestrator.class);
+        when(orchestrator.evaluate(any())).thenReturn(orchestration);
+        FraudEngineAggregationService aggregationService = new FraudEngineAggregationService(
+                FraudEngineAggregationPolicy.defaultInternalPolicy()
+        );
+
+        var emission = service(true, pipeline(
+                orchestrator,
+                aggregationService,
+                new PublicEngineIntelligenceMapper()
+        )).emitIfEnabled(request());
+
+        assertThat(emission.enrichment()).isEmpty();
+        assertThat(emission.omissionReason())
+                .contains(EngineIntelligenceEmissionOmissionReason.UNKNOWN_FAILURE);
+    }
+
+    private FraudScoringOrchestrationResult orchestrationWithRegisteredVelocity(boolean includeSkippedResult) {
+        List<com.frauddetection.common.events.engine.FraudEngineResult> results = includeSkippedResult
+                ? List.of(
+                        AggregationTestSupport.available("rules.primary", 0.8d, RiskLevel.HIGH, "HIGH_VELOCITY"),
+                        AggregationTestSupport.available("ml.python.primary", 0.7d, RiskLevel.HIGH, "MODEL_HIGH_RISK"),
+                        AggregationTestSupport.unavailable(
+                                "velocity.primary",
+                                FraudEngineStatus.SKIPPED,
+                                "OPTIONAL_ENGINE_NOT_EVALUATED"
+                        )
+                )
+                : List.of(
+                        AggregationTestSupport.available("rules.primary", 0.8d, RiskLevel.HIGH, "HIGH_VELOCITY"),
+                        AggregationTestSupport.available("ml.python.primary", 0.7d, RiskLevel.HIGH, "MODEL_HIGH_RISK")
+                );
+        return new FraudScoringOrchestrationResult(
+                FraudScoringOrchestrationStatus.PARTIAL,
+                results,
+                List.of(
+                        FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
+                        FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
+                        FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID
+                ),
+                List.of(),
+                AggregationTestSupport.GENERATED_AT
         );
     }
 

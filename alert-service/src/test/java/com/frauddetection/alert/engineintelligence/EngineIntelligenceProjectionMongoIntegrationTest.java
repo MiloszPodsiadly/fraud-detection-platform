@@ -15,6 +15,11 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.SimpleMongoClientDatabaseFactory;
+import org.springframework.data.mongodb.core.convert.MappingMongoConverter;
+import org.springframework.data.mongodb.core.convert.MongoCustomConversions;
+import org.springframework.data.mongodb.core.convert.NoOpDbRefResolver;
+import org.springframework.data.mongodb.core.mapping.MongoMappingContext;
 import org.springframework.data.mongodb.repository.support.MongoRepositoryFactory;
 import org.testcontainers.containers.MongoDBContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -51,8 +56,19 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
     @BeforeEach
     void setUp() {
         mongoClient = MongoClients.create(MONGO.getReplicaSetUrl());
-        mongoTemplate = new MongoTemplate(mongoClient, "fdp95_engine_intelligence_projection");
+        MongoCustomConversions conversions = new EngineIntelligenceMongoConversionsConfiguration()
+                .engineIntelligenceMongoCustomConversions();
+        MongoMappingContext mappingContext = new MongoMappingContext();
+        mappingContext.setSimpleTypeHolder(conversions.getSimpleTypeHolder());
+        MappingMongoConverter mappingConverter = new MappingMongoConverter(NoOpDbRefResolver.INSTANCE, mappingContext);
+        mappingConverter.setCustomConversions(conversions);
+        mappingConverter.afterPropertiesSet();
+        mongoTemplate = new MongoTemplate(
+                new SimpleMongoClientDatabaseFactory(mongoClient, "fdp95_engine_intelligence_projection"),
+                mappingConverter
+        );
         mongoTemplate.dropCollection(EngineIntelligenceProjection.class);
+        mongoTemplate.dropCollection(EngineIntelligencePendingProjection.class);
         repository = new MongoRepositoryFactory(mongoTemplate)
                 .getRepository(EngineIntelligenceProjectionRepository.class);
     }
@@ -121,6 +137,58 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
         assertThat(readModel.engines()).extracting(engine -> engine.engineId())
                 .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
                         "merchant.primary", "graph.primary");
+    }
+
+    @Test
+    void pendingSummaryIsPersistedAsAnExactVersionlessDocumentAndRoundTrips() {
+        var event = EngineIntelligenceProjectionTestFixtures.event(
+                EngineIntelligenceProjectionTestFixtures.fullSummary()
+        );
+        new EngineIntelligencePendingProjectionService(mongoTemplate, new EngineIntelligenceProjectionPolicy())
+                .defer(event);
+
+        Document pending = mongoTemplate.getCollection("engine_intelligence_pending_projections")
+                .find(new Document("_id", event.eventId())).first();
+        Document summary = pending.get("engineIntelligence", Document.class);
+        assertThat(summary.keySet()).containsExactlyInAnyOrder(
+                "generatedAt", "engines", "comparison", "diagnosticSignals", "warnings"
+        );
+        assertThat(summary).doesNotContainKeys("contractVersion", "engineIntelligenceContractVersion", "_class");
+
+        EngineIntelligencePendingProjection restored = mongoTemplate.findById(
+                event.eventId(), EngineIntelligencePendingProjection.class
+        );
+        assertThat(restored.getEngineIntelligence()).isEqualTo(event.engineIntelligence());
+    }
+
+    @Test
+    void rejectsMalformedEmbeddedSummaryReadFromMongo() {
+        var event = EngineIntelligenceProjectionTestFixtures.event(
+                EngineIntelligenceProjectionTestFixtures.fullSummary()
+        );
+        new EngineIntelligencePendingProjectionService(mongoTemplate, new EngineIntelligenceProjectionPolicy())
+                .defer(event);
+        mongoTemplate.getCollection("engine_intelligence_pending_projections").updateOne(
+                new Document("_id", event.eventId()),
+                new Document("$set", new Document("engineIntelligence.privateEvidence", "unexpected"))
+        );
+
+        Document persisted = mongoTemplate.getCollection("engine_intelligence_pending_projections")
+                .find(new Document("_id", event.eventId())).first();
+        assertThat(persisted.get("engineIntelligence", Document.class)).containsKey("privateEvidence");
+        assertThatThrownBy(() -> mongoTemplate.findById(event.eventId(), EngineIntelligencePendingProjection.class))
+                .hasRootCauseMessage("ENGINE_INTELLIGENCE_UNKNOWN_FIELD");
+    }
+
+    @Test
+    void rejectsFlattenedProjectionWithNullLegacyVersionSelectorReadFromMongo() {
+        projectAndCorruptIdentity(update().set("contractVersion", null));
+
+        Document persisted = storedProjection();
+        assertThat(persisted).containsKey("contractVersion");
+        assertThat(persisted.get("contractVersion")).isNull();
+        assertThatThrownBy(() -> repository.findById("txn-fdp95-001"))
+                .hasRootCauseMessage("ENGINE_INTELLIGENCE_MONGO_LEGACY_VERSION_FIELD_UNSUPPORTED");
     }
 
     @Test

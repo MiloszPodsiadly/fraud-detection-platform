@@ -993,7 +993,7 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
 
   if (
     response.available !== true
-    || !engineIntelligenceContract.isCanonicalUtcTimestamp(response.generatedAt)
+    || !engineIntelligenceContract.isCanonicalEngineIntelligenceTimestamp(response.generatedAt)
     || !Number.isInteger(response.engineCount)
     || response.engineCount !== engineIntelligenceContract.MAX_ENGINE_INTELLIGENCE_ENGINES
     || !Number.isInteger(response.diagnosticSignalCount)

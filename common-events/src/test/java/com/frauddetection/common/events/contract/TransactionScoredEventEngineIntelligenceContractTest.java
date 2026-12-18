@@ -69,6 +69,21 @@ class TransactionScoredEventEngineIntelligenceContractTest {
     }
 
     @Test
+    void canonicalNanosecondGeneratedAtSurvivesActualKafkaSerializationAndStrictReplay() throws Exception {
+        ObjectNode eventJson = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
+        ((ObjectNode) eventJson.get("engineIntelligence")).put("generatedAt", "2026-12-17T20:20:00.123456789Z");
+        TransactionScoredEvent event = read(eventJson.toString());
+
+        byte[] published = new JacksonKafkaSerializer<TransactionScoredEvent>()
+                .serialize("transactions.scored", event);
+        JsonNode publishedJson = objectMapper.readTree(published);
+        assertThat(publishedJson.path("engineIntelligence").path("generatedAt").textValue())
+                .isEqualTo("2026-12-17T20:20:00.123456789Z");
+        TransactionScoredEvent replayed = kafkaDeserializer.deserialize("transactions.scored", published);
+        assertThat(replayed.engineIntelligence()).isEqualTo(event.engineIntelligence());
+    }
+
+    @Test
     void nestedLegacyVersionIsRejectedAndCannotRepairInvalidOuterContract() throws Exception {
         ObjectNode invalidOuter = eventJson(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
         invalidOuter.put("eventContractVersion", 1);

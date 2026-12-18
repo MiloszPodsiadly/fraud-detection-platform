@@ -9,6 +9,7 @@ import {
   ENGINE_REASON_CODES_BY_ID,
   MAX_ENGINE_INTELLIGENCE_ENGINES,
   deriveEngineIntelligenceResponseStatus,
+  isCanonicalEngineIntelligenceTimestamp,
   isCanonicalUtcTimestamp,
   isComparisonShape,
   isDiagnosticSignalShape,
@@ -52,6 +53,12 @@ describe("engineIntelligenceContractValidation", () => {
     const corpus = sharedFixture("engine_intelligence_contract_corpus.json");
 
     expect(corpus.purpose).toContain("Synthetic");
+    expect(corpus.canonicalSummaryCases).toHaveLength(2);
+    expect(corpus.legacyRejectedFixtures).toHaveLength(7);
+    expect(new Set(corpus.canonicalSummaryCases.map((fixtureCase) => fixtureCase.caseId)).size)
+      .toBe(corpus.canonicalSummaryCases.length);
+    expect(new Set(corpus.canonicalSummaryCases.map((fixtureCase) => fixtureCase.fixture)).size)
+      .toBe(corpus.canonicalSummaryCases.length);
     for (const fixtureCase of corpus.canonicalSummaryCases) {
       const fixture = sharedFixture(fixtureCase.fixture);
       expect(fixture.engines.map((engine) => engine.engineId)).toEqual(fixtureCase.expectedEngineIds);
@@ -108,6 +115,28 @@ describe("engineIntelligenceContractValidation", () => {
     value.comparison.agreementStatus = semanticCase.invalidAgreementStatus;
 
     expect(isEngineIntelligenceResponseShape(value)).toBe(false);
+  });
+
+  it("matches the shared Merchant and Graph candidate coherence matrix", () => {
+    const matrix = sharedFixture("engine_intelligence_candidate_coherence_matrix.json");
+    expect(matrix.validCases).toHaveLength(matrix.expectedValidCaseCount);
+    expect(matrix.invalidCases).toHaveLength(matrix.expectedInvalidCaseCount);
+
+    let accepted = 0;
+    for (const candidateCase of matrix.validCases) {
+      expect(isEngineIntelligenceResponseShape(candidateCoherenceResponse(candidateCase, matrix)), candidateCase.caseId)
+        .toBe(true);
+      accepted++;
+    }
+    expect(accepted).toBe(15);
+
+    let rejected = 0;
+    for (const candidateCase of matrix.invalidCases) {
+      expect(isEngineIntelligenceResponseShape(candidateCoherenceResponse(candidateCase, matrix)), candidateCase.caseId)
+        .toBe(false);
+      rejected++;
+    }
+    expect(rejected).toBe(25);
   });
 
   it("rejects a diagnostic signal that refers to an engine absent from the shared matrix case", () => {
@@ -280,6 +309,13 @@ describe("engineIntelligenceContractValidation", () => {
     expect(isCanonicalUtcTimestamp(value)).toBe(valid);
   });
 
+  it.each(engineIntelligenceTimestampCases())("applies the canonical EI generatedAt matrix $caseId", ({ value, valid }) => {
+    expect(isCanonicalEngineIntelligenceTimestamp(value)).toBe(valid);
+    const response = publicApiFixture("engine-intelligence-full-path-composition-response.json");
+    response.generatedAt = value;
+    expect(isEngineIntelligenceResponseShape(response)).toBe(valid);
+  });
+
   it.each(stringBoundaryCases())("applies shared bounded-string matrix $caseId", ({ value, maxLength, valid }) => {
     expect(safeString(value, maxLength)).toBe(valid);
   });
@@ -371,6 +407,31 @@ function semanticMatrixResponse(semanticCase) {
   };
 }
 
+function candidateCoherenceResponse(candidateCase, matrix) {
+  const response = apiResponseFromSharedFixture(sharedFixture(matrix.baseFixture));
+  const candidate = engine(response, candidateCase.engineId);
+  candidate.status = candidateCase.status === "SKIPPED" ? "NOT_APPLICABLE" : candidateCase.status;
+  candidate.reasonCodes = [...candidateCase.reasonCodes];
+  Object.assign(candidate, candidateCase.engineOverrides ?? {});
+
+  response.diagnosticSignals = response.diagnosticSignals.filter((signal) => signal.engineId !== candidateCase.engineId);
+  const signalOverrides = candidateCase.signalOverrides ?? {};
+  for (const reasonCode of candidateCase.diagnosticReasonCodes) {
+    response.diagnosticSignals.push({
+      engineId: candidateCase.engineId,
+      engineType: candidate.engineType,
+      engineStatus: signalOverrides.engineStatus
+        ?? (candidateCase.status === "SKIPPED" ? "NOT_APPLICABLE" : candidateCase.status),
+      signalCategory: signalOverrides.signalCategory ?? "DIAGNOSTIC_SIGNAL",
+      riskLevel: signalOverrides.riskLevel ?? null,
+      scoreBucket: signalOverrides.scoreBucket ?? "UNAVAILABLE",
+      reasonCode
+    });
+  }
+  response.status = deriveEngineIntelligenceResponseStatus(response.engines, response.warnings);
+  return response;
+}
+
 function sharedInvalidEngineIntelligenceResponseCases() {
   return sharedFixture("invalid_semantic_cases.json").cases
     .filter((semanticCase) => semanticCase.category === "engine-intelligence-response");
@@ -398,6 +459,10 @@ function apiResponseFromSharedFixture(summary) {
 
 function timestampCases() {
   return publicApiFixture("canonical-utc-timestamp-cases.json").cases;
+}
+
+function engineIntelligenceTimestampCases() {
+  return publicApiFixture("engine-intelligence-generated-at-cases.json").cases;
 }
 
 function stringBoundaryCases() {

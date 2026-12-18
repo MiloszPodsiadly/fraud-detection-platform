@@ -77,9 +77,12 @@ class EngineIntelligenceProjectionPolicyTest {
     }
 
     @Test
-    void rejectsMoreThanFourEngineResultsAtThePublicContractBoundary() {
+    void rejectsMoreThanSixEngineResultsAtThePublicContractBoundary() {
         EngineIntelligenceSummary source = summaryMock();
-        when(source.engines()).thenReturn(Collections.nCopies(5, EngineIntelligenceProjectionTestFixtures.timeoutMl()));
+        when(source.engines()).thenReturn(Collections.nCopies(
+                EngineIntelligenceProjectionPolicy.MAX_ENGINES + 1,
+                EngineIntelligenceProjectionTestFixtures.timeoutMl()
+        ));
 
         assertOversized(source);
     }
@@ -281,11 +284,7 @@ class EngineIntelligenceProjectionPolicyTest {
 
     @Test
     void acceptsOperationalStatusWithoutRiskLevel() {
-        EngineIntelligenceSummary source = summaryMock();
-        when(source.engines()).thenReturn(List.of(
-                EngineIntelligenceProjectionTestFixtures.availableRules(RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH),
-                EngineIntelligenceProjectionTestFixtures.timeoutMl()
-        ));
+        EngineIntelligenceSummary source = EngineIntelligenceProjectionTestFixtures.fullSummary();
 
         assertThat(policy.validatedCopy(source).engines().get(1).riskLevel()).isNull();
     }

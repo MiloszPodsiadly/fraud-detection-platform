@@ -5515,8 +5515,8 @@ components:
         generatedAt:
           type: string
           format: date-time
-          pattern: '^(?:(?:(?!0000)(?:(?:[02468][048]|[13579][26])00|[0-9]{2}(?:0[48]|[2468][048]|[13579][26])))-02-29|(?:[0-9]{3}[1-9]|[0-9]{2}[1-9][0-9]|[0-9][1-9][0-9]{2}|[1-9][0-9]{3})-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8])))T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?Z$'
-          description: Canonical UTC RFC3339 timestamp with uppercase Z, year 0001-9999, hour 00-23, second 00-59, optional 1-9 digit fractional seconds, no leap second, no offset, and no timezone-less value.
+          pattern: '^(?:(?:(?!0000)(?:(?:[02468][048]|[13579][26])00|[0-9]{2}(?:0[48]|[2468][048]|[13579][26])))-02-29|(?:[0-9]{3}[1-9]|[0-9]{2}[1-9][0-9]|[0-9][1-9][0-9]{2}|[1-9][0-9]{3})-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8])))T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.(?:(?!000Z)[0-9]{3}|[0-9]{3}(?!000Z)[0-9]{3}|[0-9]{6}(?!000Z)[0-9]{3}))?Z$(?![\s\S])'
+          description: Canonical Java Instant.toString() UTC timestamp. Uses uppercase Z, year 0001-9999, hours 00-23, seconds 00-59, and no fraction for zero nanos; nonzero fractions use exactly 3, 6, or 9 digits with no redundant trailing zero group. Offsets, leap seconds, and timezone-less values are rejected.
         comparison:
           $ref: "#/components/schemas/EngineIntelligenceComparisonResponse"
         engines:
@@ -5668,6 +5668,28 @@ components:
                       maxItems: 5
                       items:
                         enum: [MERCHANT_SCORE_NOT_CALIBRATED, MERCHANT_SIGNALS_UNAVAILABLE, MERCHANT_FIRST_OBSERVED_IN_WINDOW, MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW]
+                  oneOf:
+                    - type: object
+                      required: [status, reasonCodes]
+                      properties:
+                        status:
+                          enum: [DEGRADED]
+                        reasonCodes:
+                          enum:
+                            - [MERCHANT_FIRST_OBSERVED_IN_WINDOW]
+                            - [MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW]
+                            - [MERCHANT_SCORE_NOT_CALIBRATED, MERCHANT_FIRST_OBSERVED_IN_WINDOW]
+                            - [MERCHANT_FIRST_OBSERVED_IN_WINDOW, MERCHANT_SCORE_NOT_CALIBRATED]
+                            - [MERCHANT_SCORE_NOT_CALIBRATED, MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW]
+                            - [MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW, MERCHANT_SCORE_NOT_CALIBRATED]
+                    - type: object
+                      required: [status, reasonCodes]
+                      properties:
+                        status:
+                          enum: [UNAVAILABLE]
+                        reasonCodes:
+                          enum:
+                            - [MERCHANT_SIGNALS_UNAVAILABLE]
                   not:
                     required: [modelIdentity]
             - allOf:
@@ -5687,6 +5709,31 @@ components:
                       maxItems: 5
                       items:
                         enum: [GRAPH_SIGNAL_NOT_CALIBRATED, GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED, GRAPH_OWNER_EVIDENCE_PENDING, GRAPH_PROVIDER_NOT_CONFIGURED, GRAPH_AUTHORITY_UNAVAILABLE, GRAPH_READ_DEADLINE_EXCEEDED, GRAPH_ACCESS_REJECTED, GRAPH_AUTHORITY_DENIED, GRAPH_OWNER_CONFLICT, GRAPH_CANDIDATE_SET_INCOMPLETE]
+                  oneOf:
+                    - type: object
+                      required: [status, reasonCodes]
+                      properties:
+                        status:
+                          enum: [DEGRADED]
+                        reasonCodes:
+                          enum:
+                            - [GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED, GRAPH_SIGNAL_NOT_CALIBRATED]
+                            - [GRAPH_SIGNAL_NOT_CALIBRATED, GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED]
+                    - type: object
+                      required: [status, reasonCodes]
+                      properties:
+                        status:
+                          enum: [UNAVAILABLE]
+                        reasonCodes:
+                          enum:
+                            - [GRAPH_OWNER_EVIDENCE_PENDING]
+                            - [GRAPH_PROVIDER_NOT_CONFIGURED]
+                            - [GRAPH_AUTHORITY_UNAVAILABLE]
+                            - [GRAPH_READ_DEADLINE_EXCEEDED]
+                            - [GRAPH_ACCESS_REJECTED]
+                            - [GRAPH_AUTHORITY_DENIED]
+                            - [GRAPH_OWNER_CONFLICT]
+                            - [GRAPH_CANDIDATE_SET_INCOMPLETE]
                   not:
                     required: [modelIdentity]
             - type: object
@@ -5865,6 +5912,21 @@ components:
                       enum: [UNAVAILABLE]
                     reasonCode:
                       enum: [MERCHANT_SCORE_NOT_CALIBRATED, MERCHANT_SIGNALS_UNAVAILABLE, MERCHANT_FIRST_OBSERVED_IN_WINDOW, MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW]
+                  oneOf:
+                    - type: object
+                      required: [engineStatus, reasonCode]
+                      properties:
+                        engineStatus:
+                          enum: [DEGRADED]
+                        reasonCode:
+                          enum: [MERCHANT_SCORE_NOT_CALIBRATED, MERCHANT_FIRST_OBSERVED_IN_WINDOW, MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW]
+                    - type: object
+                      required: [engineStatus, reasonCode]
+                      properties:
+                        engineStatus:
+                          enum: [UNAVAILABLE]
+                        reasonCode:
+                          enum: [MERCHANT_SIGNALS_UNAVAILABLE]
             - allOf:
                 - $ref: "#/components/schemas/GraphEngineIdentity"
                 - type: object
@@ -5881,6 +5943,21 @@ components:
                       enum: [UNAVAILABLE]
                     reasonCode:
                       enum: [GRAPH_SIGNAL_NOT_CALIBRATED, GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED, GRAPH_OWNER_EVIDENCE_PENDING, GRAPH_PROVIDER_NOT_CONFIGURED, GRAPH_AUTHORITY_UNAVAILABLE, GRAPH_READ_DEADLINE_EXCEEDED, GRAPH_ACCESS_REJECTED, GRAPH_AUTHORITY_DENIED, GRAPH_OWNER_CONFLICT, GRAPH_CANDIDATE_SET_INCOMPLETE]
+                  oneOf:
+                    - type: object
+                      required: [engineStatus, reasonCode]
+                      properties:
+                        engineStatus:
+                          enum: [DEGRADED]
+                        reasonCode:
+                          enum: [GRAPH_SIGNAL_NOT_CALIBRATED, GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED]
+                    - type: object
+                      required: [engineStatus, reasonCode]
+                      properties:
+                        engineStatus:
+                          enum: [UNAVAILABLE]
+                        reasonCode:
+                          enum: [GRAPH_OWNER_EVIDENCE_PENDING, GRAPH_PROVIDER_NOT_CONFIGURED, GRAPH_AUTHORITY_UNAVAILABLE, GRAPH_READ_DEADLINE_EXCEEDED, GRAPH_ACCESS_REJECTED, GRAPH_AUTHORITY_DENIED, GRAPH_OWNER_CONFLICT, GRAPH_CANDIDATE_SET_INCOMPLETE]
             - type: object
               not:
                 required: [engineId]
@@ -5946,7 +6023,7 @@ components:
         generatedAt:
           type: string
           format: date-time
-          pattern: '^(?:(?:(?!0000)(?:(?:[02468][048]|[13579][26])00|[0-9]{2}(?:0[48]|[2468][048]|[13579][26])))-02-29|(?:[0-9]{3}[1-9]|[0-9]{2}[1-9][0-9]|[0-9][1-9][0-9]{2}|[1-9][0-9]{3})-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8])))T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?Z$'
+          pattern: '^(?:(?:(?!0000)(?:(?:[02468][048]|[13579][26])00|[0-9]{2}(?:0[48]|[2468][048]|[13579][26])))-02-29|(?:[0-9]{3}[1-9]|[0-9]{2}[1-9][0-9]|[0-9][1-9][0-9]{2}|[1-9][0-9]{3})-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8])))T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.(?:(?!000Z)[0-9]{3}|[0-9]{3}(?!000Z)[0-9]{3}|[0-9]{6}(?!000Z)[0-9]{3}))?Z$(?![\s\S])'
         comparison:
           $ref: "#/components/schemas/EngineIntelligenceComparisonReadModel"
         engineCount:
@@ -6090,6 +6167,28 @@ components:
                       maxItems: 5
                       items:
                         enum: [MERCHANT_SCORE_NOT_CALIBRATED, MERCHANT_SIGNALS_UNAVAILABLE, MERCHANT_FIRST_OBSERVED_IN_WINDOW, MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW]
+                  oneOf:
+                    - type: object
+                      required: [status, reasonCodes]
+                      properties:
+                        status:
+                          enum: [DEGRADED]
+                        reasonCodes:
+                          enum:
+                            - [MERCHANT_FIRST_OBSERVED_IN_WINDOW]
+                            - [MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW]
+                            - [MERCHANT_SCORE_NOT_CALIBRATED, MERCHANT_FIRST_OBSERVED_IN_WINDOW]
+                            - [MERCHANT_FIRST_OBSERVED_IN_WINDOW, MERCHANT_SCORE_NOT_CALIBRATED]
+                            - [MERCHANT_SCORE_NOT_CALIBRATED, MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW]
+                            - [MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW, MERCHANT_SCORE_NOT_CALIBRATED]
+                    - type: object
+                      required: [status, reasonCodes]
+                      properties:
+                        status:
+                          enum: [UNAVAILABLE]
+                        reasonCodes:
+                          enum:
+                            - [MERCHANT_SIGNALS_UNAVAILABLE]
                   not:
                     anyOf:
                       - required: [riskLevel]
@@ -6108,6 +6207,31 @@ components:
                       maxItems: 5
                       items:
                         enum: [GRAPH_SIGNAL_NOT_CALIBRATED, GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED, GRAPH_OWNER_EVIDENCE_PENDING, GRAPH_PROVIDER_NOT_CONFIGURED, GRAPH_AUTHORITY_UNAVAILABLE, GRAPH_READ_DEADLINE_EXCEEDED, GRAPH_ACCESS_REJECTED, GRAPH_AUTHORITY_DENIED, GRAPH_OWNER_CONFLICT, GRAPH_CANDIDATE_SET_INCOMPLETE]
+                  oneOf:
+                    - type: object
+                      required: [status, reasonCodes]
+                      properties:
+                        status:
+                          enum: [DEGRADED]
+                        reasonCodes:
+                          enum:
+                            - [GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED, GRAPH_SIGNAL_NOT_CALIBRATED]
+                            - [GRAPH_SIGNAL_NOT_CALIBRATED, GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED]
+                    - type: object
+                      required: [status, reasonCodes]
+                      properties:
+                        status:
+                          enum: [UNAVAILABLE]
+                        reasonCodes:
+                          enum:
+                            - [GRAPH_OWNER_EVIDENCE_PENDING]
+                            - [GRAPH_PROVIDER_NOT_CONFIGURED]
+                            - [GRAPH_AUTHORITY_UNAVAILABLE]
+                            - [GRAPH_READ_DEADLINE_EXCEEDED]
+                            - [GRAPH_ACCESS_REJECTED]
+                            - [GRAPH_AUTHORITY_DENIED]
+                            - [GRAPH_OWNER_CONFLICT]
+                            - [GRAPH_CANDIDATE_SET_INCOMPLETE]
                   not:
                     anyOf:
                       - required: [riskLevel]
@@ -6237,6 +6361,21 @@ components:
                       enum: [UNAVAILABLE]
                     reasonCode:
                       enum: [MERCHANT_SCORE_NOT_CALIBRATED, MERCHANT_SIGNALS_UNAVAILABLE, MERCHANT_FIRST_OBSERVED_IN_WINDOW, MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW]
+                  oneOf:
+                    - type: object
+                      required: [engineStatus, reasonCode]
+                      properties:
+                        engineStatus:
+                          enum: [DEGRADED]
+                        reasonCode:
+                          enum: [MERCHANT_SCORE_NOT_CALIBRATED, MERCHANT_FIRST_OBSERVED_IN_WINDOW, MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW]
+                    - type: object
+                      required: [engineStatus, reasonCode]
+                      properties:
+                        engineStatus:
+                          enum: [UNAVAILABLE]
+                        reasonCode:
+                          enum: [MERCHANT_SIGNALS_UNAVAILABLE]
                   not:
                     required: [riskLevel]
             - allOf:
@@ -6252,6 +6391,21 @@ components:
                       enum: [UNAVAILABLE]
                     reasonCode:
                       enum: [GRAPH_SIGNAL_NOT_CALIBRATED, GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED, GRAPH_OWNER_EVIDENCE_PENDING, GRAPH_PROVIDER_NOT_CONFIGURED, GRAPH_AUTHORITY_UNAVAILABLE, GRAPH_READ_DEADLINE_EXCEEDED, GRAPH_ACCESS_REJECTED, GRAPH_AUTHORITY_DENIED, GRAPH_OWNER_CONFLICT, GRAPH_CANDIDATE_SET_INCOMPLETE]
+                  oneOf:
+                    - type: object
+                      required: [engineStatus, reasonCode]
+                      properties:
+                        engineStatus:
+                          enum: [DEGRADED]
+                        reasonCode:
+                          enum: [GRAPH_SIGNAL_NOT_CALIBRATED, GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED]
+                    - type: object
+                      required: [engineStatus, reasonCode]
+                      properties:
+                        engineStatus:
+                          enum: [UNAVAILABLE]
+                        reasonCode:
+                          enum: [GRAPH_OWNER_EVIDENCE_PENDING, GRAPH_PROVIDER_NOT_CONFIGURED, GRAPH_AUTHORITY_UNAVAILABLE, GRAPH_READ_DEADLINE_EXCEEDED, GRAPH_ACCESS_REJECTED, GRAPH_AUTHORITY_DENIED, GRAPH_OWNER_CONFLICT, GRAPH_CANDIDATE_SET_INCOMPLETE]
                   not:
                     required: [riskLevel]
             - type: object
@@ -6304,7 +6458,7 @@ components:
     MerchantEngineIdentity:
       type: object
       required: [engineId, engineType]
-      description: Uncalibrated Merchant candidate identity. Runtime validation requires a bounded non-AVAILABLE status with no risk level, calibrated score bucket, model identity, or source evidence.
+      description: Uncalibrated Merchant candidate identity. DEGRADED requires exactly one first/previous novelty reason and may include the score-not-calibrated marker; UNAVAILABLE requires only the signals-unavailable reason; NOT_APPLICABLE has no reasons. Runtime validation also checks diagnostic status, category, reason ownership, and parent reason membership, which JSON Schema cannot enforce across array items.
       properties:
         engineId:
           type: string
@@ -6315,7 +6469,7 @@ components:
     GraphEngineIdentity:
       type: object
       required: [engineId, engineType]
-      description: Uncalibrated Graph candidate identity. Runtime validation requires a bounded non-AVAILABLE status with no risk level, calibrated score bucket, model identity, or source evidence.
+      description: Uncalibrated Graph candidate identity. DEGRADED requires the verified observed-occurrences reason with its not-calibrated marker; UNAVAILABLE requires exactly one exclusive non-observation reason; NOT_APPLICABLE has no reasons. Runtime validation also checks diagnostic status, category, reason ownership, and parent reason membership, which JSON Schema cannot enforce across array items.
       properties:
         engineId:
           type: string

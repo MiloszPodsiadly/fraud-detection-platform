@@ -112,6 +112,24 @@ class EngineIntelligenceReadControllerSerializationTest {
     }
 
     @Test
+    void apiSerializesCanonicalNanosecondGeneratedAtWithoutPrecisionLoss() throws Exception {
+        Instant generatedAt = Instant.parse("2026-12-17T20:20:00.123456789Z");
+        when(scoredTransactionRepository.findById("txn-full"))
+                .thenReturn(Optional.of(authoritativeOccurrence("txn-full", "event-full", generatedAt)));
+        when(projectionRepository.findById("txn-full"))
+                .thenReturn(Optional.of(fullProjection(generatedAt)));
+
+        String response = mockMvc.perform(get("/api/v1/transactions/scored/txn-full/engine-intelligence"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.generatedAt").value("2026-12-17T20:20:00.123456789Z"))
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        assertThat(response).contains("\"generatedAt\":\"2026-12-17T20:20:00.123456789Z\"");
+    }
+
+    @Test
     void apiReturnsCandidateDiagnosticsWithoutInternalEvidence() throws Exception {
         when(scoredTransactionRepository.findById("txn-expanded"))
                 .thenReturn(Optional.of(authoritativeOccurrence("txn-expanded", "event-expanded")));
@@ -162,10 +180,14 @@ class EngineIntelligenceReadControllerSerializationTest {
     }
 
     private EngineIntelligenceProjection fullProjection() {
+        return fullProjection(GENERATED_AT);
+    }
+
+    private EngineIntelligenceProjection fullProjection(Instant generatedAt) {
         return new EngineIntelligenceProjection(
                 "txn-full",
-                new ScoringOccurrenceOwnership("event-full", GENERATED_AT, SOURCE_EVENT_FINGERPRINT),
-                GENERATED_AT,
+                new ScoringOccurrenceOwnership("event-full", generatedAt, SOURCE_EVENT_FINGERPRINT),
+                generatedAt,
                 EngineIntelligenceComparisonType.RULES_VS_ML,
                 List.of("rules.primary", "ml.python.primary"),
                 EngineIntelligenceAgreementStatus.PARTIAL,
@@ -217,8 +239,8 @@ class EngineIntelligenceReadControllerSerializationTest {
                         new EngineIntelligenceWarningProjection(EngineIntelligenceWarningCode.EVIDENCE_UNSAFE_DROPPED, 1),
                         new EngineIntelligenceWarningProjection(EngineIntelligenceWarningCode.REASON_CODE_LIMIT_APPLIED, 1)
                 ),
-                GENERATED_AT,
-                GENERATED_AT
+                generatedAt,
+                generatedAt
         );
     }
 
@@ -304,12 +326,16 @@ class EngineIntelligenceReadControllerSerializationTest {
     }
 
     private ScoredTransactionDocument authoritativeOccurrence(String transactionId, String sourceEventId) {
+        return authoritativeOccurrence(transactionId, sourceEventId, GENERATED_AT);
+    }
+
+    private ScoredTransactionDocument authoritativeOccurrence(String transactionId, String sourceEventId, Instant generatedAt) {
         ScoredTransactionDocument document = new ScoredTransactionDocument();
         document.setTransactionId(transactionId);
         document.setSourceEventId(sourceEventId);
-        document.setSourceEventCreatedAt(GENERATED_AT.toString());
-        document.setSourceEventCreatedAtEpochSecond(GENERATED_AT.getEpochSecond());
-        document.setSourceEventCreatedAtNano(GENERATED_AT.getNano());
+        document.setSourceEventCreatedAt(generatedAt.toString());
+        document.setSourceEventCreatedAtEpochSecond(generatedAt.getEpochSecond());
+        document.setSourceEventCreatedAtNano(generatedAt.getNano());
         document.setSourceEventFingerprint(SOURCE_EVENT_FINGERPRINT);
         return document;
     }

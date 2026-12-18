@@ -14,6 +14,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.Date;
+import java.util.Set;
 
 @Configuration(proxyBeanMethods = false)
 public class EngineIntelligenceMongoConversionsConfiguration {
@@ -29,12 +30,28 @@ public class EngineIntelligenceMongoConversionsConfiguration {
     @ReadingConverter
     static final class EngineIntelligenceSummaryReadConverter implements Converter<Document, EngineIntelligenceSummary> {
 
+        private static final Set<String> SUMMARY_FIELDS = Set.of(
+                "generatedAt", "engines", "comparison", "diagnosticSignals", "warnings"
+        );
+
         @Override
         public EngineIntelligenceSummary convert(Document source) {
+            if (source == null) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_MONGO_SUMMARY_INVALID");
+            }
             if (source.containsKey("contractVersion")) {
                 throw new IllegalArgumentException("ENGINE_INTELLIGENCE_MONGO_LEGACY_VERSION_FIELD_UNSUPPORTED");
             }
+            if (source.keySet().stream().anyMatch(field -> !SUMMARY_FIELDS.contains(field))) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_UNKNOWN_FIELD");
+            }
+            if (!source.keySet().containsAll(SUMMARY_FIELDS)) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REQUIRED_FIELD_MISSING");
+            }
             Object generatedAt = source.get("generatedAt");
+            if (generatedAt == null) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_GENERATED_AT_INVALID");
+            }
             String generatedAtText = switch (generatedAt) {
                 case String text -> text;
                 case Date date -> date.toInstant().toString();

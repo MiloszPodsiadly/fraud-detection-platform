@@ -46,7 +46,7 @@ enum MerchantRiskSignalReasonCode {
 
     State state() { return state; }
     boolean supports(Signal signal) { return signal != null && (owner == null || owner == signal); }
-    String wireValue() { return name(); }
+    String wireValue() { return "MERCHANT_INTERNAL_" + name().substring("MERCHANT_".length()); }
 
     private static final Set<String> CODES = Arrays.stream(values())
             .map(MerchantRiskSignalReasonCode::wireValue).collect(Collectors.toUnmodifiableSet());

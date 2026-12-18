@@ -11,7 +11,6 @@ import com.frauddetection.common.events.enums.RiskLevel;
 
 import java.math.BigInteger;
 import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -49,7 +48,7 @@ public record EngineIntelligenceSummary(
     }
 
     public EngineIntelligenceSummary {
-        Objects.requireNonNull(generatedAt, "generatedAt is required");
+        EngineIntelligenceTimestampPolicy.requireCanonical(generatedAt);
         engines = EngineIntelligenceValuePolicy.copyBounded(
                 engines, FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_ENGINES, "engines");
         engines.forEach(EngineIntelligenceEngineResult::requireValid);
@@ -68,15 +67,7 @@ public record EngineIntelligenceSummary(
         if (!(value instanceof String text)) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_GENERATED_AT_INVALID");
         }
-        try {
-            Instant parsed = Instant.parse(text);
-            if (!parsed.toString().equals(text)) {
-                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_GENERATED_AT_INVALID");
-            }
-            return parsed;
-        } catch (DateTimeParseException exception) {
-            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_GENERATED_AT_INVALID");
-        }
+        return EngineIntelligenceTimestampPolicy.parseCanonical(text);
     }
 
     private static List<EngineIntelligenceEngineResult> parseEngines(Object value) {

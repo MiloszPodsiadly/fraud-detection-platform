@@ -70,6 +70,26 @@ class EngineIntelligenceContractDriftGuardTest {
     }
 
     @Test
+    void engineIntelligenceUsesInstantCanonicalPrecisionWithoutChangingIndependentUtcContracts() throws Exception {
+        Map<String, Object> publicApi = readJson("contract-fixtures/public-api/canonical-utc-timestamp-cases.json");
+        Map<String, Object> engineIntelligence = readJson(
+                "contract-fixtures/public-api/engine-intelligence-generated-at-cases.json");
+        List<Map<String, Object>> generalCases = (List<Map<String, Object>>) publicApi.get("cases");
+        List<Map<String, Object>> engineIntelligenceCases = (List<Map<String, Object>>) engineIntelligence.get("cases");
+
+        assertThat(generalCases).anySatisfy(timestampCase -> {
+            assertThat(timestampCase.get("value")).isEqualTo("2026-06-11T10:15:30.1234567Z");
+            assertThat(timestampCase.get("valid")).isEqualTo(true);
+        });
+        assertThat(engineIntelligenceCases).anySatisfy(timestampCase -> {
+            assertThat(timestampCase.get("value")).isEqualTo("2026-06-11T10:15:30.1234567Z");
+            assertThat(timestampCase.get("valid")).isEqualTo(false);
+        });
+        assertThat(engineIntelligence.get("expectedValidCaseCount")).isEqualTo(10);
+        assertThat(engineIntelligence.get("expectedInvalidCaseCount")).isEqualTo(17);
+    }
+
+    @Test
     void publicEventProjectionAndApiDoNotAddDedicatedVelocityScoreFields() throws Exception {
         List<Class<?>> publicTypes = List.of(
                 TransactionScoredEvent.class,

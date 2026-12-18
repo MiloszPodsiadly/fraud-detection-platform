@@ -1090,6 +1090,27 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     }
 
     @Test
+    void contradictoryCandidateReasonStateFailsClosedDuringFeedbackExport() {
+        List<EngineIntelligenceEngineProjection> engines = new ArrayList<>(projectionEngines());
+        engines.set(4, new EngineIntelligenceEngineProjection(
+                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+                FraudEngineType.MERCHANT_RISK,
+                FraudEngineStatus.DEGRADED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of("MERCHANT_FIRST_OBSERVED_IN_WINDOW", "MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW")
+        ));
+
+        EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(
+                projection("txn-1", engines, "ML_MODEL_SIGNAL")
+        );
+
+        assertThat(result.failureReason())
+                .isEqualTo(EngineIntelligenceFeedbackDatasetExportFailureReason.CORRUPTED_PROJECTION);
+        assertThat(result.records()).isEmpty();
+    }
+
+    @Test
     void corruptedFeedbackFailsClosed() {
         EngineIntelligenceFeedbackDatasetQueryRepository feedbacks = mock(EngineIntelligenceFeedbackDatasetQueryRepository.class);
         when(feedbacks.findBoundedBySubmittedAt(FROM, TO, 10)).thenReturn(List.of(

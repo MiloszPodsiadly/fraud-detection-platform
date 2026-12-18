@@ -1,5 +1,6 @@
 package com.frauddetection.common.events.intelligence;
 
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -9,20 +10,37 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class EngineIntelligenceContractCorpusTest {
     private static final Path FIXTURE_ROOT = Path.of("src/test/resources/fixtures/engine-intelligence");
+    private static final int EXPECTED_CANONICAL_CASES = 2;
+    private static final int EXPECTED_LEGACY_REJECTIONS = 7;
+    private static final Set<String> EXPECTED_CORPUS_FIELDS = Set.of(
+            "purpose",
+            "authoritativeLocation",
+            "canonicalSummaryCases",
+            "legacyRejectedFixtures",
+            "engineRegistryFixture",
+            "reasonCodeOwnershipFixture",
+            "semanticMatrixFixture",
+            "invalidCaseCorpus",
+            "strictWireCaseCorpus"
+    );
     private final ObjectMapper mapper = EngineIntelligenceTestSupport.objectMapper();
 
     @Test
     void canonicalSixEngineFixturesMatchTheSharedCorpusAndRoundTrip() throws Exception {
-        JsonNode corpus = readFixture("engine_intelligence_contract_corpus.json");
+        JsonNode corpus = readValidatedCorpus();
 
         assertThat(corpus.get("purpose").textValue()).contains("Synthetic");
+        int exercisedCases = 0;
         for (JsonNode fixtureCase : corpus.get("canonicalSummaryCases")) {
             String caseId = fixtureCase.get("caseId").textValue();
             EngineIntelligenceSummary summary = readSummary(fixtureCase.get("fixture").textValue());
@@ -37,16 +55,21 @@ class EngineIntelligenceContractCorpusTest {
             EngineIntelligenceSummary decoded = mapper.readValue(encoded, EngineIntelligenceSummary.class);
             assertThat(decoded).as(caseId).isEqualTo(summary);
             assertThat(mapper.writeValueAsString(decoded)).as(caseId).isEqualTo(encoded);
+            exercisedCases++;
         }
+        assertThat(exercisedCases).isEqualTo(EXPECTED_CANONICAL_CASES);
     }
 
     @Test
     void historicalShortAndVersionedShapesAreNegativeFixtures() throws Exception {
-        JsonNode corpus = readFixture("engine_intelligence_contract_corpus.json");
+        JsonNode corpus = readValidatedCorpus();
+        int exercisedFixtures = 0;
         for (JsonNode fixture : corpus.get("legacyRejectedFixtures")) {
             String path = fixture.textValue();
             assertThatThrownBy(() -> readSummary(path)).as(path).isInstanceOf(RuntimeException.class);
+            exercisedFixtures++;
         }
+        assertThat(exercisedFixtures).isEqualTo(EXPECTED_LEGACY_REJECTIONS);
     }
 
     @Test
@@ -73,6 +96,59 @@ class EngineIntelligenceContractCorpusTest {
 
     private EngineIntelligenceSummary readSummary(String relativePath) throws IOException {
         return mapper.readValue(Files.readString(FIXTURE_ROOT.resolve(relativePath)), EngineIntelligenceSummary.class);
+    }
+
+    private JsonNode readValidatedCorpus() throws IOException {
+        JsonNode corpus = readFixture("engine_intelligence_contract_corpus.json");
+        assertThat(corpus.isObject()).isTrue();
+        List<String> corpusFields = new ArrayList<>();
+        corpus.propertyNames().forEach(corpusFields::add);
+        assertThat(corpusFields).containsExactlyInAnyOrderElementsOf(EXPECTED_CORPUS_FIELDS);
+        assertThat(corpus.get("purpose").isTextual()).isTrue();
+        assertThat(corpus.get("purpose").textValue()).isNotBlank();
+        assertThat(corpus.get("authoritativeLocation").textValue())
+                .isEqualTo("common-events/src/test/resources/fixtures/engine-intelligence");
+
+        JsonNode canonicalCases = corpus.get("canonicalSummaryCases");
+        assertThat(canonicalCases).isNotNull();
+        assertThat(canonicalCases.isArray()).isTrue();
+        assertThat(canonicalCases).hasSize(EXPECTED_CANONICAL_CASES);
+        Set<String> caseIds = new HashSet<>();
+        Set<String> fixturePaths = new HashSet<>();
+        for (JsonNode fixtureCase : canonicalCases) {
+            List<String> fields = new ArrayList<>();
+            fixtureCase.propertyNames().forEach(fields::add);
+            assertThat(fields).containsExactlyInAnyOrder("caseId", "fixture", "expectedEngineIds", "expectedDiagnosticCount");
+            String caseId = fixtureCase.path("caseId").asText();
+            assertThat(caseId).matches("[a-z0-9]+(?:-[a-z0-9]+)*");
+            assertThat(caseIds.add(caseId)).as("duplicate canonical case ID %s", caseId).isTrue();
+            String fixture = fixtureCase.path("fixture").asText();
+            assertFixtureExists(fixture);
+            assertThat(fixturePaths.add(fixture)).as("duplicate canonical fixture %s", fixture).isTrue();
+            assertThat(textValues(fixtureCase.get("expectedEngineIds")))
+                    .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+            assertThat(fixtureCase.path("expectedDiagnosticCount").isIntegralNumber()).isTrue();
+            assertThat(fixtureCase.path("expectedDiagnosticCount").intValue()).isBetween(0, 5);
+        }
+
+        JsonNode legacyFixtures = corpus.get("legacyRejectedFixtures");
+        assertThat(legacyFixtures).isNotNull();
+        assertThat(legacyFixtures.isArray()).isTrue();
+        assertThat(legacyFixtures).hasSize(EXPECTED_LEGACY_REJECTIONS);
+        for (JsonNode fixtureNode : legacyFixtures) {
+            assertThat(fixtureNode.isTextual()).isTrue();
+            String fixture = fixtureNode.textValue();
+            assertFixtureExists(fixture);
+            assertThat(fixturePaths.add(fixture)).as("duplicate corpus fixture %s", fixture).isTrue();
+        }
+        return corpus;
+    }
+
+    private void assertFixtureExists(String relativePath) {
+        Path fixture = FIXTURE_ROOT.resolve(relativePath).normalize();
+        assertThat(fixture.startsWith(FIXTURE_ROOT.normalize())).isTrue();
+        assertThat(relativePath).isNotBlank();
+        assertThat(Files.isRegularFile(fixture)).as("missing corpus fixture %s", relativePath).isTrue();
     }
 
     private JsonNode readFixture(String relativePath) throws IOException {
