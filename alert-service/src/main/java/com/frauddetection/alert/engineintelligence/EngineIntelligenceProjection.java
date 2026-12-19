@@ -6,8 +6,11 @@ import com.frauddetection.common.events.intelligence.EngineIntelligenceCompariso
 import com.frauddetection.common.events.intelligence.EngineIntelligenceRiskMismatchStatus;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreDeltaBucket;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.convert.PropertyValueConverter;
+import org.springframework.data.convert.ValueConverter;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.PersistenceCreator;
+import org.springframework.data.mongodb.core.convert.MongoConversionContext;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
@@ -25,6 +28,7 @@ public class EngineIntelligenceProjection {
     private final Long sourceEventCreatedAtEpochSecond;
     private final Integer sourceEventCreatedAtNano;
     private final String sourceEventFingerprint;
+    @ValueConverter(GeneratedAtValueConverter.class)
     private final Instant generatedAt;
     private final EngineIntelligenceComparisonType comparisonType;
     private final List<String> comparedEngineIds;
@@ -144,6 +148,20 @@ public class EngineIntelligenceProjection {
 
     private static int sizeOf(List<?> values) {
         return values == null ? 0 : values.size();
+    }
+
+    static final class GeneratedAtValueConverter
+            implements PropertyValueConverter<Instant, String, MongoConversionContext> {
+
+        @Override
+        public Instant read(String value, MongoConversionContext context) {
+            return value == null ? null : Instant.parse(value);
+        }
+
+        @Override
+        public String write(Instant value, MongoConversionContext context) {
+            return value == null ? null : value.toString();
+        }
     }
 
     public String getTransactionId() { return transactionId; }

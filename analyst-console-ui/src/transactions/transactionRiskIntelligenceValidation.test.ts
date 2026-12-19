@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   publicEngineIntelligenceMutation,
-  publicEngineIntelligenceFixture,
+  mappedEmbeddedFixtureFromInternalSummary,
+  embeddedEngineIntelligenceFixture,
   readSharedEngineIntelligenceFixture,
   type SharedMutationCase
 } from "../test-utils/engineIntelligenceBoundaryFixtures.js";
@@ -44,6 +45,35 @@ import {
 describe("transactionRiskIntelligenceValidation", () => {
   it("accepts valid AVAILABLE detail", () => {
     expect(validateTransactionRiskIntelligenceDetail(detail()).valid).toBe(true);
+  });
+
+  it("accepts Java-serialized embedded available, absent and unavailable responses", () => {
+    const available = readSharedEngineIntelligenceFixture("embedded_transaction_engine_intelligence_available.json");
+    const absent = readSharedEngineIntelligenceFixture("embedded_transaction_engine_intelligence_absent.json");
+    const unavailable = readSharedEngineIntelligenceFixture("embedded_transaction_engine_intelligence_unavailable.json");
+
+    expect(validateTransactionRiskIntelligenceDetail(detail({ engineIntelligence: available })).valid).toBe(true);
+    expect(validateTransactionRiskIntelligenceDetail(detail({
+      engineIntelligence: absent,
+      analystRecommendation: absentRecommendationDetail().analystRecommendation
+    })).valid).toBe(true);
+    expect(validateTransactionRiskIntelligenceDetail(detail({
+      engineIntelligence: unavailable,
+      analystRecommendation: unavailableRecommendationDetail().analystRecommendation
+    })).valid).toBe(true);
+  });
+
+  it.each([
+    ["embedded_transaction_engine_intelligence_persisted_insert.json", "2026-12-19T15:52:52.123456789Z"],
+    ["embedded_transaction_engine_intelligence_persisted_nanosecond.json", "2026-12-19T15:52:53.987654321Z"]
+  ])("accepts persisted embedded fixture %s without losing generatedAt nanos", (fixtureName, generatedAt) => {
+    const embedded = readSharedEngineIntelligenceFixture(fixtureName);
+    const result = validateTransactionRiskIntelligenceDetail(detail({ engineIntelligence: embedded }));
+
+    expect(result.valid).toBe(true);
+    if (result.valid) {
+      expect(result.detail.engineIntelligence.generatedAt).toBe(generatedAt);
+    }
   });
 
   it("accepts canonical candidate diagnostics without a nested engine contract version", () => {
@@ -197,10 +227,15 @@ describe("transactionRiskIntelligenceValidation", () => {
 
   it("rejects every shared public boundary mutation in embedded transaction detail", () => {
     const corpus = readSharedEngineIntelligenceFixture<{
+      baseFixture: string;
       expectedCaseCount: number;
       cases: SharedMutationCase[];
     }>("engine_intelligence_public_boundary_cases.json");
     expect(corpus.cases).toHaveLength(corpus.expectedCaseCount);
+    const pristine = embeddedEngineIntelligenceFixture(corpus.baseFixture);
+    expect(validateTransactionRiskIntelligenceDetail(detail({ engineIntelligence: pristine })).valid).toBe(true);
+    expect(pristine.status).toBe("DEGRADED");
+    expect(pristine.engines.map(({ engineId }) => engineId)).toHaveLength(6);
 
     let rejected = 0;
     for (const mutationCase of corpus.cases) {
@@ -901,11 +936,11 @@ function mlEngine(overrides = {}) {
 }
 
 function goldenEngineIntelligence() {
-  return publicEngineIntelligenceFixture("engine_intelligence_canonical_six_engine_golden.json");
+  return embeddedEngineIntelligenceFixture("embedded_transaction_engine_intelligence_available.json");
 }
 
 function candidateDiagnosticEngineIntelligence() {
-  return publicEngineIntelligenceFixture("engine_intelligence_candidate_diagnostics_golden.json");
+  return mappedEmbeddedFixtureFromInternalSummary("engine_intelligence_candidate_diagnostics_golden.json");
 }
 
 function notEvaluatedEngine(engineId, engineType) {

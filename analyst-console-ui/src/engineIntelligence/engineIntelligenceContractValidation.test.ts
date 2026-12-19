@@ -13,6 +13,8 @@ import {
   isCanonicalUtcTimestamp,
   isComparisonShape,
   isDiagnosticSignalShape,
+  isDedicatedDiagnosticSignalShape,
+  isDedicatedEngineShape,
   isEngineIntelligenceResponseShape,
   isWithinEngineIntelligenceSerializedByteLimit,
   isEngineShape,
@@ -24,8 +26,11 @@ import {
   safeString
 } from "./engineIntelligenceContractValidation.js";
 import {
+  dedicatedEngineIntelligenceFixture,
+  embeddedEngineIntelligenceFixture,
   publicEngineIntelligenceMutation,
-  readSharedEngineIntelligenceFixture
+  readSharedEngineIntelligenceFixture,
+  type SharedMutationCase
 } from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 
 describe("engineIntelligenceContractValidation", () => {
@@ -146,12 +151,73 @@ describe("engineIntelligenceContractValidation", () => {
     expect(isPublicDiagnosticSignalShape(internalFallbackSignal)).toBe(false);
   });
 
+  it("validates dedicated internal statuses and omitted risk separately from embedded public wire data", () => {
+    const skippedVelocity = {
+      engineId: "velocity.primary",
+      engineType: "VELOCITY",
+      status: "SKIPPED",
+      scoreBucket: "UNAVAILABLE",
+      reasonCodes: []
+    };
+    const fallbackMl = {
+      engineId: "ml.python.primary",
+      engineType: "ML_MODEL",
+      status: "FALLBACK_USED",
+      scoreBucket: "UNAVAILABLE",
+      reasonCodes: ["ML_MODEL_UNAVAILABLE"]
+    };
+
+    expect(isDedicatedEngineShape(skippedVelocity)).toBe(true);
+    expect(isPublicEngineShape({ ...skippedVelocity, status: "NOT_APPLICABLE", riskLevel: null })).toBe(true);
+    expect(isDedicatedEngineShape({ ...skippedVelocity, status: "NOT_APPLICABLE" })).toBe(false);
+    expect(isDedicatedEngineShape({ ...skippedVelocity, riskLevel: null })).toBe(false);
+    expect(isDedicatedEngineShape({ ...skippedVelocity, riskLevel: undefined })).toBe(false);
+    expect(isDedicatedEngineShape({ ...fallbackMl, riskLevel: null })).toBe(false);
+    expect(isDedicatedEngineShape({ ...fallbackMl, riskLevel: "HIGH" })).toBe(false);
+    expect(isDedicatedEngineShape({ ...fallbackMl, reasonCodes: ["HIGH_VELOCITY"] })).toBe(false);
+    expect(isDedicatedEngineShape({
+      ...fallbackMl,
+      status: "AVAILABLE",
+      riskLevel: "HIGH",
+      scoreBucket: "HIGH"
+    })).toBe(false);
+
+    const fallbackSignal = {
+      engineId: "ml.python.primary",
+      engineType: "ML_MODEL",
+      engineStatus: "FALLBACK_USED",
+      signalCategory: "OPERATIONAL_SIGNAL",
+      scoreBucket: "UNAVAILABLE",
+      reasonCode: "ML_MODEL_UNAVAILABLE"
+    };
+    expect(isDedicatedDiagnosticSignalShape(fallbackSignal)).toBe(true);
+    expect(isPublicDiagnosticSignalShape({ ...fallbackSignal, engineStatus: "DEGRADED", riskLevel: null })).toBe(true);
+    expect(isDedicatedDiagnosticSignalShape({ ...fallbackSignal, engineStatus: "NOT_APPLICABLE" })).toBe(false);
+    expect(isDedicatedDiagnosticSignalShape({ ...fallbackSignal, riskLevel: null })).toBe(false);
+    expect(isDedicatedDiagnosticSignalShape({ ...fallbackSignal, riskLevel: "LOW" })).toBe(false);
+  });
+
+  it("proves a pristine Java dedicated skipped slot is valid before one-field pollution is rejected", () => {
+    const baseline = dedicatedEngineIntelligenceFixture("txn-dedicated-control");
+    const velocity = baseline.engines[2];
+
+    expect(isDedicatedEngineShape(velocity)).toBe(true);
+    expect(isDedicatedEngineShape({ ...velocity, reasonCodes: ["VELOCITY_FEATURES_UNAVAILABLE"] })).toBe(false);
+  });
+
   it("rejects every shared public boundary mutation through the response shape validator", () => {
     const corpus = readSharedEngineIntelligenceFixture<{
+      baseFixture: string;
       expectedCaseCount: number;
-      cases: Array<{ caseId: string; operations: readonly import("../test-utils/engineIntelligenceBoundaryFixtures.js").SharedMutationOperation[] }>;
+      cases: SharedMutationCase[];
     }>("engine_intelligence_public_boundary_cases.json");
     expect(corpus.cases).toHaveLength(corpus.expectedCaseCount);
+    const pristine = embeddedEngineIntelligenceFixture(corpus.baseFixture);
+    expect(isEngineIntelligenceResponseShape(pristine)).toBe(true);
+    expect(pristine.status).toBe("DEGRADED");
+    expect(pristine.engines.map(({ engineId }) => engineId)).toEqual([
+      "rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary"
+    ]);
 
     let rejected = 0;
     for (const mutationCase of corpus.cases) {

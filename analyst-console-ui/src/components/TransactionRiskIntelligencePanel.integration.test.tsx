@@ -13,6 +13,25 @@ import { WorkspaceRuntimeProvider } from "../workspace/WorkspaceRuntimeProvider.
 import { TransactionRiskIntelligencePanel } from "./TransactionRiskIntelligencePanel.jsx";
 
 describe("TransactionRiskIntelligencePanel API integration", () => {
+  it("renders the Java-serialized embedded response and preserves public boundary semantics", async () => {
+    const embedded = readSharedEngineIntelligenceFixture("embedded_transaction_engine_intelligence_available.json");
+    const detail = availableDetail({ transactionId: "txn-embedded", engineIntelligence: embedded });
+    const apiClient = {
+      getScoredTransactionDetail: vi.fn().mockResolvedValue(detail),
+      getFraudFeedback: vi.fn().mockRejectedValue({ status: 404 }),
+      createFraudFeedback: vi.fn()
+    };
+
+    renderWorkspace(detail, workspaceSession("embedded-reader", "READ_ONLY_ANALYST"), apiClient);
+
+    const statusRegion = await screen.findByRole("region", { name: "Engine Intelligence Status" });
+    expect(statusRegion).toHaveTextContent("DEGRADED");
+    expect(screen.getAllByText("Not evaluated. No risk or score is reported.")).toHaveLength(4);
+    expect(screen.getAllByText("Engine timed out").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("ML_MODEL_TIMEOUT").length).toBeGreaterThan(0);
+    expect(apiClient.getScoredTransactionDetail).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["correlationId", "riskLevel"])("fails closed when the API returns an invalid %s", async (field) => {
     const rawMarker = "PRIVATE_RAW_DETAIL_CANARY";
     const response = availableDetail({ [field]: { rawMarker } });
@@ -40,9 +59,9 @@ describe("TransactionRiskIntelligencePanel API integration", () => {
       cases: SharedMutationCase[];
     }>("engine_intelligence_public_boundary_cases.json");
     const mutationCase = corpus.cases.find((candidate) => candidate.caseId === "public-engine-status-skipped");
-    expect(mutationCase).toBeDefined();
+    if (!mutationCase) throw new Error("PUBLIC_ENGINE_STATUS_SKIPPED_CASE_MISSING");
     const response = availableDetail({
-      engineIntelligence: publicEngineIntelligenceMutation(mutationCase as SharedMutationCase)
+      engineIntelligence: publicEngineIntelligenceMutation(mutationCase)
     });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(response), {
       status: 200,

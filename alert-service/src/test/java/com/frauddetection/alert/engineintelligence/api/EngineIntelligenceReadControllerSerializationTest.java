@@ -31,7 +31,11 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -64,6 +68,9 @@ class EngineIntelligenceReadControllerSerializationTest {
     @Autowired
     private MockMvc mockMvc;
 
+    @Autowired
+    private ObjectMapper objectMapper;
+
     @MockitoBean
     private ScoredTransactionRepository scoredTransactionRepository;
 
@@ -95,6 +102,9 @@ class EngineIntelligenceReadControllerSerializationTest {
                 .andExpect(jsonPath("$.warnings.length()").value(2))
                 .andExpect(jsonPath("$.engines[1].status").value("TIMEOUT"))
                 .andExpect(jsonPath("$.engines[1].riskLevel").doesNotExist())
+                .andExpect(jsonPath("$.engines[2].status").value("SKIPPED"))
+                .andExpect(jsonPath("$.engines[2].riskLevel").doesNotExist())
+                .andExpect(jsonPath("$.engines[2].reasonCodes").isEmpty())
                 .andExpect(jsonPath("$.diagnosticSignals[1].signalCategory").value("OPERATIONAL_SIGNAL"))
                 .andExpect(jsonPath("$.diagnosticSignals[1].riskLevel").doesNotExist())
                 .andReturn()
@@ -109,6 +119,49 @@ class EngineIntelligenceReadControllerSerializationTest {
                 "recommendedAction", "approve", "decline", "block", "winningEngine", "platformRiskScore",
                 "paymentAuthorization"
         );
+        assertJsonMatchesSharedFixture("dedicated_read_model_full_response.json", response);
+    }
+
+    @Test
+    void apiReturnsExactNotProjectedReadModelEnvelope() throws Exception {
+        when(scoredTransactionRepository.findById("txn-old"))
+                .thenReturn(Optional.of(authoritativeOccurrence("txn-old", "event-old")));
+        when(projectionRepository.findById("txn-old")).thenReturn(Optional.empty());
+
+        String response = mockMvc.perform(get("/api/v1/transactions/scored/txn-old/engine-intelligence"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.transactionId").value("txn-old"))
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.reason").value("NOT_PROJECTED"))
+                .andExpect(jsonPath("$.generatedAt").doesNotExist())
+                .andExpect(jsonPath("$.status").doesNotExist())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        assertJsonMatchesSharedFixture("dedicated_read_model_not_projected_response.json", response);
+    }
+
+    @Test
+    void apiSerializesFallbackUsedWithItsOperationalSignalOnTheDedicatedBoundary() throws Exception {
+        when(scoredTransactionRepository.findById("txn-fallback"))
+                .thenReturn(Optional.of(authoritativeOccurrence("txn-fallback", "event-fallback")));
+        when(projectionRepository.findById("txn-fallback")).thenReturn(Optional.of(fallbackProjection()));
+
+        String response = mockMvc.perform(get("/api/v1/transactions/scored/txn-fallback/engine-intelligence"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(true))
+                .andExpect(jsonPath("$.status").doesNotExist())
+                .andExpect(jsonPath("$.engines[1].status").value("FALLBACK_USED"))
+                .andExpect(jsonPath("$.engines[1].riskLevel").doesNotExist())
+                .andExpect(jsonPath("$.diagnosticSignals[1].engineStatus").value("FALLBACK_USED"))
+                .andExpect(jsonPath("$.diagnosticSignals[1].signalCategory").value("OPERATIONAL_SIGNAL"))
+                .andExpect(jsonPath("$.diagnosticSignals[1].riskLevel").doesNotExist())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        assertJsonMatchesSharedFixture("dedicated_read_model_fallback_response.json", response);
     }
 
     @Test
@@ -244,6 +297,64 @@ class EngineIntelligenceReadControllerSerializationTest {
         );
     }
 
+    private EngineIntelligenceProjection fallbackProjection() {
+        return new EngineIntelligenceProjection(
+                "txn-fallback",
+                new ScoringOccurrenceOwnership("event-fallback", GENERATED_AT, SOURCE_EVENT_FINGERPRINT),
+                GENERATED_AT,
+                EngineIntelligenceComparisonType.RULES_VS_ML,
+                List.of("rules.primary", "ml.python.primary"),
+                EngineIntelligenceAgreementStatus.PARTIAL,
+                EngineIntelligenceRiskMismatchStatus.NOT_COMPARABLE,
+                EngineIntelligenceScoreDeltaBucket.UNAVAILABLE,
+                List.of(
+                        new EngineIntelligenceEngineProjection(
+                                "rules.primary",
+                                FraudEngineType.RULES,
+                                FraudEngineStatus.AVAILABLE,
+                                RiskLevel.HIGH,
+                                EngineIntelligenceScoreBucket.HIGH,
+                                List.of("HIGH_VELOCITY")
+                        ),
+                        new EngineIntelligenceEngineProjection(
+                                "ml.python.primary",
+                                FraudEngineType.ML_MODEL,
+                                FraudEngineStatus.FALLBACK_USED,
+                                null,
+                                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                List.of("ML_MODEL_UNAVAILABLE")
+                        ),
+                        skippedEngine("velocity.primary", FraudEngineType.VELOCITY),
+                        skippedEngine("device.primary", FraudEngineType.DEVICE_RISK),
+                        skippedEngine("merchant.primary", FraudEngineType.MERCHANT_RISK),
+                        skippedEngine("graph.primary", FraudEngineType.GRAPH_RISK)
+                ),
+                List.of(
+                        new EngineIntelligenceDiagnosticSignalProjection(
+                                "rules.primary",
+                                FraudEngineType.RULES,
+                                FraudEngineStatus.AVAILABLE,
+                                EngineIntelligenceSignalCategory.FRAUD_SIGNAL,
+                                RiskLevel.HIGH,
+                                EngineIntelligenceScoreBucket.HIGH,
+                                "HIGH_VELOCITY"
+                        ),
+                        new EngineIntelligenceDiagnosticSignalProjection(
+                                "ml.python.primary",
+                                FraudEngineType.ML_MODEL,
+                                FraudEngineStatus.FALLBACK_USED,
+                                EngineIntelligenceSignalCategory.OPERATIONAL_SIGNAL,
+                                null,
+                                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                "ML_MODEL_UNAVAILABLE"
+                        )
+                ),
+                List.of(),
+                GENERATED_AT,
+                GENERATED_AT
+        );
+    }
+
     private EngineIntelligenceProjection corruptedProjection() {
         return new EngineIntelligenceProjection(
                 "txn-corrupted",
@@ -338,5 +449,12 @@ class EngineIntelligenceReadControllerSerializationTest {
         document.setSourceEventCreatedAtNano(generatedAt.getNano());
         document.setSourceEventFingerprint(SOURCE_EVENT_FINGERPRINT);
         return document;
+    }
+
+    private void assertJsonMatchesSharedFixture(String fixtureName, String response) throws Exception {
+        Path fixturePath = Path.of("../common-events/src/test/resources/fixtures/engine-intelligence", fixtureName);
+        JsonNode actual = objectMapper.readTree(response);
+        JsonNode expected = objectMapper.readTree(Files.readString(fixturePath));
+        assertThat(actual).isEqualTo(expected);
     }
 }

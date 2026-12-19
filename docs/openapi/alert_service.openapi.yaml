@@ -6038,6 +6038,7 @@ components:
     EngineIntelligenceReadModel:
       type: object
       additionalProperties: false
+      description: Cross-engine identity/order, comparison coherence, diagnostic-signal ownership, and occurrence-fence semantics are enforced by the runtime validator because they span fields or array items.
       required:
         - transactionId
         - available
@@ -6147,6 +6148,7 @@ components:
     EngineIntelligenceEngineReadModel:
       type: object
       additionalProperties: false
+      description: Dedicated read-model engine wire shape. Null riskLevel is omitted; SKIPPED is reserved for optional Velocity, Device, Merchant, and Graph slots with no score, reasons, risk, or model identity. Runtime validation checks signal absence and cross-engine coherence.
       required: [engineId, engineType, status, scoreBucket, reasonCodes]
       oneOf:
         - $ref: "#/components/schemas/RulesEngineIdentity"
@@ -6168,7 +6170,6 @@ components:
           enum: [AVAILABLE, UNAVAILABLE, DEGRADED, TIMEOUT, FALLBACK_USED, SKIPPED]
         riskLevel:
           type: string
-          nullable: true
           enum: [LOW, MEDIUM, HIGH, CRITICAL]
         scoreBucket:
           type: string
@@ -6267,12 +6268,50 @@ components:
                     anyOf:
                       - required: [riskLevel]
                       - required: [modelIdentity]
-            - type: object
-              not:
-                required: [engineId]
-                properties:
-                  engineId:
-                    enum: [merchant.primary, graph.primary]
+            - allOf:
+                - type: object
+                  not:
+                    required: [engineId]
+                    properties:
+                      engineId:
+                        enum: [merchant.primary, graph.primary]
+                - oneOf:
+                    - type: object
+                      required: [status, riskLevel, scoreBucket]
+                      properties:
+                        status:
+                          enum: [AVAILABLE]
+                        riskLevel:
+                          type: string
+                          enum: [LOW, MEDIUM, HIGH, CRITICAL]
+                        scoreBucket:
+                          enum: [LOW, MEDIUM, HIGH, VERY_HIGH]
+                    - allOf:
+                        - type: object
+                          required: [status, scoreBucket]
+                          properties:
+                            status:
+                              enum: [UNAVAILABLE, DEGRADED, TIMEOUT, FALLBACK_USED]
+                            scoreBucket:
+                              enum: [UNAVAILABLE]
+                        - not:
+                            required: [riskLevel]
+                    - allOf:
+                        - type: object
+                          required: [engineId, status, scoreBucket, reasonCodes]
+                          properties:
+                            engineId:
+                              enum: [velocity.primary, device.primary]
+                            status:
+                              enum: [SKIPPED]
+                            scoreBucket:
+                              enum: [UNAVAILABLE]
+                            reasonCodes:
+                              maxItems: 0
+                        - not:
+                            anyOf:
+                              - required: [riskLevel]
+                              - required: [modelIdentity]
             - allOf:
                 - $ref: "#/components/schemas/MerchantEngineIdentity"
                 - type: object
@@ -6324,13 +6363,12 @@ components:
           enum: [RULES, ML_MODEL, VELOCITY, DEVICE_RISK, MERCHANT_RISK, GRAPH_RISK]
         engineStatus:
           type: string
-          enum: [AVAILABLE, UNAVAILABLE, DEGRADED, TIMEOUT, FALLBACK_USED, SKIPPED]
+          enum: [AVAILABLE, UNAVAILABLE, DEGRADED, TIMEOUT, FALLBACK_USED]
         signalCategory:
           type: string
           enum: [FRAUD_SIGNAL, OPERATIONAL_SIGNAL, DIAGNOSTIC_SIGNAL]
         riskLevel:
           type: string
-          nullable: true
           enum: [LOW, MEDIUM, HIGH, CRITICAL]
         scoreBucket:
           type: string
@@ -6358,14 +6396,13 @@ components:
               required: [engineStatus, signalCategory, scoreBucket]
               properties:
                 engineStatus:
-                  enum: [AVAILABLE, UNAVAILABLE, DEGRADED, TIMEOUT, FALLBACK_USED, NOT_APPLICABLE]
+                  enum: [AVAILABLE, UNAVAILABLE, DEGRADED, TIMEOUT, FALLBACK_USED]
                 signalCategory:
                   enum: [OPERATIONAL_SIGNAL]
-                riskLevel:
-                  nullable: true
-                  enum: [null]
                 scoreBucket:
                   enum: [UNAVAILABLE]
+              not:
+                required: [riskLevel]
             - type: object
               required: [engineStatus, signalCategory, scoreBucket]
               properties:
@@ -6373,11 +6410,10 @@ components:
                   enum: [DEGRADED, UNAVAILABLE]
                 signalCategory:
                   enum: [DIAGNOSTIC_SIGNAL]
-                riskLevel:
-                  nullable: true
-                  enum: [null]
                 scoreBucket:
                   enum: [UNAVAILABLE]
+              not:
+                required: [riskLevel]
         - oneOf:
             - allOf:
                 - $ref: "#/components/schemas/MerchantEngineIdentity"

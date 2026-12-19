@@ -13,7 +13,8 @@ import { normalizeSession } from "../auth/session.js";
 import { createBffAuthProvider, createDemoAuthProvider, createOidcAuthProvider } from "../auth/authProvider.js";
 import { createInMemoryOidcSessionSource } from "../auth/oidcSessionSource.js";
 import {
-  publicEngineIntelligenceApiPayload,
+  dedicatedEngineIntelligenceFixture,
+  dedicatedEngineIntelligenceMutationPayload,
   readSharedEngineIntelligenceFixture,
   type SharedMutationCase
 } from "../test-utils/engineIntelligenceBoundaryFixtures.js";
@@ -2041,7 +2042,9 @@ describe("alertsApi auth headers", () => {
 
   it("getEngineIntelligenceReturnsAvailableData", async () => {
     const signal = new AbortController().signal;
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(engineIntelligenceAvailable()));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(engineIntelligenceAvailable({
+      transactionId: "txn.valid:001"
+    })));
 
     const result = await getEngineIntelligence("txn.valid:001", { signal });
 
@@ -2070,8 +2073,75 @@ describe("alertsApi auth headers", () => {
     });
   });
 
+  it("accepts Java-serialized dedicated full, fallback and not-projected responses", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    fetchMock.mockResolvedValueOnce(jsonResponse(readSharedEngineIntelligenceFixture(
+      "dedicated_read_model_full_response.json"
+    )));
+    const full = await getEngineIntelligence("txn-full");
+
+    expect(full).toMatchObject({ state: "available", transactionId: "txn-full", generatedAt: "2026-06-02T13:00:00Z" });
+    expect(full.engines.map(({ engineId }) => engineId)).toEqual([
+      "rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary"
+    ]);
+    expect(full.engines.slice(2).map(({ status }) => status)).toEqual(["SKIPPED", "SKIPPED", "SKIPPED", "SKIPPED"]);
+    expect(full.engines[1]).toMatchObject({ status: "TIMEOUT" });
+    expect(full.engines[1]).not.toHaveProperty("riskLevel");
+    expect(full.diagnosticSignals[1]).toMatchObject({ signalCategory: "OPERATIONAL_SIGNAL", engineStatus: "TIMEOUT" });
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(readSharedEngineIntelligenceFixture(
+      "dedicated_read_model_fallback_response.json"
+    )));
+    const fallback = await getEngineIntelligence("txn-fallback");
+    expect(fallback).toMatchObject({ state: "available", transactionId: "txn-fallback" });
+    expect(fallback.engines[1]).toMatchObject({ status: "FALLBACK_USED", reasonCodes: ["ML_MODEL_UNAVAILABLE"] });
+    expect(fallback.engines[1]).not.toHaveProperty("riskLevel");
+    expect(fallback.diagnosticSignals[1]).toMatchObject({
+      engineStatus: "FALLBACK_USED", signalCategory: "OPERATIONAL_SIGNAL"
+    });
+    expect(fallback.diagnosticSignals[1]).not.toHaveProperty("riskLevel");
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(readSharedEngineIntelligenceFixture(
+      "dedicated_read_model_not_projected_response.json"
+    )));
+    await expect(getEngineIntelligence("txn-old")).resolves.toEqual({
+      state: "not-projected", available: false, transactionId: "txn-old", reason: "NOT_PROJECTED"
+    });
+  });
+
+  it.each([
+    ["dedicated_read_model_persisted_insert_response.json", "2026-12-19T15:52:52.123456789Z"],
+    ["dedicated_read_model_persisted_nanosecond_response.json", "2026-12-19T15:52:53.987654321Z"]
+  ])("preserves generatedAt nanos from persisted dedicated Mongo fixture %s", async (fixtureName, generatedAt) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    fetchMock.mockResolvedValueOnce(jsonResponse(readSharedEngineIntelligenceFixture(fixtureName)));
+
+    const response = await getEngineIntelligence("txn-fdp95-001");
+
+    expect(response).toMatchObject({ state: "available", transactionId: "txn-fdp95-001" });
+    expect(response.generatedAt).toBe(generatedAt);
+    expect(response.engines).toHaveLength(6);
+  });
+
+  it.each([
+    ["embedded root status", (response) => { response.status = "DEGRADED"; }],
+    ["embedded not-applicable status", (response) => { response.engines[2].status = "NOT_APPLICABLE"; }],
+    ["missing required Rules engine", (response) => { response.engines.splice(0, 1); }],
+    ["nonempty skipped engine", (response) => { response.engines[2].reasonCodes = ["RAPID_PLN_20K_BURST"]; }],
+    ["explicit null unavailable risk", (response) => { response.engines[1].riskLevel = null; }],
+    ["impossible available operational signal", (response) => { response.diagnosticSignals[1].engineStatus = "AVAILABLE"; }]
+  ])("rejects Java-serialized dedicated response with %s", async (_name, mutate) => {
+    const response = JSON.parse(JSON.stringify(readSharedEngineIntelligenceFixture(
+      "dedicated_read_model_full_response.json"
+    )));
+    mutate(response);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(response));
+
+    await expect(getEngineIntelligence("txn-full")).resolves.toMatchObject({ state: "unavailable", available: false });
+  });
+
   it("bounds raw UTF-8 response bytes before parsing engine intelligence", async () => {
-    const body = `${JSON.stringify(engineIntelligenceAvailable())}${" ".repeat(20_000)}`;
+    const body = `${JSON.stringify(engineIntelligenceAvailable({ transactionId: "txn.valid:001" }))}${" ".repeat(20_000)}`;
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(body, {
       status: 200,
       headers: { "Content-Type": "application/json" }
@@ -2083,6 +2153,7 @@ describe("alertsApi auth headers", () => {
 
   it("getEngineIntelligenceAcceptsCanonicalSixEngineDeviceDiagnosticWithoutDroppingIt", async () => {
     const response = engineIntelligenceAvailable({
+      transactionId: "txn.valid:001",
       engines: [
         engineResult(),
         mlEngineResult(),
@@ -2130,9 +2201,9 @@ describe("alertsApi auth headers", () => {
         const candidate = result.engines.find((engine) => engine.engineId === engineId);
         if (candidate) {
           expect(candidate.scoreBucket).toBe("UNAVAILABLE");
-          expect(candidate.riskLevel).toBe("");
+          expect(candidate).not.toHaveProperty("riskLevel");
           expect(candidate).not.toHaveProperty("modelIdentity");
-          if (candidate.status === "NOT_APPLICABLE") {
+          if (candidate.status === "SKIPPED") {
             expect(candidate.reasonCodes).toEqual([]);
           } else {
             expect(candidate.status).toMatch(/^(?:DEGRADED|UNAVAILABLE)$/);
@@ -2142,7 +2213,7 @@ describe("alertsApi auth headers", () => {
     }
   });
 
-  it("rejects every shared public boundary mutation through the dedicated EI API normalizer", async () => {
+  it("accepts the dedicated Java baseline before rejecting applicable shared boundary mutations", async () => {
     const corpus = readSharedEngineIntelligenceFixture<{
       expectedCaseCount: number;
       cases: SharedMutationCase[];
@@ -2150,15 +2221,23 @@ describe("alertsApi auth headers", () => {
     expect(corpus.cases).toHaveLength(corpus.expectedCaseCount);
     const fetchMock = vi.spyOn(globalThis, "fetch");
 
+    fetchMock.mockResolvedValueOnce(jsonResponse(dedicatedEngineIntelligenceFixture("txn-public-boundary")));
+    const pristine = await apiClient.getEngineIntelligence("txn-public-boundary");
+    expect(pristine).toMatchObject({ state: "available", engineCount: 6, transactionId: "txn-public-boundary" });
+    expect(pristine.engines.map(({ engineId }) => engineId)).toEqual([
+      "rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary"
+    ]);
+
     let rejected = 0;
     for (const mutationCase of corpus.cases) {
-      fetchMock.mockResolvedValueOnce(jsonResponse(publicEngineIntelligenceApiPayload(mutationCase)));
+      const response = dedicatedEngineIntelligenceMutationPayload(mutationCase);
+      if (!response) continue;
+      fetchMock.mockResolvedValueOnce(jsonResponse(response));
       await expect(apiClient.getEngineIntelligence("txn-public-boundary"), mutationCase.caseId)
         .resolves.toMatchObject({ state: "unavailable", available: false });
       rejected++;
     }
-    expect(rejected).toBe(corpus.expectedCaseCount);
-    expect(rejected).toBeGreaterThan(0);
+    expect(rejected).toBe(16);
   });
 
   it.each([
@@ -2203,6 +2282,7 @@ describe("alertsApi auth headers", () => {
 
   it("getEngineIntelligenceFailsClosedOnDeviceReasonOutsideAllowlist", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(engineIntelligenceAvailable({
+      transactionId: "txn.valid:001",
       engines: [engineResult(), mlEngineResult(), notEvaluatedEngine("velocity.primary", "VELOCITY"),
         deviceEngineResult({ reasonCodes: ["device-id:customer-123"] }),
         notEvaluatedEngine("merchant.primary", "MERCHANT_RISK"), notEvaluatedEngine("graph.primary", "GRAPH_RISK")],
@@ -2441,7 +2521,7 @@ describe("alertsApi auth headers", () => {
 
   it("getEngineIntelligenceAcceptsSharedCanonicalSixEngineGoldenFixture", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(engineIntelligenceAvailable(
-      canonicalApiResponse("engine_intelligence_canonical_six_engine_golden.json", "txn-1")
+      canonicalApiResponse("engine_intelligence_canonical_six_engine_golden.json", "txn-golden")
     )));
 
     await expect(getEngineIntelligence("txn-golden")).resolves.toMatchObject({
@@ -2541,10 +2621,12 @@ describe("alertsApi auth headers", () => {
       })]
     })));
 
-    await expect(getEngineIntelligence("txn-1")).resolves.toMatchObject({
+    const result = await getEngineIntelligence("txn-1");
+    expect(result).toMatchObject({
       state: "available",
-      diagnosticSignals: [expect.objectContaining({ signalCategory: "OPERATIONAL_SIGNAL", riskLevel: "" })]
+      diagnosticSignals: [expect.objectContaining({ signalCategory: "OPERATIONAL_SIGNAL" })]
     });
+    expect(result.diagnosticSignals[0]).not.toHaveProperty("riskLevel");
   });
 
   it("uses the signal category from the engine intelligence contract", async () => {
@@ -2669,7 +2751,7 @@ function evidenceTimeline() {
 
 function engineIntelligenceAvailable(overrides = {}) {
   const response = {
-    transactionId: "txn.valid:001",
+    transactionId: "txn-1",
     available: true,
     generatedAt: "2026-06-02T10:00:00Z",
     comparison: comparison(),
@@ -2930,7 +3012,7 @@ function scoredTransactionDetail(overrides = {}) {
 }
 
 function engineResult(overrides = {}) {
-  return {
+  const result = {
     engineId: "rules.primary",
     engineType: "RULES",
     status: "AVAILABLE",
@@ -2939,14 +3021,15 @@ function engineResult(overrides = {}) {
     reasonCodes: ["HIGH_VELOCITY"],
     ...overrides
   };
+  if (result.riskLevel == null) delete result.riskLevel;
+  return result;
 }
 
 function notEvaluatedEngine(engineId, engineType) {
   return {
     engineId,
     engineType,
-    status: "NOT_APPLICABLE",
-    riskLevel: null,
+    status: "SKIPPED",
     scoreBucket: "UNAVAILABLE",
     reasonCodes: []
   };
@@ -2975,7 +3058,7 @@ function mlEngineResult(overrides = {}) {
 }
 
 function diagnosticSignal(overrides = {}) {
-  return {
+  const signal = {
     engineId: "rules.primary",
     engineType: "RULES",
     engineStatus: "AVAILABLE",
@@ -2985,6 +3068,8 @@ function diagnosticSignal(overrides = {}) {
     reasonCode: "HIGH_VELOCITY",
     ...overrides
   };
+  if (signal.riskLevel == null) delete signal.riskLevel;
+  return signal;
 }
 
 function deviceEngineResult(overrides = {}) {
@@ -3031,15 +3116,22 @@ function sharedEngineIntelligenceFixture(name) {
 function canonicalApiResponse(fixturePath, transactionId) {
   const summary = JSON.parse(JSON.stringify(sharedEngineIntelligenceFixture(fixturePath)));
   for (const engine of summary.engines) {
-    if (engine.status === "SKIPPED") engine.status = "NOT_APPLICABLE";
+    if (engine.riskLevel == null) delete engine.riskLevel;
+  }
+  for (const signal of summary.diagnosticSignals) {
+    if (signal.riskLevel == null) delete signal.riskLevel;
   }
   return {
     transactionId,
     available: true,
-    ...summary,
+    generatedAt: summary.generatedAt,
+    comparison: summary.comparison,
     engineCount: summary.engines.length,
     diagnosticSignalCount: summary.diagnosticSignals.length,
-    warningCount: summary.warnings.length
+    warningCount: summary.warnings.length,
+    engines: summary.engines,
+    diagnosticSignals: summary.diagnosticSignals,
+    warnings: summary.warnings
   };
 }
 

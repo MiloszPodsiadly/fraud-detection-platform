@@ -194,6 +194,60 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
     }
 
     @Test
+    void openApiAcceptsJavaSerializedFixturesAtBothBoundariesAndRejectsDedicatedMutations() throws Exception {
+        Map<String, Object> dedicatedFull = sharedFixtureMap("dedicated_read_model_full_response.json");
+        Map<String, Object> dedicatedFallback = sharedFixtureMap("dedicated_read_model_fallback_response.json");
+        Map<String, Object> dedicatedNotProjected = sharedFixtureMap("dedicated_read_model_not_projected_response.json");
+        assertValid("EngineIntelligenceReadModel", dedicatedFull);
+        assertValid("EngineIntelligenceReadModel", dedicatedFallback);
+        assertValid("EngineIntelligenceReadModel", dedicatedNotProjected);
+
+        for (String fixture : List.of(
+                "embedded_transaction_engine_intelligence_available.json",
+                "embedded_transaction_engine_intelligence_absent.json",
+                "embedded_transaction_engine_intelligence_unavailable.json")) {
+            Map<String, Object> embedded = sharedFixtureMap(fixture);
+            assertValid("EngineIntelligenceResponse", embedded);
+            Map<String, Object> detail = toMap(scoredTransactionDetail(canonicalResponse()));
+            detail.put("engineIntelligence", embedded);
+            assertValid("ScoredTransactionDetailResponse", detail);
+        }
+
+        assertReadModelMutationRejected("required Rules engine skipped", instance -> {
+            Map<String, Object> rules = engine(instance, 0);
+            rules.put("status", "SKIPPED");
+            rules.remove("riskLevel");
+            rules.put("scoreBucket", "UNAVAILABLE");
+            rules.put("reasonCodes", List.of());
+        });
+        assertReadModelMutationRejected("populated optional skipped row", instance ->
+                engine(instance, 2).put("reasonCodes", List.of("RAPID_PLN_20K_BURST")));
+        assertReadModelMutationRejected("risk null instead of omitted", instance ->
+                engine(instance, 1).put("riskLevel", null));
+        assertReadModelMutationRejected("invalid model identity", instance -> engine(instance, 1).put(
+                "modelIdentity", Map.of(
+                        "modelName", "invalid/model",
+                        "modelVersion", "2026-12-19",
+                        "featureContractVersion", "feature-contract-v2")));
+        assertReadModelMutationRejected("embedded-only status", instance ->
+                engine(instance, 2).put("status", "NOT_APPLICABLE"));
+        assertReadModelMutationRejected("skipped diagnostic signal status", instance ->
+                map(list(instance.get("diagnosticSignals")).get(1)).put("engineStatus", "SKIPPED"));
+    }
+
+    @Test
+    void readModelSchemaLeavesCrossArraySignalOwnershipToRuntimeValidation() throws Exception {
+        Map<String, Object> baseline = sharedFixtureMap("dedicated_read_model_full_response.json");
+        assertThat(validator.validate("EngineIntelligenceReadModel", baseline)).isEmpty();
+        Map<String, Object> mismatchedSignal = mutate(baseline, instance ->
+                map(list(instance.get("diagnosticSignals")).get(1)).put("engineStatus", "AVAILABLE"));
+
+        assertThat(validator.validate("EngineIntelligenceReadModel", mismatchedSignal)).isEmpty();
+        assertThat(validateReadModelSemantics(mismatchedSignal))
+                .contains("candidate read model signal identity and status must match its parent engine");
+    }
+
+    @Test
     void instanceValidationAcceptsFullPathCompositionFixture() throws Exception {
         assertValid("EngineIntelligenceResponse", publicApiFixtureMap("engine-intelligence-full-path-composition-response.json"));
     }
@@ -1164,6 +1218,27 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                 new TypeReference<>() {
                 }
         );
+    }
+
+    private Map<String, Object> sharedFixtureMap(String name) throws Exception {
+        return objectMapper.readValue(
+                sharedEngineIntelligenceFixturePath(name).toFile(),
+                new TypeReference<>() { }
+        );
+    }
+
+    private void assertReadModelMutationRejected(
+            String caseName,
+            java.util.function.Consumer<Map<String, Object>> mutation
+    ) throws Exception {
+        Map<String, Object> pristine = sharedFixtureMap("dedicated_read_model_full_response.json");
+        assertThat(validator.validate("EngineIntelligenceReadModel", pristine))
+                .as("pristine dedicated Java fixture before %s", caseName)
+                .isEmpty();
+        Map<String, Object> changed = mutate(pristine, mutation);
+        assertThat(validator.validate("EngineIntelligenceReadModel", changed))
+                .as("dedicated schema rejects %s", caseName)
+                .isNotEmpty();
     }
 
     private Path publicApiFixturePath(String name) {

@@ -40,8 +40,20 @@ export const SIGNAL_CATEGORIES = new Set(["FRAUD_SIGNAL", "OPERATIONAL_SIGNAL", 
 export const RESPONSE_STATUSES = new Set(["AVAILABLE", "ABSENT", "UNAVAILABLE", "DEGRADED"]);
 const ENGINE_RESULT_REQUIRED_KEYS = Object.freeze(["engineId", "engineType", "status", "riskLevel", "scoreBucket", "reasonCodes"]);
 const ENGINE_RESULT_ALLOWED_KEYS = Object.freeze([...ENGINE_RESULT_REQUIRED_KEYS, "modelIdentity"]);
+const DEDICATED_ENGINE_RESULT_REQUIRED_KEYS = Object.freeze([
+  "engineId", "engineType", "status", "scoreBucket", "reasonCodes"
+]);
+const DEDICATED_ENGINE_RESULT_ALLOWED_KEYS = Object.freeze([
+  ...DEDICATED_ENGINE_RESULT_REQUIRED_KEYS, "riskLevel", "modelIdentity"
+]);
 const DIAGNOSTIC_SIGNAL_REQUIRED_KEYS = Object.freeze([
   "engineId", "engineType", "engineStatus", "signalCategory", "riskLevel", "scoreBucket", "reasonCode"
+]);
+const DEDICATED_DIAGNOSTIC_SIGNAL_REQUIRED_KEYS = Object.freeze([
+  "engineId", "engineType", "engineStatus", "signalCategory", "scoreBucket", "reasonCode"
+]);
+const DEDICATED_DIAGNOSTIC_SIGNAL_ALLOWED_KEYS = Object.freeze([
+  ...DEDICATED_DIAGNOSTIC_SIGNAL_REQUIRED_KEYS, "riskLevel"
 ]);
 const INTERNAL_DIAGNOSTIC_SIGNAL_STATUSES = new Set([
   "AVAILABLE", "UNAVAILABLE", "TIMEOUT", "DEGRADED", "FALLBACK_USED"
@@ -267,9 +279,23 @@ export function isEngineShape(engine: unknown): engine is EngineResult {
   return isEngineShapeForStatuses(engine, ENGINE_STATUSES, "SKIPPED");
 }
 
-/** Validates the engine status vocabulary emitted by both public EI endpoints. */
+/** Validates the embedded public endpoint, which uses NOT_APPLICABLE and explicit nullable riskLevel. */
 export function isPublicEngineShape(engine: unknown): engine is EngineResult {
   return isEngineShapeForStatuses(engine, PUBLIC_ENGINE_STATUSES, "NOT_APPLICABLE");
+}
+
+/** Validates the dedicated read-model wire shape, including NON_NULL riskLevel serialization. */
+export function isDedicatedEngineShape(engine: unknown): engine is DedicatedEngineResult {
+  if (!isPlainObject(engine)
+    || !hasRequiredKeys(engine, DEDICATED_ENGINE_RESULT_REQUIRED_KEYS)
+    || !hasOnlyKnownKeys(engine, DEDICATED_ENGINE_RESULT_ALLOWED_KEYS)) {
+    return false;
+  }
+  const hasRiskLevel = Object.prototype.hasOwnProperty.call(engine, "riskLevel");
+  if (hasRiskLevel ? !oneOf(engine.riskLevel, RISK_LEVELS) : engine.status === "AVAILABLE") {
+    return false;
+  }
+  return isEngineSemanticallyValid(engine, ENGINE_STATUSES, "SKIPPED");
 }
 
 function isEngineShapeForStatuses(
@@ -281,6 +307,14 @@ function isEngineShapeForStatuses(
       || !hasRequiredKeys(engine, ENGINE_RESULT_REQUIRED_KEYS)
       || !hasOnlyKnownKeys(engine, ENGINE_RESULT_ALLOWED_KEYS)
       ) return false;
+  return isEngineSemanticallyValid(engine, allowedStatuses, notEvaluatedStatus);
+}
+
+function isEngineSemanticallyValid(
+  engine: Record<string, unknown>,
+  allowedStatuses: ReadonlySet<string>,
+  notEvaluatedStatus: "SKIPPED" | "NOT_APPLICABLE"
+): boolean {
   const engineId = engine.engineId;
   const status = engine.status;
   const scoreBucket = engine.scoreBucket;
@@ -341,6 +375,23 @@ export function isPublicDiagnosticSignalShape(signal: unknown): signal is Engine
   return isDiagnosticSignalShapeForStatuses(signal, PUBLIC_DIAGNOSTIC_SIGNAL_STATUSES);
 }
 
+/** Validates the dedicated read-model signal shape, where null riskLevel is omitted by Jackson. */
+export function isDedicatedDiagnosticSignalShape(signal: unknown): signal is DedicatedEngineDiagnosticSignal {
+  if (!isPlainObject(signal)
+    || !hasRequiredKeys(signal, DEDICATED_DIAGNOSTIC_SIGNAL_REQUIRED_KEYS)
+    || !hasOnlyKnownKeys(signal, DEDICATED_DIAGNOSTIC_SIGNAL_ALLOWED_KEYS)) {
+    return false;
+  }
+  const hasRiskLevel = Object.prototype.hasOwnProperty.call(signal, "riskLevel");
+  if (hasRiskLevel && !oneOf(signal.riskLevel, RISK_LEVELS)) {
+    return false;
+  }
+  if (signal.engineStatus === "AVAILABLE" && signal.signalCategory === "FRAUD_SIGNAL" && !hasRiskLevel) {
+    return false;
+  }
+  return isDiagnosticSignalSemanticallyValid(signal, INTERNAL_DIAGNOSTIC_SIGNAL_STATUSES);
+}
+
 function isDiagnosticSignalShapeForStatuses(
   signal: unknown,
   allowedStatuses: ReadonlySet<string>
@@ -348,7 +399,14 @@ function isDiagnosticSignalShapeForStatuses(
   return isPlainObject(signal)
     && hasRequiredKeys(signal, DIAGNOSTIC_SIGNAL_REQUIRED_KEYS)
     && hasOnlyKnownKeys(signal, ["engineId", "engineType", "engineStatus", "signalCategory", "riskLevel", "scoreBucket", "reasonCode"])
-    && safeString(signal.engineId, MAX_PUBLIC_STRING_LENGTH)
+    && isDiagnosticSignalSemanticallyValid(signal, allowedStatuses);
+}
+
+function isDiagnosticSignalSemanticallyValid(
+  signal: Record<string, unknown>,
+  allowedStatuses: ReadonlySet<string>
+): boolean {
+  return safeString(signal.engineId, MAX_PUBLIC_STRING_LENGTH)
     && oneOf(signal.engineType, ENGINE_TYPES)
     && isExpectedEngineType(signal.engineId, signal.engineType)
     && oneOf(signal.engineStatus, allowedStatuses)
@@ -737,5 +795,6 @@ function hasControlCharacter(value: string): boolean {
   return /[\u0000-\u001F\u007F]/.test(value);
 }
 import type {
-  EngineComparison, EngineDiagnosticSignal, EngineResult, EngineWarning
+  DedicatedEngineDiagnosticSignal, DedicatedEngineResult, EngineComparison, EngineDiagnosticSignal, EngineResult,
+  EngineWarning
 } from "./engineIntelligenceContractTypes.js";

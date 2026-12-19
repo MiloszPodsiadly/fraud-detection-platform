@@ -33,6 +33,7 @@ class EngineIntelligenceApiArchitectureGuardTest {
             "analyst-console-ui/src/components/AnalystRecommendationPanel.test.tsx",
             "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.tsx",
             "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.test.tsx",
+            "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.integration.test.tsx",
             "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractTypes.ts",
             "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.ts",
             "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.test.ts",
@@ -89,8 +90,11 @@ class EngineIntelligenceApiArchitectureGuardTest {
     @Test
     void uiExposesEngineIntelligenceOnlyThroughBoundedReadAndFeedbackSurfaces() throws Exception {
         assertThat(engineIntelligenceUiSurfaceFiles())
+                .contains("analyst-console-ui/src/components/TransactionRiskIntelligencePanel.integration.test.tsx")
                 .doesNotContain("analyst-console-ui/src/workspace/PromotionReviewReadinessScopeGuard.test.tsx")
                 .isSubsetOf(FDP97_ANALYST_CONSOLE_ENGINE_INTELLIGENCE_ALLOWED_FILES);
+        assertThat(FDP97_ANALYST_CONSOLE_ENGINE_INTELLIGENCE_ALLOWED_FILES)
+                .doesNotContain("analyst-console-ui/src/components/TransactionRiskIntelligencePanel.other-test.tsx");
     }
 
     @Test

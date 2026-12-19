@@ -128,7 +128,7 @@ class EngineIntelligenceContractCorpusTest {
         assertThat(cases.isArray()).isTrue();
         assertThat(cases.size()).isEqualTo(publicCases.get("expectedCaseCount").intValue());
         assertThat(publicCases.path("baseFixture").asText())
-                .isEqualTo("engine_intelligence_canonical_six_engine_golden.json");
+                .isEqualTo("embedded_transaction_engine_intelligence_available.json");
 
         Set<String> caseIds = new HashSet<>();
         int exercisedCases = 0;

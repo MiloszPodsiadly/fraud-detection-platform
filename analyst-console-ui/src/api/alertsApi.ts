@@ -26,7 +26,7 @@ import {
   isEmergencyRetirementAudit, isEmergencyRetirementReceipt, isIssuedEmergencyGrant
 } from "../governance/emergencyRetirementContracts.js";
 import type {
-  EngineComparison, EngineDiagnosticSignal, EngineResult, EngineWarning
+  DedicatedEngineDiagnosticSignal, DedicatedEngineResult, EngineComparison, EngineWarning
 } from "../engineIntelligence/engineIntelligenceContractTypes.js";
 import type {
   EmergencyAffectedSelector, EmergencyRetirementAuthorizationCommand, EmergencyRetirementRequestCommand
@@ -958,6 +958,8 @@ function engineIntelligenceRequestOptions({ signal }: SignalOptions = {}) {
 }
 
 function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransactionId: string) {
+  // This is the dedicated read-model endpoint. Its wire vocabulary intentionally differs from the
+  // embedded public response: internal engine statuses are preserved after dedicated validation.
   if (!engineIntelligenceContract.isPlainObject(response)) {
     return unavailableEngineIntelligence(fallbackTransactionId);
   }
@@ -968,11 +970,14 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
     return unavailableEngineIntelligence(fallbackTransactionId);
   }
 
-  const transactionId = safeRenderableString(response.transactionId) || fallbackTransactionId;
-  if (!isValidEngineIntelligenceTransactionId(transactionId)) {
+  const transactionId = safeRenderableString(response.transactionId);
+  if (!isValidEngineIntelligenceTransactionId(transactionId) || transactionId !== fallbackTransactionId) {
     return unavailableEngineIntelligence(fallbackTransactionId);
   }
   if (response.available === false && response.reason === "NOT_PROJECTED") {
+    if (!engineIntelligenceContract.hasOnlyKeys(response, ["transactionId", "available", "reason"])) {
+      return unavailableEngineIntelligence(transactionId);
+    }
     return Object.freeze({
       state: "not-projected",
       available: false,
@@ -993,6 +998,7 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
 
   if (
     response.available !== true
+    || Object.prototype.hasOwnProperty.call(response, "reason")
     || !engineIntelligenceContract.isCanonicalEngineIntelligenceTimestamp(response.generatedAt)
     || !Number.isInteger(response.engineCount)
     || response.engineCount !== engineIntelligenceContract.MAX_ENGINE_INTELLIGENCE_ENGINES
@@ -1025,14 +1031,6 @@ function normalizeEngineIntelligenceResponse(response: unknown, fallbackTransact
     )) {
     return unavailableEngineIntelligence(transactionId);
   }
-  const derivedStatus = engineIntelligenceContract.deriveEngineIntelligenceResponseStatus(
-    engineResults.source,
-    warningResults.source
-  );
-  if (response.status !== undefined && response.status !== derivedStatus) {
-    return unavailableEngineIntelligence(transactionId);
-  }
-
   return Object.freeze({
     state: "available",
     available: true,
@@ -1085,10 +1083,10 @@ function normalizeEngineResults(values: unknown) {
     return null;
   }
   const normalized = [];
-  const source: EngineResult[] = [];
+  const source: DedicatedEngineResult[] = [];
   const entries: unknown[] = values;
   for (const value of entries) {
-    if (!engineIntelligenceContract.isPublicEngineShape(value)) {
+    if (!engineIntelligenceContract.isDedicatedEngineShape(value)) {
       return null;
     }
     const reasonCodes = normalizeReasonCodes(value.reasonCodes);
@@ -1101,7 +1099,7 @@ function normalizeEngineResults(values: unknown) {
       engineType: value.engineType,
       status: value.status,
       scoreBucket: value.scoreBucket,
-      riskLevel: value.riskLevel ?? "",
+      ...(value.riskLevel === undefined ? {} : { riskLevel: value.riskLevel }),
       reasonCodes: Object.freeze(reasonCodes),
       ...(value.modelIdentity ? { modelIdentity: Object.freeze({ ...value.modelIdentity }) } : {})
     };
@@ -1118,10 +1116,10 @@ function normalizeDiagnosticSignals(values: unknown) {
     return null;
   }
   const normalized = [];
-  const source: EngineDiagnosticSignal[] = [];
+  const source: DedicatedEngineDiagnosticSignal[] = [];
   const entries: unknown[] = values;
   for (const value of entries) {
-    if (!engineIntelligenceContract.isPublicDiagnosticSignalShape(value)) {
+    if (!engineIntelligenceContract.isDedicatedDiagnosticSignalShape(value)) {
       return null;
     }
     const reasonCode = safeRenderableString(value.reasonCode);
@@ -1136,7 +1134,7 @@ function normalizeDiagnosticSignals(values: unknown) {
       engineType: value.engineType,
       engineStatus: value.engineStatus,
       scoreBucket: value.scoreBucket,
-      riskLevel: value.riskLevel ?? "",
+      ...(value.riskLevel === undefined ? {} : { riskLevel: value.riskLevel }),
       reasonCodes: Object.freeze(reasonCodes)
     }));
   }

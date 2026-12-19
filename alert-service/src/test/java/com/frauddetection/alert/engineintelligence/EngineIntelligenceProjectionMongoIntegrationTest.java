@@ -2,11 +2,35 @@ package com.frauddetection.alert.engineintelligence;
 
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
+import com.frauddetection.alert.controller.ScoredTransactionController;
+import com.frauddetection.alert.domain.ScoredTransaction;
+import com.frauddetection.alert.domain.ScoringOccurrenceOwnership;
+import com.frauddetection.alert.engineintelligence.api.EngineIntelligenceReadController;
 import com.frauddetection.alert.observability.AlertServiceMetrics;
 import com.frauddetection.alert.engineintelligence.api.EngineIntelligenceProjectionReadUnavailableException;
 import com.frauddetection.alert.engineintelligence.api.EngineIntelligenceReadService;
 import com.frauddetection.alert.engineintelligence.api.EngineIntelligenceReadModelMapper;
+import com.frauddetection.alert.mapper.AlertResponseMapper;
+import com.frauddetection.alert.mapper.EngineIntelligenceResponseMapper;
+import com.frauddetection.alert.mapper.ScoredTransactionResponseMapper;
 import com.frauddetection.alert.persistence.ScoredTransactionRepository;
+import com.frauddetection.alert.service.ScoredTransactionSearchPolicy;
+import com.frauddetection.alert.service.TransactionMonitoringUseCase;
+import com.frauddetection.common.events.engine.FraudEngineStatus;
+import com.frauddetection.common.events.engine.FraudEngineType;
+import com.frauddetection.common.events.enums.RiskLevel;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceAgreementStatus;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceComparison;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceComparisonType;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceDiagnosticSignal;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceEngineResult;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceRiskMismatchStatus;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreBucket;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreDeltaBucket;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceSignalCategory;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceWarningCode;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceWarningSummary;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +49,7 @@ import org.testcontainers.containers.MongoDBContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.bson.Document;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -137,6 +162,70 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
         assertThat(readModel.engines()).extracting(engine -> engine.engineId())
                 .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
                         "merchant.primary", "graph.primary");
+    }
+
+    @Test
+    void generatedAtRetainsNanosecondsAcrossInsertReplacementReloadAndRestBoundaries() throws Exception {
+        Instant firstGeneratedAt = Instant.parse("2026-12-19T15:52:52.123456789Z");
+        Instant replacementGeneratedAt = Instant.parse("2026-12-19T15:52:53.987654321Z");
+        ScoringOccurrenceOwnership firstOwnership = new ScoringOccurrenceOwnership(
+                "evt-fdp95-first",
+                firstGeneratedAt.minusSeconds(1),
+                "a".repeat(64)
+        );
+        ScoringOccurrenceOwnership replacementOwnership = new ScoringOccurrenceOwnership(
+                "evt-fdp95-replacement",
+                replacementGeneratedAt.minusSeconds(1),
+                "b".repeat(64)
+        );
+        EngineIntelligenceProjection firstCandidate = projectionAt(firstOwnership, firstGeneratedAt);
+        EngineIntelligenceProjection replacementCandidate = projectionAt(replacementOwnership, replacementGeneratedAt);
+        EngineIntelligenceProjectionWriteFence writeFence = new EngineIntelligenceProjectionWriteFence(mongoTemplate);
+
+        assertThat(firstCandidate.getEngineCount()).isEqualTo(6);
+        assertThat(writeFence.write(firstCandidate).status())
+                .isEqualTo(EngineIntelligenceProjectionWriteResult.Status.ACCEPTED);
+
+        // Verify the round-trip from persisted state rather than from the candidate instance.
+        EngineIntelligenceProjection inserted = repository.findById("txn-fdp95-001").orElseThrow();
+        assertThat(inserted.getGeneratedAt()).isEqualTo(firstGeneratedAt);
+        Document insertedRaw = storedProjection();
+        assertThat(insertedRaw.get("generatedAt"))
+                .isInstanceOf(String.class)
+                .isEqualTo(firstGeneratedAt.toString());
+        assertThat(inserted.getEngines()).hasSize(6);
+        assertRestBoundaryFixtures(
+                restBoundaryJsonFor(firstOwnership),
+                firstGeneratedAt,
+                "dedicated_read_model_persisted_insert_response.json",
+                "embedded_transaction_engine_intelligence_persisted_insert.json"
+        );
+
+        assertThat(writeFence.write(replacementCandidate).status())
+                .isEqualTo(EngineIntelligenceProjectionWriteResult.Status.ACCEPTED);
+        EngineIntelligenceProjection replaced = repository.findById("txn-fdp95-001").orElseThrow();
+        assertThat(replaced.getGeneratedAt()).isEqualTo(replacementGeneratedAt);
+        assertThat(replaced.scoringOccurrenceOwnership()).isEqualTo(replacementOwnership);
+        Document replacedRaw = storedProjection();
+        assertThat(replacedRaw.get("generatedAt"))
+                .isInstanceOf(String.class)
+                .isEqualTo(replacementGeneratedAt.toString());
+        assertThat(replacedRaw.get("sourceEventId")).isEqualTo("evt-fdp95-replacement");
+        assertThat(((List<?>) replacedRaw.get("engines"))).hasSize(6);
+
+        assertThat(writeFence.write(replacementCandidate).status())
+                .isEqualTo(EngineIntelligenceProjectionWriteResult.Status.ACCEPTED);
+        assertThat(writeFence.write(firstCandidate).status())
+                .isEqualTo(EngineIntelligenceProjectionWriteResult.Status.STALE);
+        EngineIntelligenceProjection afterReplays = repository.findById("txn-fdp95-001").orElseThrow();
+        assertThat(afterReplays.getGeneratedAt()).isEqualTo(replacementGeneratedAt);
+        assertThat(afterReplays.scoringOccurrenceOwnership()).isEqualTo(replacementOwnership);
+        assertRestBoundaryFixtures(
+                restBoundaryJsonFor(replacementOwnership),
+                replacementGeneratedAt,
+                "dedicated_read_model_persisted_nanosecond_response.json",
+                "embedded_transaction_engine_intelligence_persisted_nanosecond.json"
+        );
     }
 
     @Test
@@ -283,6 +372,148 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
         );
     }
 
+    private EngineIntelligenceProjection projectionAt(
+            com.frauddetection.alert.domain.ScoringOccurrenceOwnership ownership,
+            Instant generatedAt
+    ) {
+        EngineIntelligenceProjectionMapper mapper = new EngineIntelligenceProjectionMapper(
+                new EngineIntelligenceProjectionPolicy(),
+                Clock.fixed(generatedAt, ZoneOffset.UTC)
+        );
+        EngineIntelligenceProjection result = mapper.map(
+                "txn-fdp95-001",
+                ownership,
+                fullSummaryAt(generatedAt),
+                null
+        ).projection().orElseThrow();
+        assertThat(result.getEngineCount()).isEqualTo(6);
+        return result;
+    }
+
+    private RestBoundaryJson restBoundaryJsonFor(ScoringOccurrenceOwnership ownership) throws Exception {
+        ScoredTransactionRepository scoredTransactionRepository = mock(ScoredTransactionRepository.class);
+        when(scoredTransactionRepository.findById("txn-fdp95-001"))
+                .thenReturn(Optional.of(scoredDocument(ownership)));
+        EngineIntelligenceReadService readService = new EngineIntelligenceReadService(
+                scoredTransactionRepository,
+                repository,
+                new EngineIntelligenceReadModelMapper()
+        );
+        JsonMapper jsonMapper = JsonMapper.builder().findAndAddModules().build();
+        String dedicatedJson = jsonMapper.writeValueAsString(
+                new EngineIntelligenceReadController(readService).read("txn-fdp95-001")
+        );
+
+        ScoredTransaction scoredTransaction = new ScoredTransaction(
+                "txn-fdp95-001", "cust-fdp95-001", "corr-fdp95-001", null,
+                ownership.sourceEventCreatedAt(), null, null, 0.82d, RiskLevel.HIGH, true,
+                List.of("HIGH_VELOCITY"), null, ownership, null
+        );
+        TransactionMonitoringUseCase monitoringUseCase = mock(TransactionMonitoringUseCase.class);
+        when(monitoringUseCase.getScoredTransaction("txn-fdp95-001")).thenReturn(scoredTransaction);
+        ScoredTransactionController scoredTransactionController = new ScoredTransactionController(
+                monitoringUseCase,
+                new ScoredTransactionResponseMapper(new AlertResponseMapper()),
+                readService,
+                new EngineIntelligenceResponseMapper(),
+                new ScoredTransactionSearchPolicy(),
+                new AlertServiceMetrics(new SimpleMeterRegistry())
+        );
+        String embeddedJson = jsonMapper.writeValueAsString(
+                scoredTransactionController.getScoredTransaction("txn-fdp95-001")
+        );
+        return new RestBoundaryJson(dedicatedJson, embeddedJson);
+    }
+
+    private void assertRestBoundaryFixtures(
+            RestBoundaryJson responses,
+            Instant expectedGeneratedAt,
+            String dedicatedFixture,
+            String embeddedFixture
+    ) throws Exception {
+        JsonMapper jsonMapper = JsonMapper.builder().findAndAddModules().build();
+        JsonNode dedicated = jsonMapper.readTree(responses.dedicatedJson());
+        assertThat(dedicated.path("generatedAt").textValue()).isEqualTo(expectedGeneratedAt.toString());
+        assertThat(dedicated.path("engines").size()).isEqualTo(6);
+        assertJsonMatchesSharedFixture(dedicatedFixture, responses.dedicatedJson());
+
+        JsonNode embedded = jsonMapper.readTree(responses.embeddedJson()).path("engineIntelligence");
+        assertThat(embedded.path("generatedAt").textValue()).isEqualTo(expectedGeneratedAt.toString());
+        assertThat(embedded.path("engines").size()).isEqualTo(6);
+        JsonNode expectedEmbedded = jsonMapper.readTree(Files.readString(sharedFixture(embeddedFixture)));
+        assertThat(embedded).isEqualTo(expectedEmbedded);
+    }
+
+    private record RestBoundaryJson(String dedicatedJson, String embeddedJson) {
+    }
+
+    private EngineIntelligenceSummary fullSummaryAt(Instant generatedAt) {
+        EngineIntelligenceEngineResult rules = new EngineIntelligenceEngineResult(
+                "rules.primary", FraudEngineType.RULES, FraudEngineStatus.AVAILABLE,
+                RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH, List.of("HIGH_VELOCITY")
+        );
+        EngineIntelligenceEngineResult ml = new EngineIntelligenceEngineResult(
+                "ml.python.primary", FraudEngineType.ML_MODEL, FraudEngineStatus.TIMEOUT,
+                null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of("ML_MODEL_TIMEOUT")
+        );
+        List<EngineIntelligenceEngineResult> engines = List.of(
+                rules,
+                ml,
+                skippedEngine("velocity.primary", FraudEngineType.VELOCITY),
+                skippedEngine("device.primary", FraudEngineType.DEVICE_RISK),
+                skippedEngine("merchant.primary", FraudEngineType.MERCHANT_RISK),
+                skippedEngine("graph.primary", FraudEngineType.GRAPH_RISK)
+        );
+        EngineIntelligenceComparison comparison = new EngineIntelligenceComparison(
+                EngineIntelligenceComparisonType.RULES_VS_ML,
+                List.of("rules.primary", "ml.python.primary"),
+                EngineIntelligenceAgreementStatus.PARTIAL,
+                EngineIntelligenceRiskMismatchStatus.NOT_COMPARABLE,
+                EngineIntelligenceScoreDeltaBucket.UNAVAILABLE
+        );
+        return new EngineIntelligenceSummary(
+                generatedAt,
+                engines,
+                comparison,
+                List.of(
+                        new EngineIntelligenceDiagnosticSignal(
+                                "rules.primary", FraudEngineType.RULES, FraudEngineStatus.AVAILABLE,
+                                EngineIntelligenceSignalCategory.FRAUD_SIGNAL, RiskLevel.HIGH,
+                                EngineIntelligenceScoreBucket.HIGH, "HIGH_VELOCITY"
+                        ),
+                        new EngineIntelligenceDiagnosticSignal(
+                                "ml.python.primary", FraudEngineType.ML_MODEL, FraudEngineStatus.TIMEOUT,
+                                EngineIntelligenceSignalCategory.OPERATIONAL_SIGNAL, null,
+                                EngineIntelligenceScoreBucket.UNAVAILABLE, "ML_MODEL_TIMEOUT"
+                        )
+                ),
+                List.of(
+                        new EngineIntelligenceWarningSummary(EngineIntelligenceWarningCode.EVIDENCE_UNSAFE_DROPPED, 1),
+                        new EngineIntelligenceWarningSummary(EngineIntelligenceWarningCode.REASON_CODE_LIMIT_APPLIED, 1)
+                )
+        );
+    }
+
+    private EngineIntelligenceEngineResult skippedEngine(String engineId, FraudEngineType engineType) {
+        return new EngineIntelligenceEngineResult(
+                engineId, engineType, FraudEngineStatus.SKIPPED, null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()
+        );
+    }
+
+    private com.frauddetection.alert.persistence.ScoredTransactionDocument scoredDocument(
+            ScoringOccurrenceOwnership ownership
+    ) {
+        var document = new com.frauddetection.alert.persistence.ScoredTransactionDocument();
+        document.setTransactionId("txn-fdp95-001");
+        document.setSourceEventId(ownership.sourceEventId());
+        document.setSourceEventCreatedAt(ownership.sourceEventCreatedAt().toString());
+        document.setSourceEventCreatedAtEpochSecond(ownership.sourceEventCreatedAt().getEpochSecond());
+        document.setSourceEventCreatedAtNano(ownership.sourceEventCreatedAt().getNano());
+        document.setSourceEventFingerprint(ownership.sourceEventFingerprint());
+        return document;
+    }
+
     private void projectAndCorruptIdentity(Update update) {
         serviceAt(T1).project(EngineIntelligenceProjectionTestFixtures.event(
                 EngineIntelligenceProjectionTestFixtures.minimalSummary()
@@ -319,6 +550,26 @@ class EngineIntelligenceProjectionMongoIntegrationTest {
             }
         }
         throw new IllegalStateException("ENGINE_INTELLIGENCE_CANONICAL_FIXTURE_MISSING");
+    }
+
+    private Path sharedFixture(String filename) {
+        Path current = Path.of(".").toAbsolutePath().normalize();
+        for (Path candidate = current; candidate != null; candidate = candidate.getParent()) {
+            Path fixture = candidate.resolve(Path.of(
+                    "common-events", "src", "test", "resources", "fixtures", "engine-intelligence", filename
+            ));
+            if (Files.isRegularFile(fixture)) {
+                return fixture;
+            }
+        }
+        throw new IllegalStateException("ENGINE_INTELLIGENCE_SHARED_FIXTURE_MISSING");
+    }
+
+    private void assertJsonMatchesSharedFixture(String fixtureName, String response) throws Exception {
+        JsonMapper jsonMapper = JsonMapper.builder().findAndAddModules().build();
+        JsonNode actual = jsonMapper.readTree(response);
+        JsonNode expected = jsonMapper.readTree(Files.readString(sharedFixture(fixtureName)));
+        assertThat(actual).isEqualTo(expected);
     }
 
     private Update update() {

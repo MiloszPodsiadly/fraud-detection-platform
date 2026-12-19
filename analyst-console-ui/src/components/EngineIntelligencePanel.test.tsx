@@ -5,9 +5,8 @@ import { resolve } from "node:path";
 import { createAlertsApiClient } from "../api/alertsApi.js";
 import { createDemoAuthProvider } from "../auth/authProvider.js";
 import {
-  publicEngineIntelligenceApiPayload,
-  readSharedEngineIntelligenceFixture,
-  type SharedMutationCase
+  dedicatedEngineIntelligenceFixture,
+  readSharedEngineIntelligenceFixture
 } from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 import { EngineIntelligencePanel } from "./EngineIntelligencePanel.jsx";
 
@@ -46,14 +45,9 @@ describe("EngineIntelligencePanel", () => {
   });
 
   it("renders an unavailable state without engine or model details for an invalid dedicated API response", async () => {
-    const corpus = readSharedEngineIntelligenceFixture<{
-      cases: SharedMutationCase[];
-    }>("engine_intelligence_public_boundary_cases.json");
-    const mutationCase = corpus.cases.find((candidate) => candidate.caseId === "public-engine-status-skipped");
-    expect(mutationCase).toBeDefined();
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(
-      publicEngineIntelligenceApiPayload(mutationCase as SharedMutationCase, "txn-1")
-    ), {
+    const dedicatedResponse = dedicatedEngineIntelligenceFixture("txn-1");
+    dedicatedResponse.status = "DEGRADED";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(dedicatedResponse), {
       status: 200,
       headers: { "Content-Type": "application/json" }
     }));
@@ -88,6 +82,25 @@ describe("EngineIntelligencePanel", () => {
     expect(screen.getByText("Rules")).toBeInTheDocument();
     expect(panelText()).toContain("rules.primary / RULES");
     expect(screen.getAllByText("HIGH_VELOCITY").length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["dedicated_read_model_full_response.json", "txn-full", "Not evaluated. No risk or score is reported.", "Engine timed out"],
+    ["dedicated_read_model_fallback_response.json", "txn-fallback", "Fallback result used", "ML_MODEL_UNAVAILABLE"]
+  ])("renders Java-serialized dedicated response %s", async (fixtureName, transactionId, expectedCopy, expectedDiagnostic) => {
+    const response = readSharedEngineIntelligenceFixture(fixtureName);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(response), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    }));
+    const apiClient = createAlertsApiClient({ session: null, authProvider: createDemoAuthProvider() });
+
+    render(<EngineIntelligencePanel transactionId={transactionId} getEngineIntelligence={apiClient.getEngineIntelligence} />);
+
+    const panel = await screen.findByTestId("engine-intelligence-panel");
+    expect(await within(panel).findByRole("heading", { name: "Engine intelligence" })).toBeInTheDocument();
+    expect(panel).toHaveTextContent(expectedCopy);
+    expect(panel).toHaveTextContent(expectedDiagnostic);
   });
 
   it("renders the shared canonical six-engine golden fixture", async () => {

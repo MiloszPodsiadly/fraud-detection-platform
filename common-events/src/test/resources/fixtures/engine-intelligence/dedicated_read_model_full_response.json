@@ -1,0 +1,31 @@
+{
+  "transactionId": "txn-full",
+  "available": true,
+  "generatedAt": "2026-06-02T13:00:00Z",
+  "comparison": {
+    "comparisonType": "RULES_VS_ML",
+    "comparedEngineIds": ["rules.primary", "ml.python.primary"],
+    "agreementStatus": "PARTIAL",
+    "riskMismatchStatus": "NOT_COMPARABLE",
+    "scoreDeltaBucket": "UNAVAILABLE"
+  },
+  "engineCount": 6,
+  "diagnosticSignalCount": 2,
+  "warningCount": 2,
+  "engines": [
+    { "engineId": "rules.primary", "engineType": "RULES", "status": "AVAILABLE", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCodes": ["HIGH_VELOCITY"] },
+    { "engineId": "ml.python.primary", "engineType": "ML_MODEL", "status": "TIMEOUT", "scoreBucket": "UNAVAILABLE", "reasonCodes": ["ML_MODEL_TIMEOUT"] },
+    { "engineId": "velocity.primary", "engineType": "VELOCITY", "status": "SKIPPED", "scoreBucket": "UNAVAILABLE", "reasonCodes": [] },
+    { "engineId": "device.primary", "engineType": "DEVICE_RISK", "status": "SKIPPED", "scoreBucket": "UNAVAILABLE", "reasonCodes": [] },
+    { "engineId": "merchant.primary", "engineType": "MERCHANT_RISK", "status": "SKIPPED", "scoreBucket": "UNAVAILABLE", "reasonCodes": [] },
+    { "engineId": "graph.primary", "engineType": "GRAPH_RISK", "status": "SKIPPED", "scoreBucket": "UNAVAILABLE", "reasonCodes": [] }
+  ],
+  "diagnosticSignals": [
+    { "engineId": "rules.primary", "engineType": "RULES", "engineStatus": "AVAILABLE", "signalCategory": "FRAUD_SIGNAL", "riskLevel": "HIGH", "scoreBucket": "HIGH", "reasonCode": "HIGH_VELOCITY" },
+    { "engineId": "ml.python.primary", "engineType": "ML_MODEL", "engineStatus": "TIMEOUT", "signalCategory": "OPERATIONAL_SIGNAL", "scoreBucket": "UNAVAILABLE", "reasonCode": "ML_MODEL_TIMEOUT" }
+  ],
+  "warnings": [
+    { "warningCode": "EVIDENCE_UNSAFE_DROPPED", "count": 1 },
+    { "warningCode": "REASON_CODE_LIMIT_APPLIED", "count": 1 }
+  ]
+}

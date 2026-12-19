@@ -1,7 +1,7 @@
 {
   "purpose": "Negative public response mutations shared by the dedicated EI API and embedded transaction detail consumers.",
-  "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
-  "expectedCaseCount": 18,
+  "baseFixture": "embedded_transaction_engine_intelligence_available.json",
+  "expectedCaseCount": 19,
   "cases": [
     {
       "caseId": "required-rules-not-applicable-clean-slot",
@@ -44,7 +44,7 @@
             {
               "engineId": "velocity.primary",
               "engineType": "VELOCITY",
-              "engineStatus": "NOT_APPLICABLE",
+              "engineStatus": "UNAVAILABLE",
               "signalCategory": "OPERATIONAL_SIGNAL",
               "riskLevel": null,
               "scoreBucket": "UNAVAILABLE",
@@ -87,7 +87,7 @@
       ]
     },
     {
-      "caseId": "optional-not-applicable-with-contradictory-signal-status",
+      "caseId": "optional-not-applicable-with-fraud-signal",
       "operations": [
         {
           "op": "set",
@@ -96,11 +96,11 @@
             {
               "engineId": "velocity.primary",
               "engineType": "VELOCITY",
-              "engineStatus": "UNAVAILABLE",
-              "signalCategory": "OPERATIONAL_SIGNAL",
-              "riskLevel": null,
-              "scoreBucket": "UNAVAILABLE",
-              "reasonCode": "VELOCITY_FEATURES_UNAVAILABLE"
+              "engineStatus": "AVAILABLE",
+              "signalCategory": "FRAUD_SIGNAL",
+              "riskLevel": "HIGH",
+              "scoreBucket": "HIGH",
+              "reasonCode": "RAPID_PLN_20K_BURST"
             }
           ]
         }
@@ -115,8 +115,7 @@
     {
       "caseId": "public-engine-status-fallback-used",
       "operations": [
-        { "op": "set", "path": "engines/2/status", "value": "FALLBACK_USED" },
-        { "op": "set", "path": "engines/2/reasonCodes", "value": ["VELOCITY_FEATURES_UNAVAILABLE"] }
+        { "op": "set", "path": "engines/2/status", "value": "FALLBACK_USED" }
       ]
     },
     {
@@ -160,9 +159,15 @@
       ]
     },
     {
-      "caseId": "response-status-contradicts-healthy-optional-slots",
+      "caseId": "response-status-claims-available-while-ml-times-out",
       "operations": [
-        { "op": "set", "path": "status", "value": "DEGRADED" }
+        { "op": "set", "path": "status", "value": "AVAILABLE" }
+      ]
+    },
+    {
+      "caseId": "canonical-engine-slot-wrong-type",
+      "operations": [
+        { "op": "set", "path": "engines/2/engineType", "value": "RULES" }
       ]
     },
     {
