@@ -93,7 +93,6 @@ class EngineIntelligenceProjectionModelTest {
         return new EngineIntelligenceProjection(
                 "txn-fdp95-model",
                 EngineIntelligenceProjectionTestFixtures.occurrence(),
-                1,
                 NOW,
                 EngineIntelligenceComparisonType.RULES_VS_ML,
                 List.of("rules.primary", "ml.python.primary"),

@@ -220,7 +220,6 @@ class AnalystRecommendationServiceTest {
     ) {
         List<EngineIntelligenceEngineResult> completedEngines = completedRequiredEngines(List.of(engines));
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-19T10:00:01Z"),
                 completedEngines,
                 comparisonFor(completedEngines),
@@ -278,7 +277,7 @@ class AnalystRecommendationServiceTest {
                     .orElse(RiskLevel.LOW);
             completed.add(ml(rulesRisk, rulesRisk == RiskLevel.LOW ? "LOW_MODEL_RISK" : "MODEL_HIGH_RISK"));
         }
-        return completed;
+        return com.frauddetection.scoring.EngineIntelligenceTestSupport.completeWithNotEvaluatedSlots(completed);
     }
 
     private EngineIntelligenceComparison comparisonFor(List<EngineIntelligenceEngineResult> engines) {

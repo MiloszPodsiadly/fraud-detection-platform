@@ -7,14 +7,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** Authoritative ownership policy for bounded public Engine Intelligence reason codes. */
+/** Authoritative ownership of bounded public Engine Intelligence reason codes. */
 public final class EngineIntelligenceReasonCodePolicy {
-    // Same canonical input signal is independently derived by all three non-device producers.
     private static final Set<String> NON_DEVICE_SHARED_REASON_CODES = Set.of("RAPID_PLN_20K_BURST");
-    // Both Rules and the Python model explain these common feature values; Velocity does not emit them.
     private static final Set<String> RULES_ML_SHARED_REASON_CODES = Set.of(
             "DEVICE_NOVELTY", "COUNTRY_MISMATCH", "PROXY_OR_VPN", "MERCHANT_CONCENTRATION");
-    // The Python model and Velocity signal derive these from the same transaction-window features.
     private static final Set<String> ML_VELOCITY_SHARED_REASON_CODES = Set.of(
             "TRANSACTION_VELOCITY", "RECENT_AMOUNT_ACCUMULATION");
     private static final Set<String> RULES_REASON_CODES = Set.of(
@@ -44,10 +41,19 @@ public final class EngineIntelligenceReasonCodePolicy {
             "DEVICE_SHARED_DEVICE_UNTRUSTED_SOURCE", "DEVICE_COUNTRY_MISMATCH_UNSUPPORTED_SOURCE",
             "DEVICE_COUNTRY_MISMATCH_UNTRUSTED_SOURCE", "DEVICE_PROXY_OR_VPN_UNSUPPORTED_SOURCE",
             "DEVICE_PROXY_OR_VPN_UNTRUSTED_SOURCE");
+    private static final Set<String> MERCHANT_REASON_CODES = Set.of(
+            "MERCHANT_SCORE_NOT_CALIBRATED", "MERCHANT_SIGNALS_UNAVAILABLE",
+            "MERCHANT_FIRST_OBSERVED_IN_WINDOW", "MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW");
+    private static final Set<String> GRAPH_REASON_CODES = Set.of(
+            "GRAPH_SIGNAL_NOT_CALIBRATED", "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED",
+            "GRAPH_OWNER_EVIDENCE_PENDING", "GRAPH_PROVIDER_NOT_CONFIGURED",
+            "GRAPH_AUTHORITY_UNAVAILABLE", "GRAPH_READ_DEADLINE_EXCEEDED", "GRAPH_ACCESS_REJECTED",
+            "GRAPH_AUTHORITY_DENIED", "GRAPH_OWNER_CONFLICT", "GRAPH_CANDIDATE_SET_INCOMPLETE");
     private static final Set<String> SHARED_ORCHESTRATOR_REASON_CODES = Set.of(
             "ORCHESTRATOR_ENGINE_EXCEPTION", "ORCHESTRATOR_ENGINE_NULL_RESULT",
             "ORCHESTRATOR_ENGINE_PUBLICATION_FAILURE", "ORCHESTRATOR_ENGINE_REJECTED",
             "ORCHESTRATOR_ENGINE_TIMEOUT");
+
     private static final Map<String, Set<String>> REASON_CODES_BY_ENGINE = Map.of(
             FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
             merge(NON_DEVICE_SHARED_REASON_CODES, RULES_ML_SHARED_REASON_CODES,
@@ -59,11 +65,12 @@ public final class EngineIntelligenceReasonCodePolicy {
             merge(NON_DEVICE_SHARED_REASON_CODES, ML_VELOCITY_SHARED_REASON_CODES,
                     VELOCITY_REASON_CODES, SHARED_ORCHESTRATOR_REASON_CODES),
             FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
-            merge(DEVICE_REASON_CODES, SHARED_ORCHESTRATOR_REASON_CODES)
+            merge(DEVICE_REASON_CODES, SHARED_ORCHESTRATOR_REASON_CODES),
+            FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID, MERCHANT_REASON_CODES,
+            FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID, GRAPH_REASON_CODES
     );
     private static final Set<String> KNOWN_REASON_CODES = REASON_CODES_BY_ENGINE.values().stream()
-            .flatMap(Set::stream)
-            .collect(Collectors.toUnmodifiableSet());
+            .flatMap(Set::stream).collect(Collectors.toUnmodifiableSet());
 
     private EngineIntelligenceReasonCodePolicy() {
     }
@@ -73,7 +80,7 @@ public final class EngineIntelligenceReasonCodePolicy {
     }
 
     public static boolean isAllowedForEngine(String engineId, String reasonCode) {
-        return REASON_CODES_BY_ENGINE.getOrDefault(engineId, Set.of()).contains(reasonCode);
+        return reasonCodesForEngine(engineId).contains(reasonCode);
     }
 
     public static void requireOwnedByEngine(String engineId, String reasonCode) {
@@ -86,15 +93,22 @@ public final class EngineIntelligenceReasonCodePolicy {
         return DEVICE_REASON_CODES;
     }
 
+    public static Set<String> merchantCandidateReasonCodes() {
+        return MERCHANT_REASON_CODES;
+    }
+
+    public static Set<String> graphCandidateReasonCodes() {
+        return GRAPH_REASON_CODES;
+    }
+
     public static Set<String> sharedOrchestratorReasonCodes() {
         return SHARED_ORCHESTRATOR_REASON_CODES;
     }
 
-    static Set<String> reasonCodesForEngine(String engineId) {
+    public static Set<String> reasonCodesForEngine(String engineId) {
         return REASON_CODES_BY_ENGINE.getOrDefault(engineId, Set.of());
     }
 
-    @SafeVarargs
     private static Set<String> merge(Set<String>... groups) {
         LinkedHashSet<String> merged = new LinkedHashSet<>();
         for (Set<String> group : groups) {

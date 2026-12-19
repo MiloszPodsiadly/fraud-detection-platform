@@ -27,11 +27,18 @@ to the public DTOs. It is called only for disabled-by-default producer diagnosti
 `transactions.scored` consumer boundary. Missing, malformed, retired, and future versions fail closed. Absence of this
 marker is not evidence that a record is safely historical and never selects a permissive parser.
 
-`EngineIntelligenceSummary.contractVersion` is required and equals `2` on the current wire. The producer uses this
-version even when optional engines are absent. Current readers reject nested v1, missing, and unknown versions. Rules
-and ML are required; Velocity and Device Risk are optional in canonical order. The comparator remains exactly
+Engine Intelligence has one versionless nested schema. A present summary contains exactly the six identities in the
+canonical order defined by `FraudEngineIdentityContract`; there is no nested version selector or alternate two/four
+engine format. A slot records its truthful status, including `SKIPPED` where the engine was not evaluated. The fixed
+inventory does not assert that every engine executed or authorize candidate execution. The comparator remains exactly
 `RULES_VS_ML` over `[rules.primary, ml.python.primary]`. The outer
-`TransactionScoredEvent.eventContractVersion=2` is independent from this nested version.
+`TransactionScoredEvent.eventContractVersion=2` is an independent event contract and remains unchanged.
+
+Alert-service Mongo projection, pending recovery, REST/OpenAPI, feedback export, and Analyst Console use the same
+canonical nested shape. They do not preserve or dispatch on an Engine Intelligence nested version. Historical payloads
+with the retired nested `contractVersion` field fail closed; no implicit upgrade, downgrade, or dual-reader path is
+provided. The approved pre-release cutover and retained-data handling are documented in the
+[single-contract decision](engine_intelligence_contract_version_adr.md).
 
 ## Current-version acceptance and controlled cutover
 
@@ -70,16 +77,16 @@ bucket or detached from its summary. The exact field is not part of the public E
 
 ## Payload Limits
 
-The current nested contract allows at most four engines, five diagnostic signals, ten warning summaries, five reason
-codes per engine, and 128 characters per bounded string. The summary is also capped at 16 KiB of serialized UTF-8,
-checked at byte-oriented ingress and egress before parsing or publishing.
+The nested contract requires exactly six engines, at most five diagnostic signals, ten warning summaries, five reason
+codes per engine, and 128 characters per bounded string. The summary is capped at 16 KiB (16,384 bytes) of serialized
+UTF-8, checked at byte-oriented ingress and egress before parsing or publishing.
 
-The one known identity set is `rules.primary`, `ml.python.primary`, `velocity.primary`, and `device.primary`, in that
-canonical order. Rules and ML are required; Velocity and Device Risk are optional diagnostics. Missing required engines
-or an unsupported nested version is corruption, not an operational representation. Operational failure is represented
-by a present engine result with a non-AVAILABLE status and bounded reason code, not by omitting the engine. Historical
-nested v1 records are not reinterpreted by current readers; see the code/deployment matrix in the
-[contract version decision](engine_intelligence_contract_version_adr.md).
+The canonical identity order is `rules.primary`, `ml.python.primary`, `velocity.primary`, `device.primary`,
+`merchant.primary`, and `graph.primary`, with exact identity/type pairing. Rules and ML are required comparison
+participants; the other slots may truthfully be `SKIPPED`, `UNAVAILABLE`, or another allowed operational status.
+Candidate identities remain diagnostic-only and cannot alter score or decision semantics. Missing, duplicate, reordered,
+unknown, or incorrectly typed slots and a nested `contractVersion` field are malformed input. Operational failure is
+represented by the corresponding present engine result and bounded reason code, not by omitting a slot.
 
 Public timestamps use canonical UTC RFC3339 with uppercase `Z`, valid calendar dates from year `0001` through `9999`,
 hour `00-23`, second `00-59`, and optional fractional seconds from 1 through 9 digits. Offsets, timezone-less strings,
@@ -87,7 +94,7 @@ leap seconds, `24:00`, year `0000`, and longer fractions are invalid.
 
 ## Public Field Allowlist
 
-The public shape contains only contract version, timestamp, bounded engine summaries, comparison
+The public shape contains timestamp, bounded engine summaries, comparison
 metadata, diagnostic signals, and warning code counts. Engine identities and reason codes use
 allowlists.
 
@@ -172,8 +179,9 @@ The public contract was deployed before runtime emission. Producer diagnostic en
 and follows a consumer-first rollout.
 Historical consumers may reject unknown top-level fields, so emission must remain explicitly
 controlled and required consumers must remain compatible with the current contract.
-Rollback to an earlier consumer is not guaranteed to preserve contract-v2 readability and must not be treated as a
-compatibility strategy. Consumer compatibility requires explicit proof before either rollout or rollback.
+Rollback to an earlier consumer is not guaranteed to preserve readability of outer `TransactionScoredEvent` version 2
+or the canonical nested summary and must not be treated as a compatibility strategy. Consumer compatibility requires
+explicit proof before either rollout or rollback.
 
 Producer mapping must use `PublicEngineIntelligenceMapper` or an explicitly reviewed equivalent.
 Producer mapping must preserve timeout does not mean low risk, missing score does not become zero,

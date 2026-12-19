@@ -14,6 +14,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 class AlertServiceEngineIntelligenceProjectionFixtureTest {
@@ -41,8 +42,7 @@ class AlertServiceEngineIntelligenceProjectionFixtureTest {
                 AlertServiceTransactionScoredEventFixtureLoader.minimalEngineIntelligence()
         );
 
-        assertThat(projection.getContractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
-        assertThat(projection.getEngineCount()).isEqualTo(2);
+        assertThat(projection.getEngineCount()).isEqualTo(6);
     }
 
     @Test
@@ -51,7 +51,7 @@ class AlertServiceEngineIntelligenceProjectionFixtureTest {
                 AlertServiceTransactionScoredEventFixtureLoader.fullBoundedEngineIntelligence()
         );
 
-        assertThat(projection.getEngineCount()).isEqualTo(2);
+        assertThat(projection.getEngineCount()).isEqualTo(6);
         assertThat(projection.getDiagnosticSignalCount()).isEqualTo(2);
         assertThat(projection.getWarningCount()).isEqualTo(2);
     }
@@ -62,7 +62,7 @@ class AlertServiceEngineIntelligenceProjectionFixtureTest {
                 AlertServiceTransactionScoredEventFixtureLoader.minimalEngineIntelligence()
         );
 
-        assertThat(projection.getEngineCount()).isEqualTo(2);
+        assertThat(projection.getEngineCount()).isEqualTo(6);
         assertThat(projection.getComparisonType().name()).isEqualTo("RULES_VS_ML");
         assertThat(projection.getComparedEngineIds())
                 .containsExactly("rules.primary", "ml.python.primary");
@@ -91,12 +91,10 @@ class AlertServiceEngineIntelligenceProjectionFixtureTest {
     }
 
     @Test
-    void unknownNestedFieldsAreIgnored() {
-        EngineIntelligenceProjection projection = project(
-                AlertServiceTransactionScoredEventFixtureLoader.unknownNestedEngineIntelligenceFields()
-        );
-
-        assertThat(projection.getEngineCount()).isEqualTo(2);
+    void unknownNestedFieldsAreRejectedBeforeProjection() {
+        assertThatThrownBy(AlertServiceTransactionScoredEventFixtureLoader::unknownNestedEngineIntelligenceFields)
+                .isInstanceOf(org.apache.kafka.common.errors.SerializationException.class)
+                .hasMessageContaining("Unable to deserialize Kafka payload");
     }
 
     private EngineIntelligenceProjection project(com.frauddetection.common.events.contract.TransactionScoredEvent event) {

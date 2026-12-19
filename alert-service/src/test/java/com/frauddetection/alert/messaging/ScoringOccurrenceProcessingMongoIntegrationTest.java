@@ -2,6 +2,8 @@ package com.frauddetection.alert.messaging;
 
 import com.frauddetection.alert.config.KafkaTopicProperties;
 import com.frauddetection.alert.domain.FraudCaseStatus;
+import com.frauddetection.alert.engineintelligence.EngineIntelligencePendingProjection;
+import com.frauddetection.alert.engineintelligence.EngineIntelligencePendingProjectionService;
 import com.frauddetection.alert.engineintelligence.EngineIntelligenceProjection;
 import com.frauddetection.alert.engineintelligence.EngineIntelligenceProjectionMapper;
 import com.frauddetection.alert.engineintelligence.EngineIntelligenceProjectionPolicy;
@@ -67,6 +69,8 @@ import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
 import com.frauddetection.common.events.intelligence.MlModelIdentity;
 import com.frauddetection.common.events.intelligence.MlPredictionEvidence;
 import com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissionReason;
+import com.frauddetection.common.events.kafka.JacksonKafkaDeserializer;
+import com.frauddetection.common.events.kafka.JacksonKafkaSerializer;
 import com.frauddetection.common.testsupport.fixture.TransactionFixtures;
 import com.mongodb.MongoException;
 import com.mongodb.client.model.IndexOptions;
@@ -75,6 +79,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.SimpleMongoClientDatabaseFactory;
@@ -103,7 +108,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @Testcontainers
@@ -422,32 +427,86 @@ class ScoringOccurrenceProcessingMongoIntegrationTest {
     }
 
     @Test
-    void newerOccurrenceWithInvalidDiagnosticsCannotInheritPreviousModelIdentity() {
+    void newerOccurrenceWithUnavailableDiagnosticsCannotInheritPreviousModelIdentity() {
         TransactionScoredEvent earlier = event("event-a", BASE_TIME, 0.81d, "model-a");
-        EngineIntelligenceSummary invalidDiagnostics = spy(engineIntelligence(
-                BASE_TIME.plusSeconds(1),
-                "model-b",
-                0.42d
-        ));
-        when(invalidDiagnostics.contractVersion()).thenReturn(EngineIntelligenceSummary.CONTRACT_VERSION + 1);
-        TransactionScoredEvent newer = event(
-                "event-b",
-                BASE_TIME.plusSeconds(1),
-                0.42d,
-                "model-b",
-                invalidDiagnostics
-        );
+        TransactionScoredEvent newer = event("event-b", BASE_TIME.plusSeconds(1), 0.42d, "model-b");
+        byte[] wirePayload = new JacksonKafkaSerializer<TransactionScoredEvent>()
+                .serialize("transactions.scored", newer);
+        TransactionScoredEvent wireEvent = new JacksonKafkaDeserializer<>(TransactionScoredEvent.class)
+                .deserialize("transactions.scored", wirePayload);
+
+        assertThat(wireEvent).isEqualTo(newer);
+        assertThat(wireEvent.engineIntelligence().engines())
+                .extracting(EngineIntelligenceEngineResult::engineId)
+                .containsExactly(
+                        "rules.primary",
+                        "ml.python.primary",
+                        "velocity.primary",
+                        "device.primary",
+                        "merchant.primary",
+                        "graph.primary"
+                );
 
         process(earlier);
-        process(newer);
+        processEvidence(earlier);
 
-        assertThat(mongoTemplate.findById(TRANSACTION_ID, ScoredTransactionDocument.class))
-                .extracting(ScoredTransactionDocument::getSourceEventId)
-                .isEqualTo("event-b");
-        assertThat(mongoTemplate.findById(TRANSACTION_ID, EngineIntelligenceProjection.class))
-                .extracting(EngineIntelligenceProjection::getSourceEventId)
-                .isEqualTo("event-a");
-        assertThat(engineIntelligenceReadService.read(TRANSACTION_ID).available()).isFalse();
+        // Commit the newer authoritative scoring occurrence before faulting only the separate EI projection path.
+        transactionTemplate.executeWithoutResult(status -> listener.onMessage(wireEvent, null));
+
+        EngineIntelligenceProjectionWriteFence unavailableWriteFence =
+                mock(EngineIntelligenceProjectionWriteFence.class);
+        when(unavailableWriteFence.write(any()))
+                .thenThrow(new IllegalStateException("diagnostic store unavailable"));
+        EngineIntelligenceProjectionService unavailableProjection = new EngineIntelligenceProjectionService(
+                unavailableWriteFence,
+                new EngineIntelligenceProjectionMapper(new EngineIntelligenceProjectionPolicy()),
+                new AlertServiceMetrics(new SimpleMeterRegistry()),
+                scoredTransactionRepository
+        );
+        EngineIntelligenceProjectionEventListener projectionListener = new EngineIntelligenceProjectionEventListener(
+                unavailableProjection,
+                new EngineIntelligencePendingProjectionService(
+                        mongoTemplate,
+                        new EngineIntelligenceProjectionPolicy()
+                )
+        );
+
+        assertThatThrownBy(() -> projectionListener.onMessage(wireEvent))
+                .isInstanceOf(EngineIntelligenceProjectionService.ProjectionStoreUnavailableException.class)
+                .hasMessage("ENGINE_INTELLIGENCE_PROJECTION_STORE_UNAVAILABLE");
+        processEvidence(wireEvent);
+
+        ArgumentCaptor<EngineIntelligenceProjection> attemptedProjection =
+                ArgumentCaptor.forClass(EngineIntelligenceProjection.class);
+        verify(unavailableWriteFence).write(attemptedProjection.capture());
+        assertThat(attemptedProjection.getValue().getSourceEventId()).isEqualTo("event-b");
+        assertThat(attemptedProjection.getValue().getEngines())
+                .filteredOn(engine -> "ml.python.primary".equals(engine.engineId()))
+                .singleElement()
+                .satisfies(engine -> assertThat(engine.modelIdentity().modelVersion()).isEqualTo("model-b"));
+
+        assertCurrentScoredOccurrence("event-b", RiskLevel.HIGH, true);
+        assertThat(mongoTemplate.findById(TRANSACTION_ID, ScoredTransactionDocument.class).getFraudScore())
+                .isEqualTo(0.42d);
+        EngineIntelligenceProjection retainedOlderProjection = mongoTemplate.findById(
+                TRANSACTION_ID,
+                EngineIntelligenceProjection.class
+        );
+        assertThat(retainedOlderProjection).isNotNull();
+        assertThat(retainedOlderProjection.getSourceEventId()).isEqualTo("event-a");
+        assertThat(retainedOlderProjection.getEngines())
+                .filteredOn(engine -> "ml.python.primary".equals(engine.engineId()))
+                .singleElement()
+                .satisfies(engine -> assertThat(engine.modelIdentity().modelVersion()).isEqualTo("model-a"));
+
+        var currentRead = engineIntelligenceReadService.read(TRANSACTION_ID);
+        assertThat(currentRead.available()).isFalse();
+        assertThat(currentRead.reason()).isEqualTo("NOT_PROJECTED");
+        assertThat(currentRead.engines()).isNull();
+        assertThat(currentRead.diagnosticSignals()).isNull();
+        assertThat(mongoTemplate.count(new Query(), EngineIntelligencePendingProjection.class)).isZero();
+        assertExactlyOneBusinessEffect();
+        assertHistoricalEvidence(earlier, wireEvent);
     }
 
     @Test
@@ -1136,7 +1195,6 @@ class ScoringOccurrenceProcessingMongoIntegrationTest {
 
     private EngineIntelligenceSummary engineIntelligence(Instant generatedAt, String modelVersion, double score) {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 generatedAt,
                 List.of(
                         new EngineIntelligenceEngineResult(
@@ -1155,7 +1213,15 @@ class ScoringOccurrenceProcessingMongoIntegrationTest {
                                 EngineIntelligenceScoreBucket.from(FraudEngineStatus.AVAILABLE, score),
                                 List.of("MODEL_HIGH_RISK"),
                                 modelIdentity(modelVersion)
-                        )
+                        ),
+                        new EngineIntelligenceEngineResult("velocity.primary", FraudEngineType.VELOCITY,
+                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        new EngineIntelligenceEngineResult("device.primary", FraudEngineType.DEVICE_RISK,
+                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        new EngineIntelligenceEngineResult("merchant.primary", FraudEngineType.MERCHANT_RISK,
+                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()),
+                        new EngineIntelligenceEngineResult("graph.primary", FraudEngineType.GRAPH_RISK,
+                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of())
                 ),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,

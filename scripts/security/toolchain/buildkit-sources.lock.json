@@ -38,9 +38,9 @@
       "libcrypto3": { "version": "3.5.10-r0", "sha256": "4d83ddbbfb98473a7a203abcef0388a1ded210d9e08d9605cc3efb1f5904c817" },
       "libssl3": { "version": "3.5.10-r0", "sha256": "f854b75592662f5cf4057386deda2af70b88cf24c688ab516c45bb08039534a4" },
       "openssl": { "version": "3.5.10-r0", "sha256": "c6e17c4f37efd8d7393ee1b674a05dc529acedc1c10c20e3ee81eff682d491a6" },
-      "busybox": { "version": "1.37.0-r32", "sha256": "5aa726009dd00e4b0f07cc78b8ed7310c02dd628e2cc093cd8d2af577538b88b" },
-      "busybox-binsh": { "version": "1.37.0-r32", "sha256": "d07c503fd58968b3246c37a03084f053e58aaa81e7317a89983e603e93c30b8b" },
-      "ssl_client": { "version": "1.37.0-r32", "sha256": "4e3079af6bfb7ff406283fca446100744543defdbae4baa61b1787028e4d7739" }
+      "busybox": { "version": "1.37.0-r35", "sha256": "a3b1ce37f7196f6996a01815b530cbabbef2240880d453302b5a6e5bc9f24dc2" },
+      "busybox-binsh": { "version": "1.37.0-r35", "sha256": "be137b9cc3e728ce2535d1f32eaeb7700865e7595562c61a2962913e21bf7b6e" },
+      "ssl_client": { "version": "1.37.0-r35", "sha256": "80d68aab6e9dbab419e3c0b1db4ad09ba3bd383fcb70661508fc2f1a2625bbcf" }
     }
   },
   "rootlesskit": {

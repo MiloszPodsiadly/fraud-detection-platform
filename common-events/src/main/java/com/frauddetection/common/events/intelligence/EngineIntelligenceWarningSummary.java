@@ -1,10 +1,7 @@
 package com.frauddetection.common.events.intelligence;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-
 import java.util.Objects;
 
-@JsonIgnoreProperties(ignoreUnknown = true)
 public record EngineIntelligenceWarningSummary(
         EngineIntelligenceWarningCode code,
         int count

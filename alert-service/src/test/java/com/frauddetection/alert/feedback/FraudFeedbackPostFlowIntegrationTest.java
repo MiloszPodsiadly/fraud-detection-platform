@@ -32,7 +32,7 @@ import com.frauddetection.alert.security.error.SecurityErrorResponseWriter;
 import com.frauddetection.alert.security.principal.AnalystPrincipal;
 import com.frauddetection.alert.security.principal.CurrentAnalystUser;
 import com.frauddetection.alert.service.TransactionMonitoringUseCase;
-import com.frauddetection.alert.testfixtures.EngineIntelligenceV2TestFixtures;
+import com.frauddetection.alert.testfixtures.EngineIntelligenceReadModelFixtures;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.recommendation.AnalystRecommendation;
 import com.frauddetection.common.events.recommendation.AnalystRecommendationConfidence;
@@ -490,6 +490,6 @@ class FraudFeedbackPostFlowIntegrationTest {
     }
 
     private EngineIntelligenceReadModel supportedV2EngineIntelligenceReadModel() {
-        return EngineIntelligenceV2TestFixtures.rulesCriticalMlTimeoutReadModel("txn-1");
+        return EngineIntelligenceReadModelFixtures.rulesCriticalMlTimeoutReadModel("txn-1");
     }
 }

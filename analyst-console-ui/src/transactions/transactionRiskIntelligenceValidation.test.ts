@@ -1,4 +1,11 @@
 import { describe, expect, it } from "vitest";
+import {
+  publicEngineIntelligenceMutation,
+  mappedEmbeddedFixtureFromInternalSummary,
+  embeddedEngineIntelligenceFixture,
+  readSharedEngineIntelligenceFixture,
+  type SharedMutationCase
+} from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { validateTransactionRiskIntelligenceDetail } from "./transactionRiskIntelligenceValidation.js";
@@ -38,6 +45,42 @@ import {
 describe("transactionRiskIntelligenceValidation", () => {
   it("accepts valid AVAILABLE detail", () => {
     expect(validateTransactionRiskIntelligenceDetail(detail()).valid).toBe(true);
+  });
+
+  it("accepts Java-serialized embedded available, absent and unavailable responses", () => {
+    const available = readSharedEngineIntelligenceFixture("embedded_transaction_engine_intelligence_available.json");
+    const absent = readSharedEngineIntelligenceFixture("embedded_transaction_engine_intelligence_absent.json");
+    const unavailable = readSharedEngineIntelligenceFixture("embedded_transaction_engine_intelligence_unavailable.json");
+
+    expect(validateTransactionRiskIntelligenceDetail(detail({ engineIntelligence: available })).valid).toBe(true);
+    expect(validateTransactionRiskIntelligenceDetail(detail({
+      engineIntelligence: absent,
+      analystRecommendation: absentRecommendationDetail().analystRecommendation
+    })).valid).toBe(true);
+    expect(validateTransactionRiskIntelligenceDetail(detail({
+      engineIntelligence: unavailable,
+      analystRecommendation: unavailableRecommendationDetail().analystRecommendation
+    })).valid).toBe(true);
+  });
+
+  it.each([
+    ["embedded_transaction_engine_intelligence_persisted_insert.json", "2026-12-19T15:52:52.123456789Z"],
+    ["embedded_transaction_engine_intelligence_persisted_nanosecond.json", "2026-12-19T15:52:53.987654321Z"]
+  ])("accepts persisted embedded fixture %s without losing generatedAt nanos", (fixtureName, generatedAt) => {
+    const embedded = readSharedEngineIntelligenceFixture(fixtureName);
+    const result = validateTransactionRiskIntelligenceDetail(detail({ engineIntelligence: embedded }));
+
+    expect(result.valid).toBe(true);
+    if (result.valid) {
+      expect(result.detail.engineIntelligence.generatedAt).toBe(generatedAt);
+    }
+  });
+
+  it("accepts canonical candidate diagnostics without a nested engine contract version", () => {
+    const summary = candidateDiagnosticEngineIntelligence();
+    expect(validateTransactionRiskIntelligenceDetail(detail({
+      engineIntelligence: { ...summary, status: "DEGRADED" }
+    })).valid).toBe(true);
   });
 
   it.each(["A".repeat(64), "a".repeat(63), "a".repeat(65), null, {}])(
@@ -168,7 +211,7 @@ describe("transactionRiskIntelligenceValidation", () => {
     }))).toMatchObject({ valid: false, reason: "INVALID_DETAIL_TRANSACTION_AMOUNT" });
   });
 
-  it("accepts shared three-engine golden fixture", () => {
+  it("accepts the shared canonical six-engine golden fixture", () => {
     const result = validateTransactionRiskIntelligenceDetail(detail({
       engineIntelligence: {
         status: "AVAILABLE",
@@ -178,19 +221,40 @@ describe("transactionRiskIntelligenceValidation", () => {
 
     expect(result.valid).toBe(true);
     expect(result.detail.engineIntelligence.engines.map((engine) => engine.engineId)).toEqual([
-      "rules.primary",
-      "ml.python.primary",
-      "velocity.primary"
+      "rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary"
     ]);
   });
 
-  it("accepts v2 Device Risk as bounded operational diagnostic", () => {
+  it("rejects every shared public boundary mutation in embedded transaction detail", () => {
+    const corpus = readSharedEngineIntelligenceFixture<{
+      baseFixture: string;
+      expectedCaseCount: number;
+      cases: SharedMutationCase[];
+    }>("engine_intelligence_public_boundary_cases.json");
+    expect(corpus.cases).toHaveLength(corpus.expectedCaseCount);
+    const pristine = embeddedEngineIntelligenceFixture(corpus.baseFixture);
+    expect(validateTransactionRiskIntelligenceDetail(detail({ engineIntelligence: pristine })).valid).toBe(true);
+    expect(pristine.status).toBe("DEGRADED");
+    expect(pristine.engines.map(({ engineId }) => engineId)).toHaveLength(6);
+
+    let rejected = 0;
+    for (const mutationCase of corpus.cases) {
+      const result = validateTransactionRiskIntelligenceDetail(detail({
+        engineIntelligence: publicEngineIntelligenceMutation(mutationCase)
+      }));
+      expect(result.valid, mutationCase.caseId).toBe(false);
+      rejected++;
+    }
+    expect(rejected).toBe(corpus.expectedCaseCount);
+    expect(rejected).toBeGreaterThan(0);
+  });
+
+  it("accepts Device Risk as a bounded operational diagnostic in its canonical slot", () => {
     const result = validateTransactionRiskIntelligenceDetail(detail({
       engineIntelligence: {
         ...engineIntelligence(),
         status: "DEGRADED",
-        contractVersion: 2,
-        engines: [engine(), mlEngine(), deviceEngine()],
+        engines: engineIntelligence().engines.map((item) => item.engineId === "device.primary" ? deviceEngine() : item),
         diagnosticSignals: [signal(), deviceSignal()]
       }
     }));
@@ -203,10 +267,9 @@ describe("transactionRiskIntelligenceValidation", () => {
       engineIntelligence: {
         ...engineIntelligence(),
         status: "DEGRADED",
-        contractVersion: 2,
-        engines: [engine(), mlEngine(), deviceEngine({
+        engines: engineIntelligence().engines.map((item) => item.engineId === "device.primary" ? deviceEngine({
           status: "AVAILABLE", riskLevel: "HIGH", scoreBucket: "HIGH"
-        })],
+        }) : item),
         diagnosticSignals: [signal()]
       }
     }));
@@ -226,14 +289,14 @@ describe("transactionRiskIntelligenceValidation", () => {
     ["unavailable", unavailableRecommendationDetail()],
     ["degraded", degradedRecommendationDetail()]
   ])("accepts public analyst recommendation fixture %s", (_caseName, fixture) => {
-    expect(validateTransactionRiskIntelligenceDetail(fixture).valid).toBe(true);
+    const result = validateTransactionRiskIntelligenceDetail(fixture);
+    expect(result.valid, result.valid ? undefined : result.reason).toBe(true);
   });
 
   it("accepts ABSENT with explicit null fields and empty arrays", () => {
     expect(validateTransactionRiskIntelligenceDetail(detail({
       engineIntelligence: {
         status: "ABSENT",
-        contractVersion: null,
         generatedAt: null,
         comparison: null,
         engines: [],
@@ -247,7 +310,6 @@ describe("transactionRiskIntelligenceValidation", () => {
     expect(validateTransactionRiskIntelligenceDetail(detail({
       engineIntelligence: {
         status: "UNAVAILABLE",
-        contractVersion: null,
         generatedAt: null,
         comparison: null,
         engines: [],
@@ -434,34 +496,35 @@ describe("transactionRiskIntelligenceValidation", () => {
     }))).toMatchObject({ valid: false, reason: "WARNING_LIMIT_EXCEEDED" });
   });
 
-  it("accepts three known engine intelligence engines including velocity", () => {
-    expect(validateTransactionRiskIntelligenceDetail(detail({
+  it("accepts velocity in its canonical slot alongside the full engine inventory", () => {
+    const summary = engineIntelligence();
+    const velocity = engine({
+      engineId: "velocity.primary", engineType: "VELOCITY", riskLevel: "HIGH", scoreBucket: "HIGH",
+      reasonCodes: ["RAPID_PLN_20K_BURST"]
+    });
+    const result = validateTransactionRiskIntelligenceDetail(detail({
       engineIntelligence: {
-        ...engineIntelligence(),
-        engines: [
-          engine(),
-          mlEngine({ riskLevel: "MEDIUM", scoreBucket: "MEDIUM", reasonCodes: ["MODEL_HIGH_RISK"] }),
-          engine({ engineId: "velocity.primary", engineType: "VELOCITY", riskLevel: "HIGH", scoreBucket: "HIGH", reasonCodes: ["RAPID_PLN_20K_BURST"] })
-        ],
+        ...summary,
+        engines: summary.engines.map((item) => item.engineId === "velocity.primary" ? velocity : item),
         diagnosticSignals: [
-          signal(),
+          ...summary.diagnosticSignals,
           signal({
-            engineId: "velocity.primary",
-            engineType: "VELOCITY",
-            riskLevel: "HIGH",
-            scoreBucket: "HIGH",
+            engineId: "velocity.primary", engineType: "VELOCITY", riskLevel: "HIGH", scoreBucket: "HIGH",
             reasonCode: "RAPID_PLN_20K_BURST"
           })
         ]
       }
-    })).valid).toBe(true);
+    }));
+
+    expect(result.valid, result.reason).toBe(true);
   });
 
   it("rejects reasonCodes above display bound", () => {
     expect(validateTransactionRiskIntelligenceDetail(detail({
       engineIntelligence: {
         ...engineIntelligence(),
-        engines: [engine({ reasonCodes: ["A", "B", "C", "D", "E", "F"] })]
+        engines: engineIntelligence().engines.map((item) => item.engineId === "rules.primary"
+          ? engine({ reasonCodes: ["A", "B", "C", "D", "E", "F"] }) : item)
       }
     }))).toMatchObject({ valid: false, reason: "INVALID_ENGINE_INTELLIGENCE_ENGINE" });
   });
@@ -558,13 +621,13 @@ describe("transactionRiskIntelligenceValidation", () => {
     ["with invalid scoreBucket", { scoreBucket: "NOT_COMPARABLE" }]
   ])("rejects engine %s", (_caseName, engineOverride) => {
     expect(validateTransactionRiskIntelligenceDetail(detail({
-      engineIntelligence: { ...engineIntelligence(), engines: [engine(engineOverride)] }
+      engineIntelligence: { ...engineIntelligence(), engines: engineIntelligence().engines.map((item, index) => index === 0 ? engine(engineOverride) : item) }
     }))).toMatchObject({ valid: false, reason: "INVALID_ENGINE_INTELLIGENCE_ENGINE" });
   });
 
   it("rejects extra public engine field", () => {
     expect(validateTransactionRiskIntelligenceDetail(detail({
-      engineIntelligence: { ...engineIntelligence(), engines: [engine({ modelConfidence: "HIGH" })] }
+      engineIntelligence: { ...engineIntelligence(), engines: engineIntelligence().engines.map((item, index) => index === 0 ? engine({ modelConfidence: "HIGH" }) : item) }
     }))).toMatchObject({ valid: false, reason: "INVALID_ENGINE_INTELLIGENCE_ENGINE" });
   });
 
@@ -580,10 +643,9 @@ describe("transactionRiskIntelligenceValidation", () => {
             riskMismatchStatus: "NOT_COMPARABLE",
             scoreDeltaBucket: "UNAVAILABLE"
           },
-          engines: [
-            engine({ status: "UNAVAILABLE", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: ["ORCHESTRATOR_ENGINE_TIMEOUT"] }),
-            mlEngine()
-          ],
+          engines: engineIntelligence().engines.map((item, index) => index === 0
+            ? engine({ status: "UNAVAILABLE", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: ["ORCHESTRATOR_ENGINE_TIMEOUT"] })
+            : item),
           diagnosticSignals: [signal({
             engineStatus: "UNAVAILABLE",
             signalCategory: "OPERATIONAL_SIGNAL",
@@ -628,10 +690,9 @@ describe("transactionRiskIntelligenceValidation", () => {
             riskMismatchStatus: "NOT_COMPARABLE",
             scoreDeltaBucket: "UNAVAILABLE"
           },
-          engines: [
-            engine({ status: "TIMEOUT", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: ["ORCHESTRATOR_ENGINE_TIMEOUT"] }),
-            mlEngine()
-          ]
+          engines: engineIntelligence().engines.map((item, index) => index === 0
+            ? engine({ status: "TIMEOUT", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: ["ORCHESTRATOR_ENGINE_TIMEOUT"] })
+            : item)
         }),
         diagnosticSignals: [signal({
           engineStatus: "TIMEOUT",
@@ -682,7 +743,8 @@ describe("transactionRiskIntelligenceValidation", () => {
     expect(validateTransactionRiskIntelligenceDetail(detail({
       engineIntelligence: {
         ...engineIntelligence(),
-        engines: [engine({ extra: { [unsafeFieldName]: "hidden" } })]
+        engines: engineIntelligence().engines.map((item, index) => index === 0
+          ? engine({ extra: { [unsafeFieldName]: "hidden" } }) : item)
       }
     }))).toMatchObject({ valid: false, reason: "UNSAFE_DETAIL_RESPONSE" });
   });
@@ -712,44 +774,36 @@ describe("transactionRiskIntelligenceValidation", () => {
   });
 
   it.each([
-    ["duplicate rules", [engine(), engine()], "INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER"],
-    ["duplicate ml", [
-      engine(),
-      mlEngine(),
-      mlEngine({ riskLevel: "MEDIUM", scoreBucket: "MEDIUM", reasonCodes: ["MODEL_HIGH_RISK"] })
-    ], "INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER"],
-    ["duplicate velocity", [
-      engine(),
-      engine({ engineId: "velocity.primary", engineType: "VELOCITY", riskLevel: "HIGH", scoreBucket: "HIGH", reasonCodes: ["RAPID_PLN_20K_BURST"] }),
-      engine({ engineId: "velocity.primary", engineType: "VELOCITY", riskLevel: "MEDIUM", scoreBucket: "MEDIUM", reasonCodes: ["RECENT_AMOUNT_ACCUMULATION"] })
-    ], "INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER"],
-    ["duplicate with omitted ml", [
-      engine(),
-      engine(),
-      engine({ engineId: "velocity.primary", engineType: "VELOCITY", riskLevel: "HIGH", scoreBucket: "HIGH", reasonCodes: ["RAPID_PLN_20K_BURST"] })
-    ], "INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER"],
-    ["invalid order", [
-      mlEngine(),
-      engine()
-    ], "INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER"],
-    ["wrong type pair", [
-      engine({ engineId: "velocity.primary", engineType: "RULES" })
-    ], "INVALID_ENGINE_INTELLIGENCE_ENGINE"]
-  ])("rejects invalid engine identity set: %s", (_name, engines, reason) => {
+    ["duplicate rules", (engines) => { engines[1] = engine(); return engines; }, "INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER"],
+    ["duplicate ml", (engines) => { engines[2] = mlEngine(); return engines; }, "INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER"],
+    ["duplicate velocity", (engines) => { engines[3] = engine({ engineId: "velocity.primary", engineType: "VELOCITY", riskLevel: "HIGH", scoreBucket: "HIGH", reasonCodes: ["RAPID_PLN_20K_BURST"] }); return engines; }, "INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER"],
+    ["duplicate with omitted ml", (engines) => { engines[1] = engine(); return engines; }, "INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER"],
+    ["invalid order", (engines) => { [engines[0], engines[1]] = [engines[1], engines[0]]; return engines; }, "INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER"],
+    ["wrong type pair", (engines) => { engines[2] = engine({ engineId: "velocity.primary", engineType: "RULES" }); return engines; }, "INVALID_ENGINE_INTELLIGENCE_ENGINE"]
+  ])("rejects invalid engine identity set: %s", (_name, mutate, reason) => {
+    const engines = mutate(engineIntelligence().engines.slice());
     expect(validateTransactionRiskIntelligenceDetail(detail({
       engineIntelligence: { ...engineIntelligence(), engines }
     }))).toMatchObject({ valid: false, reason });
   });
 
-  it("rejects unsupported available contract version", () => {
+  it("rejects legacy engine contract version fields", () => {
     expect(validateTransactionRiskIntelligenceDetail(detail({
-      engineIntelligence: { ...engineIntelligence(), contractVersion: 3 }
-    }))).toMatchObject({ valid: false, reason: "INVALID_ENGINE_INTELLIGENCE_METADATA" });
+      engineIntelligence: { ...engineIntelligence(), contractVersion: 4 }
+    }))).toMatchObject({ valid: false, reason: "INVALID_ENGINE_INTELLIGENCE_ENVELOPE" });
     expect(validateTransactionRiskIntelligenceDetail(detail({
       engineIntelligence: { ...engineIntelligence(), contractVersion: 1 }
-    }))).toMatchObject({ valid: false, reason: "INVALID_ENGINE_INTELLIGENCE_METADATA" });
+    }))).toMatchObject({ valid: false, reason: "INVALID_ENGINE_INTELLIGENCE_ENVELOPE" });
   });
 });
+
+function sharedExpandedFixture(name) {
+  return JSON.parse(readFileSync(resolve(
+    process.cwd(),
+    "../common-events/src/test/resources/fixtures/engine-intelligence/expanded",
+    name
+  ), "utf8"));
+}
 
 function detail(overrides = {}) {
   return {
@@ -771,7 +825,6 @@ function detail(overrides = {}) {
 function engineIntelligence(overrides = {}) {
   return {
     status: "AVAILABLE",
-    contractVersion: 2,
     generatedAt: "2026-06-18T10:00:02Z",
     comparison: {
       comparisonType: "RULES_VS_ML",
@@ -780,7 +833,14 @@ function engineIntelligence(overrides = {}) {
       riskMismatchStatus: "MATERIAL_RISK_MISMATCH",
       scoreDeltaBucket: "LARGE"
     },
-    engines: [engine(), mlEngine()],
+    engines: [
+      engine(),
+      mlEngine(),
+      notEvaluatedEngine("velocity.primary", "VELOCITY"),
+      notEvaluatedEngine("device.primary", "DEVICE_RISK"),
+      notEvaluatedEngine("merchant.primary", "MERCHANT_RISK"),
+      notEvaluatedEngine("graph.primary", "GRAPH_RISK")
+    ],
     diagnosticSignals: [signal()],
     warnings: [],
     ...overrides
@@ -876,10 +936,15 @@ function mlEngine(overrides = {}) {
 }
 
 function goldenEngineIntelligence() {
-  return JSON.parse(readFileSync(resolve(
-    process.cwd(),
-    "../common-events/src/test/resources/fixtures/engine-intelligence/engine_intelligence_three_engine_golden.json"
-  ), "utf8"));
+  return embeddedEngineIntelligenceFixture("embedded_transaction_engine_intelligence_available.json");
+}
+
+function candidateDiagnosticEngineIntelligence() {
+  return mappedEmbeddedFixtureFromInternalSummary("engine_intelligence_candidate_diagnostics_golden.json");
+}
+
+function notEvaluatedEngine(engineId, engineType) {
+  return { engineId, engineType, status: "NOT_APPLICABLE", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: [] };
 }
 
 function sharedInvalidEngineIntelligenceCases() {
@@ -899,7 +964,7 @@ function sharedInvalidEngineIntelligenceResponseCases() {
 }
 
 function timestampCases() {
-  return publicApiFixture("canonical-utc-timestamp-cases.json").cases;
+  return publicApiFixture("engine-intelligence-generated-at-cases.json").cases;
 }
 
 function stringBoundaryCases() {

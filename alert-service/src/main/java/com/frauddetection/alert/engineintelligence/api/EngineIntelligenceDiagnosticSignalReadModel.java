@@ -36,4 +36,5 @@ public record EngineIntelligenceDiagnosticSignalReadModel(
         scoreBucket = signal.scoreBucket();
         reasonCode = signal.reasonCode();
     }
+
 }

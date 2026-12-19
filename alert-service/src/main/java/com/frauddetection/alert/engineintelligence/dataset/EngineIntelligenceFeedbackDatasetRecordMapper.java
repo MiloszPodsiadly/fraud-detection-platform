@@ -60,7 +60,6 @@ class EngineIntelligenceFeedbackDatasetRecordMapper {
                     signals.reasonCodes(),
                     signals.reasonCodesByEngine(),
                     signals.diagnosticSignals(),
-                    signals.engineIntelligenceContractVersion(),
                     signals.deviceEngineStatus(),
                     signals.deviceScoreBucket(),
                     signals.deviceRiskLevel()
@@ -110,7 +109,6 @@ class EngineIntelligenceFeedbackDatasetRecordMapper {
     private EngineSignals signalsFrom(EngineIntelligenceFeedbackDocument feedback, EngineIntelligenceProjection projection) {
         if (projection.getTransactionId() == null
                 || !feedback.getTransactionId().equals(projection.getTransactionId())
-                || projection.getContractVersion() != FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION
                 || projection.getGeneratedAt() == null
                 || projection.getEngines() == null
                 || projection.getDiagnosticSignals() == null) {
@@ -126,7 +124,9 @@ class EngineIntelligenceFeedbackDatasetRecordMapper {
         Map<String, List<String>> reasonCodesByEngine = new LinkedHashMap<>();
         for (EngineIntelligenceEngineResult engine : summary.engines()) {
             reasonCodes.addAll(engine.reasonCodes());
-            reasonCodesByEngine.put(engine.engineId(), engine.reasonCodes());
+            if (engine.status() != com.frauddetection.common.events.engine.FraudEngineStatus.SKIPPED) {
+                reasonCodesByEngine.put(engine.engineId(), engine.reasonCodes());
+            }
             if (engine.engineType() == FraudEngineType.ML_MODEL) {
                 ml = new EngineValues(engine.status(), engine.scoreBucket(), engine.riskLevel());
             }
@@ -154,7 +154,6 @@ class EngineIntelligenceFeedbackDatasetRecordMapper {
                 reasonCodes,
                 reasonCodesByEngine,
                 diagnosticSignals,
-                projection.getContractVersion(),
                 device.status(),
                 device.scoreBucket(),
                 device.riskLevel()
@@ -199,7 +198,6 @@ class EngineIntelligenceFeedbackDatasetRecordMapper {
                     ))
                     .toList();
             EngineIntelligenceSummary summary = new EngineIntelligenceSummary(
-                    projection.getContractVersion(),
                     projection.getGeneratedAt(),
                     engines,
                     comparison,
@@ -248,7 +246,6 @@ class EngineIntelligenceFeedbackDatasetRecordMapper {
             List<String> reasonCodes,
             Map<String, List<String>> reasonCodesByEngine,
             List<String> diagnosticSignals,
-            Integer engineIntelligenceContractVersion,
             com.frauddetection.common.events.engine.FraudEngineStatus deviceEngineStatus,
             com.frauddetection.common.events.intelligence.EngineIntelligenceScoreBucket deviceScoreBucket,
             com.frauddetection.common.events.enums.RiskLevel deviceRiskLevel
@@ -268,7 +265,6 @@ class EngineIntelligenceFeedbackDatasetRecordMapper {
                     List.of(),
                     Map.of(),
                     List.of(),
-                    null,
                     null,
                     null,
                     null

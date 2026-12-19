@@ -1,11 +1,15 @@
 package com.frauddetection.scoring.service;
 
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.events.engine.FraudEngineStatus;
+import com.frauddetection.common.events.kafka.JacksonKafkaSerializer;
 import com.frauddetection.common.testsupport.fixture.TransactionFixtures;
 import com.frauddetection.scoring.config.ScoringMode;
 import com.frauddetection.scoring.config.ScoringProperties;
 import com.frauddetection.scoring.domain.FraudScoringRequest;
 import com.frauddetection.scoring.mapper.TransactionScoredEventMapper;
+import com.frauddetection.scoring.config.KafkaTopicProperties;
+import com.frauddetection.scoring.messaging.KafkaTransactionScoredEventPublisher;
 import com.frauddetection.scoring.messaging.TransactionScoredEventPublisher;
 import com.frauddetection.scoring.observability.ScoringMetrics;
 import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEmissionService;
@@ -13,9 +17,17 @@ import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEm
 import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEmissionResult;
 import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEnrichmentResult;
 import com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissionReason;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import static com.frauddetection.scoring.service.TransactionFraudScoringServiceEngineIntelligenceTestSupport.analystRecommendationService;
 import static com.frauddetection.scoring.service.TransactionFraudScoringServiceEngineIntelligenceTestSupport.availableMlSummary;
@@ -94,17 +106,16 @@ class TransactionFraudScoringServiceEngineIntelligenceEmissionTest {
         var scoreResult = scoreResult();
         var summary = summary();
         var recommendation = analystRecommendationService().recommend(scoreResult, Optional.of(summary));
-        var scoredEvent = new TransactionScoredEventMapper().toEvent(
-                request,
-                scoreResult,
-                Optional.of(summary),
-                MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE,
-                recommendation
-        );
         FraudScoringEngine scoringEngine = mock(FraudScoringEngine.class);
         EngineIntelligenceEmissionService emissionService = mock(EngineIntelligenceEmissionService.class);
-        TransactionScoredEventMapper mapper = mock(TransactionScoredEventMapper.class);
-        TransactionScoredEventPublisher publisher = mock(TransactionScoredEventPublisher.class);
+        TransactionScoredEventMapper mapper = new TransactionScoredEventMapper();
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, TransactionScoredEvent> kafkaTemplate = mock(KafkaTemplate.class);
+        when(kafkaTemplate.send(any(ProducerRecord.class))).thenReturn(CompletableFuture.completedFuture(null));
+        TransactionScoredEventPublisher publisher = new KafkaTransactionScoredEventPublisher(
+                kafkaTemplate,
+                new KafkaTopicProperties("transactions.enriched", "transactions.scored", "transactions.dead-letter")
+        );
         ScoringMetrics metrics = mock(ScoringMetrics.class);
         when(scoringEngine.score(request)).thenReturn(scoreResult);
         when(emissionService.emitIfEnabled(request)).thenReturn(EngineIntelligenceEmissionResult.emitted(
@@ -113,14 +124,6 @@ class TransactionFraudScoringServiceEngineIntelligenceEmissionTest {
                         MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE
                 )
         ));
-        when(mapper.toEvent(
-                request,
-                scoreResult,
-                Optional.of(summary),
-                Optional.empty(),
-                Optional.of(MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE),
-                recommendation
-        )).thenReturn(scoredEvent);
         var service = new TransactionFraudScoringService(
                 scoringEngine,
                 mapper,
@@ -135,18 +138,81 @@ class TransactionFraudScoringServiceEngineIntelligenceEmissionTest {
 
         verify(scoringEngine).score(request);
         verify(emissionService).emitIfEnabled(request);
-        verify(mapper).toEvent(
-                request,
-                scoreResult,
-                Optional.of(summary),
-                Optional.empty(),
-                Optional.of(MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE),
-                recommendation
-        );
-        verify(publisher).publish(scoredEvent);
-        assertThat(scoredEvent.engineIntelligence()).isEqualTo(summary);
-        assertThat(json(scoredEvent))
-                .contains("\"engineIntelligence\"", "\"contractVersion\":2")
+        ArgumentCaptor<ProducerRecord<String, TransactionScoredEvent>> recordCaptor =
+                ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(kafkaTemplate).send(recordCaptor.capture());
+        ProducerRecord<String, TransactionScoredEvent> record = recordCaptor.getValue();
+        assertThat(record.topic()).isEqualTo("transactions.scored");
+        assertThat(record.key()).isEqualTo(input.transactionId());
+
+        byte[] wirePayload = new JacksonKafkaSerializer<TransactionScoredEvent>()
+                .serialize(record.topic(), record.value());
+        ObjectMapper objectMapper = tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build();
+        JsonNode publishedEvent = objectMapper.readTree(wirePayload);
+        JsonNode intelligence = publishedEvent.path("engineIntelligence");
+        assertThat(publishedEvent.path("eventContractVersion").asInt())
+                .isEqualTo(TransactionScoredEvent.CURRENT_CONTRACT_VERSION);
+        assertThat(publishedEvent.path("eventId").isTextual()).isTrue();
+        assertThat(publishedEvent.path("transactionId").asText()).isEqualTo(input.transactionId());
+        assertThat(publishedEvent.path("correlationId").asText()).isEqualTo(input.correlationId());
+        assertThat(publishedEvent.path("createdAt").isTextual()).isTrue();
+        assertThat(intelligence.isMissingNode()).isFalse();
+        assertThat(intelligence.has("contractVersion")).isFalse();
+        assertThat(intelligence.has("schemaVersion")).isFalse();
+        assertThat(intelligence.has("engineResults")).isFalse();
+        assertThat(intelligence.has("selectedEngineIds")).isFalse();
+        List<String> intelligenceFields = new ArrayList<>();
+        var intelligenceProperties = intelligence.properties().iterator();
+        while (intelligenceProperties.hasNext()) {
+            intelligenceFields.add(intelligenceProperties.next().getKey());
+        }
+        assertThat(intelligenceFields).containsExactly(
+                "generatedAt", "engines", "comparison", "diagnosticSignals", "warnings");
+
+        JsonNode engines = intelligence.path("engines");
+        assertThat(engines).hasSize(6);
+        assertThat(engineIds(engines)).containsExactly(
+                "rules.primary", "ml.python.primary", "velocity.primary",
+                "device.primary", "merchant.primary", "graph.primary");
+        assertThat(engines.get(0).path("engineType").asText()).isEqualTo("RULES");
+        assertThat(engines.get(0).path("status").asText()).isEqualTo("AVAILABLE");
+        assertThat(engines.get(0).path("riskLevel").asText()).isEqualTo("HIGH");
+        assertThat(engines.get(0).path("scoreBucket").asText()).isEqualTo("HIGH");
+        assertThat(engines.get(0).path("reasonCodes").toString()).isEqualTo("[\"HIGH_VELOCITY\"]");
+        assertThat(engines.get(1).path("engineType").asText()).isEqualTo("ML_MODEL");
+        assertThat(engines.get(1).path("status").asText()).isEqualTo("TIMEOUT");
+        assertThat(engines.get(1).has("riskLevel")).isFalse();
+        assertThat(engines.get(1).path("scoreBucket").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(engines.get(1).path("reasonCodes").toString()).isEqualTo("[\"ML_MODEL_TIMEOUT\"]");
+        for (int index = 2; index < 6; index++) {
+            assertThat(engines.get(index).path("status").asText())
+                    .as("unregistered optional slot %s is descriptive only", engines.get(index).path("engineId").asText())
+                    .isEqualTo(FraudEngineStatus.SKIPPED.name());
+            assertThat(engines.get(index).path("scoreBucket").asText()).isEqualTo("UNAVAILABLE");
+            assertThat(engines.get(index).path("reasonCodes")).isEmpty();
+            assertThat(engines.get(index).has("riskLevel")).isFalse();
+            assertThat(engines.get(index).has("modelIdentity")).isFalse();
+        }
+
+        JsonNode comparison = intelligence.path("comparison");
+        assertThat(comparison.path("comparisonType").asText()).isEqualTo("RULES_VS_ML");
+        assertThat(comparison.path("comparedEngineIds").toString())
+                .isEqualTo("[\"rules.primary\",\"ml.python.primary\"]");
+        assertThat(comparison.path("agreementStatus").asText()).isEqualTo("PARTIAL");
+        assertThat(comparison.path("riskMismatchStatus").asText()).isEqualTo("NOT_COMPARABLE");
+        assertThat(comparison.path("scoreDeltaBucket").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(intelligence.path("diagnosticSignals")).isEmpty();
+        assertThat(intelligence.path("warnings")).isEmpty();
+        assertThat(publishedEvent.has("mlPredictionEvidence")).isFalse();
+        assertThat(publishedEvent.path("mlPredictionEvidenceOmissionReason").asText())
+                .isEqualTo(MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE.name());
+
+        TransactionScoredEvent published = new com.frauddetection.common.events.kafka.JacksonKafkaDeserializer<>(
+                TransactionScoredEvent.class).deserialize(record.topic(), wirePayload);
+        assertThat(published.engineIntelligence()).isEqualTo(summary);
+        assertThat(published.engineIntelligence().comparison()).isEqualTo(summary.comparison());
+        assertThat(published.analystRecommendation()).isEqualTo(recommendation);
+        assertThat(new String(wirePayload, java.nio.charset.StandardCharsets.UTF_8))
                 .doesNotContain(
                         "FraudEngineAggregationResult",
                         "NormalizedFraudEngineResult",
@@ -165,6 +231,12 @@ class TransactionFraudScoringServiceEngineIntelligenceEmissionTest {
                         "\"decline\"",
                         "\"block\""
                 );
+    }
+
+    private List<String> engineIds(JsonNode engines) {
+        List<String> ids = new ArrayList<>();
+        engines.forEach(engine -> ids.add(engine.path("engineId").asText()));
+        return ids;
     }
 
     @Test

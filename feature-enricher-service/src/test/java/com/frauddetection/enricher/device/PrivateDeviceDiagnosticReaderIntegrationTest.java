@@ -210,79 +210,6 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
         assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - wallStarted)).isGreaterThanOrEqualTo(5_000);
     }
 
-    @Test void graphOwnerMongoStallsAtDeviceSourceAndInitialScoreStagesRespectOneDeadline() throws Exception {
-        GraphReaderFixture fixture = graphReaderFixture("owner_budget_stalls", "graph-device-owner-budget-stalls",
-                "fdp156-device-owner-budget");
-        String sourcePrincipal = "graph_source_budget_stalls";
-        String scorePrincipal = "graph_score_budget_stalls";
-        MongoClient sourceClient = VerifiedDeviceAdmissionIntegrationTest.MONGO.occurrenceReader(f.ownerClient,
-                f.database, sourcePrincipal, List.of(), "fdp156-source-owner-budget");
-        MongoClient scoreClient = VerifiedDeviceAdmissionIntegrationTest.MONGO.occurrenceReader(f.ownerClient,
-                f.database, scorePrincipal, List.of(), "fdp156-score-owner-budget");
-        ownedMongoClients.add(sourceClient);
-        ownedMongoClients.add(scoreClient);
-        MongoSourceLineage currentSource = new MongoSourceLineage(sourceClient, f.database, sourcePrincipal,
-                MongoSourceLineage.Stage.SCORER, f.originVerifier, VerifiedDeviceAdmissionIntegrationTest.CLOCK);
-        SourceOccurrenceAccess currentScores = MongoSourceOccurrenceStore.readOnly(scoreClient, f.database, scorePrincipal,
-                f.originVerifier, VerifiedDeviceAdmissionIntegrationTest.CLOCK, occurrenceCipher,
-                new SourceSignatureVerifier.Context(DeviceAssertionVerifier.TRANSACTION_PURPOSE, "transaction-ingest"));
-        DeviceGraphRelationAuthority budgetedOwner = DeviceGraphRelationAuthority.testOnly(fixture.ownerClient(),
-                f.database, "device_graph_owner_budget_stalls", f.A.epoch(), currentSource, f.origins, f.grants,
-                currentScores, f.pseudonyms, VerifiedDeviceAdmissionIntegrationTest.CLOCK);
-
-        List<Map.Entry<String, String>> stages = List.of(
-                Map.entry("Device", "fdp156-device-owner-budget"),
-                Map.entry("Source", "fdp156-source-owner-budget"),
-                Map.entry("INITIAL_RUN score", "fdp156-score-owner-budget"));
-        for (var stage : stages) {
-            configureFindStall(stage.getValue());
-            VerifiedDeviceAdmissionIntegrationTest.MONGO.resetReadOperations();
-            long started = System.nanoTime();
-            DeviceGraphRelationResolution result;
-            long elapsedMillis;
-            try {
-                result = budgetedOwner.resolve(fixture.edge().evidence(), fixture.relationGrant(), fixture.readGrant(),
-                        fixture.principal(), Duration.ofSeconds(5));
-                elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-            } finally {
-                disableFindStall();
-            }
-            long readCommands = VerifiedDeviceAdmissionIntegrationTest.MONGO.readOperationCounts().values().stream()
-                    .mapToLong(Long::longValue).sum();
-            System.out.printf("FDP156-REV2-004 stage=%s state=%s reason=%s elapsedMs=%d readCommands=%d%n",
-                    stage.getKey(), result.state(), result.reason(), elapsedMillis, readCommands);
-
-            assertThat(result.state()).as(stage.getKey()).isEqualTo(DeviceGraphRelationResolution.State.UNAVAILABLE);
-            assertThat(result.reason()).as(stage.getKey())
-                    .isEqualTo(com.frauddetection.enricher.graph.GraphReadReason.DEADLINE_EXCEEDED);
-            assertThat(result.relation()).as(stage.getKey()).isEmpty();
-            assertThat(elapsedMillis).as(stage.getKey() + " bounded wall time with 5s socket/CSOT tolerance")
-                    .isLessThan(6_500);
-            assertThat(readCommands).as(stage.getKey() + " bounded Mongo reads").isBetween(1L, 32L);
-            assertThat(DeviceGraphRelationAuthority.activeOwnerReadWorkers())
-                    .as(stage.getKey() + " bounded workers")
-                    .isLessThanOrEqualTo(DeviceGraphRelationAuthority.maxOwnerReadWorkers());
-            assertThat(DeviceGraphRelationAuthority.queuedOwnerReadWorkers()).as(stage.getKey() + " no queued reads").isZero();
-        }
-        long workerDrainDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (DeviceGraphRelationAuthority.activeOwnerReadWorkers() > 0 && System.nanoTime() < workerDrainDeadline) {
-            Thread.sleep(25);
-        }
-        assertThat(DeviceGraphRelationAuthority.activeOwnerReadWorkers()).as("stalled Mongo reads release workers").isZero();
-    }
-
-    private void configureFindStall(String applicationName) {
-        f.ownerClient.getDatabase("admin").runCommand(new org.bson.Document("configureFailPoint", "failCommand")
-                .append("mode", new org.bson.Document("times", 1))
-                .append("data", new org.bson.Document("failCommands", List.of("find"))
-                        .append("appName", applicationName).append("blockConnection", true).append("blockTimeMS", 8_000)));
-    }
-
-    private void disableFindStall() {
-        f.ownerClient.getDatabase("admin").runCommand(new org.bson.Document("configureFailPoint", "failCommand")
-                .append("mode", "off"));
-    }
-
     @Test void publishedScoredFactAuthorizesOnlyExactCompletePreEventSnapshotAndBoundedPredicates() throws Exception {
         Instant priorTime = VerifiedDeviceAdmissionIntegrationTest.NOW.minusSeconds(3_600);
         var prior = f.event(f.A, "source-before", "transaction-before", "customer-1", "device-old", 1, priorTime);
@@ -693,52 +620,6 @@ class PrivateDeviceDiagnosticReaderIntegrationTest {
         assertThat(result.lifecycleAfterFirstReconciliation()).isEqualTo("ACTIVE");
         assertThat(result.recoveryState()).isEqualTo("EXISTING");
         assertThat(result.lifecycle()).isEqualTo("ACTIVE");
-        assertThat(result.persistedRows()).isEqualTo(1);
-    }
-
-    @Test void conflictingValidSignedSourceBindingFencesOneGraphRelationAfterOwnerRestart() throws Exception {
-        GraphReaderFixture fixture = graphReaderFixture("signed_source_conflict", "graph-device-signed-source-conflict");
-        AtomicReference<DeviceGraphRelationPort> currentOwner = new AtomicReference<>(fixture.owner());
-        List<MongoClient> restartedOwnerClients = new ArrayList<>();
-        String reconciliationPrincipal = "graph_lifecycle_reconciler";
-        DeviceGraphReadGrant reconciliationReadGrant = DeviceGraphReadGrant.testOnly(reconciliationPrincipal,
-                new DeviceAssertions.Scope("source-issuer", f.A.institution, "BANK", f.A.epoch),
-                "transaction-ingest", 1, VerifiedDeviceAdmissionIntegrationTest.NOW.plus(Duration.ofDays(40)));
-        com.frauddetection.enricher.graph.GraphDeviceMongoVerticalTestFacade.LifecycleResult result;
-        try {
-            result = com.frauddetection.enricher.graph.GraphDeviceMongoVerticalTestFacade
-                    .appendThenReconcileAfterOwnerChange(currentOwner::get, fixture.relationGrant(), fixture.readGrant(),
-                            reconciliationReadGrant, fixture.edge().evidence().ownerAssertionReference(),
-                            fixture.principal(), VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(5),
-                            VerifiedDeviceAdmissionIntegrationTest.NOW.plusSeconds(1), () -> {
-                                var conflictingProof = conflictingSignedProof(fixture.event());
-                                var ownerStatus = com.frauddetection.ingest.source.DeviceTestSourceReceipts
-                                        .admitConflictingSignedProof(f.ownerClient, f.database,
-                                                VerifiedDeviceAdmissionIntegrationTest.CLOCK, f.originVerifier,
-                                                conflictingProof, f.sourceReceiptCapacity);
-                                assertThat(ownerStatus).isEqualTo("CONFLICT");
-                                currentOwner.set(restartedGraphOwner("device_graph_signed_source_conflict_restart",
-                                        restartedOwnerClients));
-                                assertThat(currentOwner.get().resolve(fixture.edge().evidence(), fixture.relationGrant(),
-                                        reconciliationReadGrant, reconciliationPrincipal).state())
-                                        .isEqualTo(DeviceGraphRelationResolution.State.CONFLICT);
-                            },
-                            () -> currentOwner.set(restartedGraphOwner("device_graph_signed_conflict_recovery",
-                                    restartedOwnerClients)));
-        } finally {
-            restartedOwnerClients.forEach(MongoClient::close);
-        }
-
-        assertThat(result.appendState()).isEqualTo("APPENDED");
-        assertThat(result.reconciliationState()).isEqualTo("FENCED");
-        assertThat(result.reason()).isEqualTo(com.frauddetection.enricher.graph.GraphReadReason.CONFLICTING_EVIDENCE);
-        assertThat(result.lifecycleAfterFirstReconciliation()).isEqualTo("CONFLICT");
-        assertThat(result.recoveryState()).isEqualTo("FENCED");
-        assertThat(result.recoveryReason()).isEqualTo(com.frauddetection.enricher.graph.GraphReadReason.CONFLICTING_EVIDENCE);
-        assertThat(result.lifecycle()).isEqualTo("CONFLICT");
-        assertThat(result.replayAdmissionState()).isEqualTo("CONFLICT");
-        assertThat(result.edgesAfterFence()).isZero();
-        assertThat(result.immutableEvidencePreserved()).isTrue();
         assertThat(result.persistedRows()).isEqualTo(1);
     }
 

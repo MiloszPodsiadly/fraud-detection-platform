@@ -1,8 +1,8 @@
 package com.frauddetection.common.events.intelligence;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.RecordComponent;
 import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,7 +45,9 @@ class EngineIntelligenceEvidenceExposureTest {
     }
 
     private void assertNoPublicField(String field) {
-        assertThat(Arrays.stream(EngineIntelligenceDiagnosticSignal.class.getRecordComponents()).map(RecordComponent::getName))
+        assertThat(Arrays.stream(EngineIntelligenceDiagnosticSignal.class.getDeclaredMethods())
+                .filter(method -> method.isAnnotationPresent(JsonProperty.class))
+                .map(method -> method.getAnnotation(JsonProperty.class).value()))
                 .doesNotContain(field);
     }
 

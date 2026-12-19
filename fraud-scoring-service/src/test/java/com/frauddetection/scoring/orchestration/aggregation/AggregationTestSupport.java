@@ -1,6 +1,7 @@
 package com.frauddetection.scoring.orchestration.aggregation;
 
 import com.frauddetection.common.events.engine.FraudEngineConfidence;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineContribution;
 import com.frauddetection.common.events.engine.FraudEngineEvidence;
 import com.frauddetection.common.events.engine.FraudEngineResult;
@@ -82,7 +83,8 @@ final class AggregationTestSupport {
                 modelName(engineType, status),
                 modelVersion(engineType, status),
                 featureContractVersion(engineType, status),
-                status == FraudEngineStatus.AVAILABLE ? null : reasonCodes.getFirst(),
+                status == FraudEngineStatus.AVAILABLE ? null
+                        : reasonCodes.isEmpty() ? "ENGINE_NOT_EVALUATED" : reasonCodes.getFirst(),
                 GENERATED_AT,
                 isAvailableMl(engineType, status) ? SOURCE_INFERENCE_AT : null,
                 isAvailableMl(engineType, status) ? "a".repeat(64) : null
@@ -94,13 +96,18 @@ final class AggregationTestSupport {
     }
 
     static FraudEngineResult unavailable(String engineId, FraudEngineStatus status, String reasonCode) {
-        return raw(engineId, status, null, null, List.of(reasonCode), List.of(), List.of());
+        return raw(engineId, status, null, null,
+                status == FraudEngineStatus.SKIPPED ? List.of() : List.of(reasonCode), List.of(), List.of());
     }
 
     static FraudScoringOrchestrationResult orchestration(FraudEngineResult... results) {
         return new FraudScoringOrchestrationResult(
                 FraudScoringOrchestrationStatus.COMPLETE,
                 List.of(results),
+                FraudEngineIdentityContract.engineOrder().stream()
+                        .filter(engineId -> java.util.Arrays.stream(results)
+                                .anyMatch(result -> engineId.equals(result.engineId())))
+                        .toList(),
                 List.of(),
                 GENERATED_AT
         );

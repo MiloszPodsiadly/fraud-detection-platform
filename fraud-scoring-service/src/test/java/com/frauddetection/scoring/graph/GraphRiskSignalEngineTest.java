@@ -43,7 +43,7 @@ class GraphRiskSignalEngineTest {
     private static final Duration DEADLINE = Duration.ofSeconds(1);
 
     @Test
-    void candidateDescriptorIsOptionalButPublicEiV2AndRegistryStillRejectIt() {
+    void candidateDescriptorUsesCanonicalIdentityButRegistryRequiresBaselineEngines() {
         try (var engine = new GraphRiskSignalEngine()) {
             assertThat(engine.descriptor().engineId()).isEqualTo("graph.primary");
             assertThat(engine.descriptor().engineType()).isEqualTo(FraudEngineType.GRAPH_RISK);
@@ -51,15 +51,15 @@ class GraphRiskSignalEngineTest {
             assertThat(engine.descriptor().version()).isEqualTo("graph-v1");
             assertThat(engine.descriptor().required()).isFalse();
             assertThatThrownBy(() -> new FraudSignalEngineRegistry(List.of(engine)))
-                    .hasMessage("ENGINE_REGISTRY_UNKNOWN_ENGINE_ID");
-            assertThatThrownBy(() -> new EngineIntelligenceEngineResult("graph.primary", FraudEngineType.GRAPH_RISK,
-                    FraudEngineStatus.UNAVAILABLE, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()))
-                    .hasMessage("ENGINE_INTELLIGENCE_UNKNOWN_ENGINE_ID");
+                    .hasMessage("ENGINE_REGISTRY_REQUIRED_ENGINE_MISSING");
+            assertThat(new EngineIntelligenceEngineResult("graph.primary", FraudEngineType.GRAPH_RISK,
+                    FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()).status())
+                    .isEqualTo(FraudEngineStatus.SKIPPED);
         }
         assertThat(FraudEngineIdentityContract.engineOrder())
-                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
-        assertThat(FraudEngineIdentityContract.ENGINE_INTELLIGENCE_CONTRACT_VERSION).isEqualTo(2);
-        assertThat(FraudEngineIdentityContract.maxEngineIntelligenceEngines()).isEqualTo(4);
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
+        assertThat(FraudEngineIdentityContract.maxEngineIntelligenceEngines()).isEqualTo(6);
         assertThat(FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_SERIALIZED_BYTES).isEqualTo(16_384);
     }
 

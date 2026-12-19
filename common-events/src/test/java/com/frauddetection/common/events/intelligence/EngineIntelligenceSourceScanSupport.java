@@ -27,6 +27,7 @@ final class EngineIntelligenceSourceScanSupport {
             "analyst-console-ui/src/components/AnalystRecommendationPanel.test.tsx",
             "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.tsx",
             "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.test.tsx",
+            "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.integration.test.tsx",
             "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractTypes.ts",
             "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.ts",
             "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.test.ts",
@@ -40,6 +41,7 @@ final class EngineIntelligenceSourceScanSupport {
             "analyst-console-ui/src/transactions/transactionRiskIntelligenceValidation.ts",
             "analyst-console-ui/src/transactions/transactionRiskIntelligenceValidation.test.ts",
             "analyst-console-ui/src/transactions/useScoredTransactionDetail.test.ts",
+            "analyst-console-ui/src/test-utils/engineIntelligenceBoundaryFixtures.ts",
             "analyst-console-ui/src/styles.css"
     );
 

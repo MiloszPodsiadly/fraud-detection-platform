@@ -1,0 +1,192 @@
+{
+  "purpose": "Negative public response mutations shared by the dedicated EI API and embedded transaction detail consumers.",
+  "baseFixture": "embedded_transaction_engine_intelligence_available.json",
+  "expectedCaseCount": 19,
+  "cases": [
+    {
+      "caseId": "required-rules-not-applicable-clean-slot",
+      "operations": [
+        { "op": "set", "path": "engines/0/status", "value": "NOT_APPLICABLE" },
+        { "op": "set", "path": "engines/0/riskLevel", "value": null },
+        { "op": "set", "path": "engines/0/scoreBucket", "value": "UNAVAILABLE" },
+        { "op": "set", "path": "engines/0/reasonCodes", "value": [] }
+      ]
+    },
+    {
+      "caseId": "required-ml-not-applicable-clean-slot",
+      "operations": [
+        { "op": "set", "path": "engines/1/status", "value": "NOT_APPLICABLE" },
+        { "op": "set", "path": "engines/1/riskLevel", "value": null },
+        { "op": "set", "path": "engines/1/scoreBucket", "value": "UNAVAILABLE" },
+        { "op": "set", "path": "engines/1/reasonCodes", "value": [] },
+        { "op": "remove", "path": "engines/1/modelIdentity" }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-owned-reason",
+      "operations": [
+        { "op": "set", "path": "engines/2/reasonCodes", "value": ["VELOCITY_FEATURES_UNAVAILABLE"] }
+      ]
+    },
+    {
+      "caseId": "optional-merchant-not-applicable-with-owned-reason",
+      "operations": [
+        { "op": "set", "path": "engines/4/reasonCodes", "value": ["MERCHANT_SCORE_NOT_CALIBRATED"] }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-operational-signal",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": [
+            {
+              "engineId": "velocity.primary",
+              "engineType": "VELOCITY",
+              "engineStatus": "UNAVAILABLE",
+              "signalCategory": "OPERATIONAL_SIGNAL",
+              "riskLevel": null,
+              "scoreBucket": "UNAVAILABLE",
+              "reasonCode": "VELOCITY_FEATURES_UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-risk",
+      "operations": [
+        { "op": "set", "path": "engines/2/riskLevel", "value": "HIGH" }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-usable-score-bucket",
+      "operations": [
+        { "op": "set", "path": "engines/2/scoreBucket", "value": "HIGH" }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-model-identity",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/2/modelIdentity",
+          "value": {
+            "modelName": "synthetic-model",
+            "modelVersion": "synthetic-version",
+            "featureContractVersion": "synthetic-contract"
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-numeric-score",
+      "operations": [
+        { "op": "set", "path": "engines/2/score", "value": 0.91 }
+      ]
+    },
+    {
+      "caseId": "optional-not-applicable-with-fraud-signal",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": [
+            {
+              "engineId": "velocity.primary",
+              "engineType": "VELOCITY",
+              "engineStatus": "AVAILABLE",
+              "signalCategory": "FRAUD_SIGNAL",
+              "riskLevel": "HIGH",
+              "scoreBucket": "HIGH",
+              "reasonCode": "RAPID_PLN_20K_BURST"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "public-engine-status-skipped",
+      "operations": [
+        { "op": "set", "path": "engines/2/status", "value": "SKIPPED" }
+      ]
+    },
+    {
+      "caseId": "public-engine-status-fallback-used",
+      "operations": [
+        { "op": "set", "path": "engines/2/status", "value": "FALLBACK_USED" }
+      ]
+    },
+    {
+      "caseId": "public-diagnostic-signal-status-skipped",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": [
+            {
+              "engineId": "velocity.primary",
+              "engineType": "VELOCITY",
+              "engineStatus": "SKIPPED",
+              "signalCategory": "OPERATIONAL_SIGNAL",
+              "riskLevel": null,
+              "scoreBucket": "UNAVAILABLE",
+              "reasonCode": "VELOCITY_FEATURES_UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "public-diagnostic-signal-status-fallback-used",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": [
+            {
+              "engineId": "velocity.primary",
+              "engineType": "VELOCITY",
+              "engineStatus": "FALLBACK_USED",
+              "signalCategory": "OPERATIONAL_SIGNAL",
+              "riskLevel": null,
+              "scoreBucket": "UNAVAILABLE",
+              "reasonCode": "VELOCITY_FEATURES_UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "response-status-claims-available-while-ml-times-out",
+      "operations": [
+        { "op": "set", "path": "status", "value": "AVAILABLE" }
+      ]
+    },
+    {
+      "caseId": "canonical-engine-slot-wrong-type",
+      "operations": [
+        { "op": "set", "path": "engines/2/engineType", "value": "RULES" }
+      ]
+    },
+    {
+      "caseId": "missing-canonical-engine-slot",
+      "operations": [
+        { "op": "remove", "path": "engines/5" }
+      ]
+    },
+    {
+      "caseId": "duplicate-canonical-engine-slot",
+      "operations": [
+        { "op": "copy", "path": "engines/1", "from": "engines/0" }
+      ]
+    },
+    {
+      "caseId": "noncanonical-engine-order",
+      "operations": [
+        { "op": "swap", "path": "engines/2", "with": "engines/3" }
+      ]
+    }
+  ]
+}

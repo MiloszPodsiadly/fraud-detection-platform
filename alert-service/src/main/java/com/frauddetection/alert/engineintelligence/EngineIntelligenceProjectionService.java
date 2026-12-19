@@ -280,7 +280,6 @@ public class EngineIntelligenceProjectionService {
         return switch (reason) {
             case ENGINE_INTELLIGENCE_ABSENT -> EngineIntelligenceProjectionMetricReason.ENGINE_INTELLIGENCE_ABSENT;
             case ENGINE_INTELLIGENCE_INVALID_SHAPE,
-                 ENGINE_INTELLIGENCE_UNSUPPORTED_CONTRACT_VERSION,
                  ENGINE_INTELLIGENCE_OVERSIZED,
                  ENGINE_INTELLIGENCE_REASON_CODE_NOT_ALLOWED -> EngineIntelligenceProjectionMetricReason.INVALID_PROJECTION_SHAPE;
             case SCORING_OCCURRENCE_NOT_CURRENT -> EngineIntelligenceProjectionMetricReason.STALE_OCCURRENCE;

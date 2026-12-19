@@ -14,8 +14,9 @@ public `engineIntelligence` field into a bounded Mongo read model. Internal evid
 separate private evidence collection; it does not add that exact score to the public read model.
 
 Both paths admit only outer `TransactionScoredEvent.eventContractVersion = 2` messages with exactly one complete ML
-evidence outcome: canonical evidence or its explicit omission reason. DLT and redrive processing use the same strict
-admission contract; no recovery path selects a pre-v2 parser or reconstructs missing evidence.
+evidence outcome: canonical evidence or its explicit omission reason. When Engine Intelligence is present, alert-service
+Kafka readers accept only the versionless canonical six-slot summary. DLT and redrive processing use the same strict
+admission contract; no recovery path selects a historical parser, rewrites the summary, or reconstructs missing evidence.
 
 ## Current Scope
 
@@ -35,8 +36,8 @@ logic. Projection failure must not break base alert projection.
 ## Storage Model
 
 The `engine_intelligence_projections` Mongo collection stores at most one replacement document per transaction ID.
-The document privately records its authoritative `sourceEventId` owner together with the contract version, generated
-timestamp, explicit Rules-vs-ML comparison identity and summary, bounded engine results, bounded
+The document privately records its authoritative `sourceEventId` owner together with generated timestamp, explicit
+Rules-vs-ML comparison identity and summary, bounded engine results, bounded
 diagnostic signals, bounded warnings, counts, projection timestamps, and the bounded ML model identity when it is
 present on the `ml.python.primary` engine result.
 
@@ -80,9 +81,9 @@ Operators must reconcile that explicit ambiguous state instead of treating it as
 ## Projection Policy and Limits
 
 The alert-service projection policy reconstructs a safe copy through the shared bounded public event contract
-before persistence. It enforces at most 3 engines, 5 diagnostic signals, 10 warnings, 5 reason codes per engine, and
-128 characters per bounded string. Only allowlisted engine IDs, statuses, score buckets, warning codes, and public
-reason codes are persisted.
+before persistence. A present summary must contain exactly six engines in canonical identity/type order. The policy also
+enforces 5 diagnostic signals, 10 warnings, 5 reason codes per engine, and 128 characters per bounded string. Only
+allowlisted engine IDs, statuses, score buckets, warning codes, and public reason codes are persisted.
 
 Alert-service revalidates reason codes by reconstructing public DTOs rather than maintaining a second
 source-of-truth allowlist. Alert-service projection revalidates public contract values before persistence. It
@@ -110,10 +111,11 @@ reconstructs it from top-level final-scoring `modelName` or `modelVersion`.
 
 ## Invalid/Oversized Safe Omission
 
-After the outer scored event has passed strict contract-v2 admission, an unsupported, invalid, or oversized optional
-`engineIntelligence` shape is omitted with a bounded internal reason. An unsupported outer
-`TransactionScoredEvent.eventContractVersion` fails deserialization and is not converted into a diagnostic omission.
-Raw payloads and exception messages are not logged.
+The shared byte-oriented deserializer rejects malformed, unsupported, or oversized nested summaries before a typed event
+reaches any listener; the owning Kafka error handler applies its existing DLT policy. A supported summary that later
+fails a storage-specific projection check is omitted with a bounded internal reason. An unsupported outer
+`TransactionScoredEvent.eventContractVersion` also fails deserialization and is not converted into a diagnostic
+omission. Raw payloads and exception messages are not logged.
 
 ## Idempotency/Replay Safety
 
@@ -227,8 +229,9 @@ independently requires the source event ID, exact creation time, and canonical f
 `NOT_PROJECTED` rather than mixed-occurrence model identity.
 
 When the baseline occurrence is not committed yet, the diagnostic listener durably stores a bounded projection-only
-envelope before acknowledging Kafka. A scheduled lease-fenced worker completes the projection after the authoritative
-occurrence appears. Retry and age limits move unresolved work to an observable terminal state. Other transient EI
+envelope before acknowledging Kafka. The stored summary retains its explicit v2/v3 contract version and canonical
+candidate order. A scheduled lease-fenced worker completes the projection after the authoritative occurrence appears.
+Retry and age limits move unresolved work to an observable terminal state. Other transient EI
 consumer failures use bounded Kafka retry and the dedicated `engine-intelligence.dead-letter` topic; they are never
 mixed with baseline `transactions.dead-letter`. A disabled-by-default `engine-intelligence.redrive` consumer admits
 validated records to the same durable inbox and invokes no baseline business service; terminal redrive failures use

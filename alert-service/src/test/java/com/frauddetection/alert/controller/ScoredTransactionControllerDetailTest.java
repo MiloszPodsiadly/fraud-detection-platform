@@ -4,6 +4,7 @@ import com.frauddetection.alert.domain.ScoredTransaction;
 import com.frauddetection.alert.domain.ScoringOccurrenceOwnership;
 import com.frauddetection.alert.domain.ScoringOccurrenceToken;
 import com.frauddetection.alert.engineintelligence.api.EngineIntelligenceComparisonReadModel;
+import com.frauddetection.alert.engineintelligence.api.EngineIntelligenceDiagnosticSignalReadModel;
 import com.frauddetection.alert.engineintelligence.api.EngineIntelligenceEngineReadModel;
 import com.frauddetection.alert.engineintelligence.api.EngineIntelligenceProjectionReadUnavailableException;
 import com.frauddetection.alert.engineintelligence.api.EngineIntelligenceReadModel;
@@ -18,6 +19,7 @@ import com.frauddetection.alert.service.ScoredTransactionReadValidationException
 import com.frauddetection.alert.service.ScoredTransactionSearchPolicy;
 import com.frauddetection.alert.service.ScoredTransactionSearchResult;
 import com.frauddetection.alert.service.TransactionMonitoringUseCase;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
@@ -26,6 +28,7 @@ import com.frauddetection.common.events.intelligence.EngineIntelligenceCompariso
 import com.frauddetection.common.events.intelligence.EngineIntelligenceRiskMismatchStatus;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreBucket;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreDeltaBucket;
+import com.frauddetection.common.events.intelligence.EngineIntelligenceSignalCategory;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
 import com.frauddetection.common.events.model.Money;
 import com.frauddetection.common.events.model.MerchantInfo;
@@ -48,8 +51,12 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -93,6 +100,9 @@ class ScoredTransactionControllerDetailTest {
     @Autowired
     private MockMvc mockMvc;
 
+    @Autowired
+    private ObjectMapper objectMapper;
+
     @MockitoBean
     private TransactionMonitoringUseCase transactionMonitoringUseCase;
 
@@ -114,7 +124,6 @@ class ScoredTransactionControllerDetailTest {
                 .andExpect(jsonPath("$.fraudScore").value(0.91d))
                 .andExpect(jsonPath("$.scoringOccurrenceToken").value(EXPECTED_SCORING_OCCURRENCE_TOKEN))
                 .andExpect(jsonPath("$.engineIntelligence.status").value("DEGRADED"))
-                .andExpect(jsonPath("$.engineIntelligence.contractVersion").value(2))
                 .andExpect(jsonPath("$.engineIntelligence.comparison.agreementStatus").value("PARTIAL"))
                 .andExpect(jsonPath("$.engineIntelligence.engines[0].engineId").value("rules.primary"))
                 .andExpect(jsonPath("$.analystRecommendation.status").value("AVAILABLE"))
@@ -140,6 +149,39 @@ class ScoredTransactionControllerDetailTest {
                 "paymentDecision",
                 "paymentAuthorization"
         );
+
+        JsonNode engineIntelligence = objectMapper.readTree(response).path("engineIntelligence");
+        assertThat(engineIntelligence.has("contractVersion")).isFalse();
+        assertThat(engineIntelligence.path("status").asText()).isEqualTo("DEGRADED");
+        JsonNode engines = engineIntelligence.path("engines");
+        assertPublicEngineInventory(engines);
+        assertThat(engines.get(0).path("status").asText()).isEqualTo("AVAILABLE");
+        assertThat(engines.get(0).path("riskLevel").asText()).isEqualTo("CRITICAL");
+        assertThat(engines.get(0).path("scoreBucket").asText()).isEqualTo("HIGH");
+        assertThat(engines.get(0).path("reasonCodes").size()).isEqualTo(1);
+        assertThat(engines.get(0).path("reasonCodes").get(0).asText()).isEqualTo("HIGH_VELOCITY");
+        assertThat(engines.get(1).path("status").asText()).isEqualTo("TIMEOUT");
+        assertThat(engines.get(1).path("riskLevel").isMissingNode() || engines.get(1).path("riskLevel").isNull())
+                .isTrue();
+        assertThat(engines.get(1).path("scoreBucket").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(engines.get(1).path("reasonCodes").get(0).asText()).isEqualTo("ML_MODEL_TIMEOUT");
+        assertThat(engineIntelligence.path("diagnosticSignals").size()).isEqualTo(1);
+        JsonNode timeoutDiagnostic = engineIntelligence.path("diagnosticSignals").get(0);
+        assertThat(timeoutDiagnostic.path("engineId").asText())
+                .isEqualTo(FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID);
+        assertThat(timeoutDiagnostic.path("engineStatus").asText()).isEqualTo("TIMEOUT");
+        assertThat(timeoutDiagnostic.path("signalCategory").asText()).isEqualTo("OPERATIONAL_SIGNAL");
+        assertThat(timeoutDiagnostic.path("scoreBucket").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(timeoutDiagnostic.path("reasonCode").asText()).isEqualTo("ML_MODEL_TIMEOUT");
+        assertNotApplicableEngine(engines.get(2), FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
+                FraudEngineType.VELOCITY);
+        assertNotApplicableEngine(engines.get(3), FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
+                FraudEngineType.DEVICE_RISK);
+        assertNotApplicableEngine(engines.get(4), FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+                FraudEngineType.MERCHANT_RISK);
+        assertNotApplicableEngine(engines.get(5), FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID,
+                FraudEngineType.GRAPH_RISK);
+        assertEngineIntelligenceMatchesSharedFixture("embedded_transaction_engine_intelligence_available.json", response);
     }
 
     @Test
@@ -184,7 +226,6 @@ class ScoredTransactionControllerDetailTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.transactionId").value("txn-old"))
                 .andExpect(jsonPath("$.engineIntelligence.status").value("ABSENT"))
-                .andExpect(jsonPath("$.engineIntelligence.contractVersion").isEmpty())
                 .andExpect(jsonPath("$.engineIntelligence.generatedAt").isEmpty())
                 .andExpect(jsonPath("$.engineIntelligence.comparison").isEmpty())
                 .andExpect(jsonPath("$.engineIntelligence.engines").isArray())
@@ -197,13 +238,14 @@ class ScoredTransactionControllerDetailTest {
         assertThat(response).contains(
                 "\"engineIntelligence\"",
                 "\"status\":\"ABSENT\"",
-                "\"contractVersion\":null",
                 "\"generatedAt\":null",
                 "\"comparison\":null",
                 "\"engines\":[]",
                 "\"diagnosticSignals\":[]",
                 "\"warnings\":[]"
         );
+        assertEngineIntelligenceContractVersionAbsent(response);
+        assertEngineIntelligenceMatchesSharedFixture("embedded_transaction_engine_intelligence_absent.json", response);
     }
 
     @Test
@@ -216,7 +258,6 @@ class ScoredTransactionControllerDetailTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.transactionId").value("txn-store-failure"))
                 .andExpect(jsonPath("$.engineIntelligence.status").value("UNAVAILABLE"))
-                .andExpect(jsonPath("$.engineIntelligence.contractVersion").isEmpty())
                 .andExpect(jsonPath("$.engineIntelligence.generatedAt").isEmpty())
                 .andExpect(jsonPath("$.engineIntelligence.comparison").isEmpty())
                 .andExpect(jsonPath("$.engineIntelligence.engines").isArray())
@@ -229,13 +270,14 @@ class ScoredTransactionControllerDetailTest {
         assertThat(response).contains(
                 "\"engineIntelligence\"",
                 "\"status\":\"UNAVAILABLE\"",
-                "\"contractVersion\":null",
                 "\"generatedAt\":null",
                 "\"comparison\":null",
                 "\"engines\":[]",
                 "\"diagnosticSignals\":[]",
                 "\"warnings\":[]"
         );
+        assertEngineIntelligenceContractVersionAbsent(response);
+        assertEngineIntelligenceMatchesSharedFixture("embedded_transaction_engine_intelligence_unavailable.json", response);
     }
 
     @Test
@@ -464,21 +506,54 @@ class ScoredTransactionControllerDetailTest {
         );
     }
 
+    private void assertEngineIntelligenceContractVersionAbsent(String response) throws Exception {
+        JsonNode engineIntelligence = objectMapper.readTree(response).path("engineIntelligence");
+        assertThat(engineIntelligence.has("contractVersion")).isFalse();
+    }
+
+    private void assertEngineIntelligenceMatchesSharedFixture(String fixtureName, String response) throws Exception {
+        Path fixturePath = Path.of("../common-events/src/test/resources/fixtures/engine-intelligence", fixtureName);
+        JsonNode actual = objectMapper.readTree(response).path("engineIntelligence");
+        JsonNode expected = objectMapper.readTree(Files.readString(fixturePath));
+        assertThat(actual).isEqualTo(expected);
+    }
+
+    private void assertPublicEngineInventory(JsonNode engines) {
+        List<String> expectedOrder = FraudEngineIdentityContract.engineOrder();
+        assertThat(engines.size()).isEqualTo(expectedOrder.size());
+        for (int index = 0; index < expectedOrder.size(); index++) {
+            String engineId = expectedOrder.get(index);
+            assertThat(engines.get(index).path("engineId").asText()).isEqualTo(engineId);
+            assertThat(engines.get(index).path("engineType").asText())
+                    .isEqualTo(FraudEngineIdentityContract.expectedTypeFor(engineId).orElseThrow().name());
+        }
+    }
+
+    private void assertNotApplicableEngine(JsonNode engine, String engineId, FraudEngineType engineType) {
+        assertThat(engine.path("engineId").asText()).isEqualTo(engineId);
+        assertThat(engine.path("engineType").asText()).isEqualTo(engineType.name());
+        assertThat(engine.path("status").asText()).isEqualTo("NOT_APPLICABLE");
+        assertThat(engine.path("riskLevel").isMissingNode() || engine.path("riskLevel").isNull()).isTrue();
+        assertThat(engine.path("scoreBucket").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(engine.path("reasonCodes").isArray()).isTrue();
+        assertThat(engine.path("reasonCodes").size()).isZero();
+        assertThat(engine.has("modelIdentity")).isFalse();
+    }
+
     private EngineIntelligenceReadModel projectedReadModel(String transactionId) {
         return EngineIntelligenceReadModel.projected(
                 transactionId,
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-06-18T10:00:02Z"),
                 new EngineIntelligenceComparisonReadModel(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
-                        List.of("rules.primary", "ml.python.primary"),
+                        FraudEngineIdentityContract.rulesVsMlComparisonEngineIds(),
                         EngineIntelligenceAgreementStatus.PARTIAL,
                         EngineIntelligenceRiskMismatchStatus.NOT_COMPARABLE,
                         EngineIntelligenceScoreDeltaBucket.UNAVAILABLE
                 ),
                 List.of(
                         new EngineIntelligenceEngineReadModel(
-                                "rules.primary",
+                                FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
                                 FraudEngineType.RULES,
                                 FraudEngineStatus.AVAILABLE,
                                 RiskLevel.CRITICAL,
@@ -486,15 +561,50 @@ class ScoredTransactionControllerDetailTest {
                                 List.of("HIGH_VELOCITY")
                         ),
                         new EngineIntelligenceEngineReadModel(
-                                "ml.python.primary",
+                                FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
                                 FraudEngineType.ML_MODEL,
                                 FraudEngineStatus.TIMEOUT,
                                 null,
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_TIMEOUT")
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
+                                FraudEngineType.VELOCITY
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
+                                FraudEngineType.DEVICE_RISK
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+                                FraudEngineType.MERCHANT_RISK
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID,
+                                FraudEngineType.GRAPH_RISK
                         )
                 ),
-                List.of(),
+                List.of(new EngineIntelligenceDiagnosticSignalReadModel(
+                        FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
+                        FraudEngineType.ML_MODEL,
+                        FraudEngineStatus.TIMEOUT,
+                        EngineIntelligenceSignalCategory.OPERATIONAL_SIGNAL,
+                        null,
+                        EngineIntelligenceScoreBucket.UNAVAILABLE,
+                        "ML_MODEL_TIMEOUT"
+                )),
+                List.of()
+        );
+    }
+
+    private EngineIntelligenceEngineReadModel skippedOptionalEngine(String engineId, FraudEngineType engineType) {
+        return new EngineIntelligenceEngineReadModel(
+                engineId,
+                engineType,
+                FraudEngineStatus.SKIPPED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
                 List.of()
         );
     }

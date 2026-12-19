@@ -54,7 +54,6 @@ public class EngineIntelligenceReadModelMapper {
 
         return EngineIntelligenceReadModel.projected(
                 source.getTransactionId(),
-                source.getContractVersion(),
                 source.getGeneratedAt(),
                 new EngineIntelligenceComparisonReadModel(
                         source.getComparisonType(),

@@ -6,32 +6,28 @@ decisioning, payment authorization, automatic approval, decline, or block.
 ## Current contract
 
 Every current `TransactionScoredEvent` has outer `eventContractVersion=2`. Its optional nested
-`EngineIntelligenceSummary` has exactly `contractVersion=2` when present, is limited to 16 KiB of serialized UTF-8,
-and uses one canonical ordered ID set:
+`EngineIntelligenceSummary` uses one versionless schema and is limited to 16 KiB of serialized UTF-8. A present summary
+contains exactly six entries in this order: Rules, ML, Velocity, Device Risk, Merchant Risk, and Graph Risk. The fixed
+inventory does not indicate that every engine ran or authorize candidate execution. The comparator remains
+`RULES_VS_ML` over Rules and ML only.
 
-1. `rules.primary` (required)
-2. `ml.python.primary` (required)
-3. `velocity.primary` (optional)
-4. `device.primary` (optional and not an admitted runtime)
-
-The comparison remains `RULES_VS_ML` over Rules and ML only. The exact ML evidence XOR remains independent of the
-nested summary. There is no active v1 reader: missing, v1, and unknown nested versions are rejected safely and
-boundedly. Unknown additive fields are tolerated only where the current contract explicitly allows them; that
-tolerance never authorizes producer-side arbitrary fields or semantic reinterpretation.
+The exact ML evidence XOR remains independent of the nested summary. A nested `contractVersion`, a partial inventory,
+duplicate or reordered identities, and unknown identity/type pairs are rejected safely and boundedly. No alternate
+legacy schema or version-based parser is selected.
 
 ## Current producer and consumer matrix
 
 | Boundary | Current owner and behavior | Recovery / limitation |
 | --- | --- | --- |
 | Producer | `TransactionFraudScoringService` -> `TransactionScoredEventMapper` -> `KafkaTransactionScoredEventPublisher` | Diagnostic emission is disabled by default. When enabled through the reviewed flag, it publishes the bounded current summary without changing baseline Rules/ML decisions. |
-| Wire boundaries | `JacksonKafkaSerializer<TransactionScoredEvent>` / `JacksonKafkaDeserializer<TransactionScoredEvent>` use `EngineIntelligenceKafkaPayloadBoundary` | Byte-oriented boundaries enforce the 16 KiB nested limit and duplicate-field rejection. Deserialization then validates outer event v2 and nested v2; shared contract validators enforce canonical IDs/order, reason ownership and exact-ML XOR. |
+| Wire boundaries | `JacksonKafkaSerializer<TransactionScoredEvent>` / `JacksonKafkaDeserializer<TransactionScoredEvent>` use `EngineIntelligenceKafkaPayloadBoundary` | Byte-oriented boundaries enforce the 16 KiB nested limit and duplicate-field rejection. Deserialization validates outer event v2 and the canonical six-slot nested identity, bounds, reason ownership, and exact-ML XOR. |
 | Authoritative scored Kafka consumer | `TransactionScoredEventListener` | Strict full-event deserialization and baseline persistence remain the authoritative path; it neither repairs nor fabricates diagnostic evidence. |
 | Baseline redrive | `TransactionScoredRedriveListener` on `transactions.redrive` | Disabled by default, requires original source coordinates, delegates to the sole baseline listener, and sends invalid recovery input to `transactions.quarantine`; it never replays to `transactions.scored`. |
-| Engine Intelligence Kafka / redrive | `EngineIntelligenceProjectionEventListener`, `EngineIntelligencePendingProjectionService`, and `EngineIntelligenceRedriveListener` | Projection has its own consumer group, bounded retry and `engine-intelligence.dead-letter`; a valid deferred projection waits for its exact baseline occurrence. Projection-only redrive is disabled by default and cannot invoke baseline processing. |
-| Alert projection / Mongo | `EngineIntelligenceProjectionService`, `EngineIntelligenceProjectionPolicy`, and `ScoringOccurrenceFingerprint` | Mongo stores bounded public projection data only when it belongs to the exact scored occurrence. Conflict, stale, malformed, or unavailable data fails closed without rewriting baseline alert state. |
+| Engine Intelligence Kafka / redrive | `EngineIntelligenceProjectionEventListener`, `EngineIntelligencePendingProjectionService`, and `EngineIntelligenceRedriveListener` | The separate consumer group accepts only the canonical nested schema, stores the validated summary in durable pending work, uses bounded retry and `engine-intelligence.dead-letter`, and waits for the exact baseline occurrence. Projection-only redrive is disabled by default and cannot invoke baseline processing. |
+| Alert projection / Mongo | `EngineIntelligenceProjectionService`, `EngineIntelligenceProjectionPolicy`, and `ScoringOccurrenceFingerprint` | Mongo stores bounded public projection data only when it belongs to the exact scored occurrence. The write fence rejects a changed body under the same authoritative occurrence; stale, malformed, or unavailable data cannot rewrite baseline alert state. |
 | ML evidence / feedback / export | `MlPredictionEvidenceEventListener`, `MlPredictionEvidenceRedriveListener`, `MlPredictionEvidenceProjectionService`, and Engine Intelligence feedback-dataset export | Exact private ML evidence has its own consumer/recovery path. Export is bounded, authorized separately, and is not a scoring, training, or decisioning command. |
-| REST / OpenAPI | alert-service Engine Intelligence read model and `docs/openapi/alert_service.openapi.yaml` | Read DTOs expose bounded v2 diagnostics only; absent/unavailable projections stay explicit and do not mean low risk. |
-| React | Analyst Console validators and Engine Intelligence panels | The UI validates current v2 IDs, order, reason-code ownership and safe status semantics. It renders diagnostics, never raw evidence or a Device Risk fraud score. |
+| REST / OpenAPI | alert-service Engine Intelligence read model and `docs/openapi/alert_service.openapi.yaml` | Mongo, the public response, and OpenAPI use the same canonical six-slot nested schema with no nested version field. |
+| React | Analyst Console validators and Engine Intelligence panels | The UI validates the same exact-six API contract. It renders diagnostics, never raw evidence or a Device Risk fraud score. |
 | External consumers | Not fully inventoried | Compatibility is unknown until every external consumer is identified and verified. No repository test is proof of deployed reader versions. |
 | Fixture support | `TransactionFixtures` in `common-test-support` | This module is used in test scope only; the builder is not a runtime producer, listener, or consumer. |
 
@@ -57,17 +53,20 @@ redrive paths use `transactions.redrive`, `engine-intelligence.redrive`, and `ml
 separate dead-letter/quarantine handling and redrive disabled by default. Baseline occurrence admission is
 idempotent/stale/conflict-aware; Engine Intelligence binds projection to the exact scoring occurrence and defers an
 ordering gap; exact ML evidence has a separate projection and recovery path. None of those paths makes an external
-consumer or deployed v2 compatibility attestable from this repository.
+consumer or deployed outer-event-v2 compatibility attestable from this repository.
 
 There is no direct `TransactionScoredEvent` deserializer in API or analyst console UI; those paths consume bounded
 read DTOs and their own contract validators.
 
 ## Failure isolation and recovery
 
-All current scored-event consumers use strict full-event deserialization. Diagnostic persistence is isolated from
+All current scored-event consumers use the same strict full-event deserialization and accept only the canonical nested
+summary while retaining the outer event v2 and exact ML evidence XOR. The authoritative listener validates the full
+summary at ingress before applying its unchanged baseline event. Diagnostic persistence is isolated from
 baseline processing: a successfully consumed base event is not replayed solely because a diagnostic store is
 unavailable. The Engine Intelligence consumer persists an ordering-gap envelope before acknowledging it; a fenced
-worker retries once the authoritative occurrence exists. Conflicts fail closed and bounded retry/age exhaustion is
+worker retries once the authoritative occurrence exists without changing the canonical nested summary. Conflicts fail
+closed and bounded retry/age exhaustion is
 observable as `UNRESOLVED`.
 
 The immutable ML evidence consumer and Engine Intelligence projection consumer each have separate consumer groups,
@@ -80,17 +79,36 @@ production-source reference is added without review. The reviewer must classify 
 inventory; a new typed reference does not by itself prove a new Kafka consumer. The guard is a review trigger, not a
 substitute for design review.
 
+For G04, the reviewed alert-service reader and persistence path is
+`alert-service/src/main/java/com/frauddetection/alert/messaging/EngineIntelligenceProjectionEventListener.java` ->
+`alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligencePendingProjectionService.java` ->
+`alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligencePendingProjection.java` ->
+`alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligenceMongoConversionsConfiguration.java` ->
+`alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligencePendingProjectionWorker.java` ->
+`alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligenceProjectionService.java` ->
+`alert-service/src/main/java/com/frauddetection/alert/engineintelligence/EngineIntelligenceProjectionMapper.java`.
+Projection reads are validated by
+`alert-service/src/main/java/com/frauddetection/alert/engineintelligence/api/EngineIntelligenceReadModelPolicy.java`
+and mapped by
+`alert-service/src/main/java/com/frauddetection/alert/engineintelligence/api/EngineIntelligenceReadModelMapper.java`;
+projection-only redrive is owned by
+`alert-service/src/main/java/com/frauddetection/alert/messaging/EngineIntelligenceRedriveListener.java`.
+The Mongo converter preserves BSON timestamp/date semantics, validates the canonical six-slot summary, and rejects a
+retired nested version field. It does not rewrite, relabel, or delete historical records.
+
 ## Current-version acceptance and cutover
 
-There is no parallel v1 runtime, compatibility parser, automatic conversion, or automatic deletion path. A current
-reader accepts only a valid current outer event and, when present, a valid nested v2 summary. Historical or malformed
-records are rejected or quarantined according to the owning recovery/retention procedure; consumers must not invent
-identity, model lineage, evidence, or a lower-risk status.
+There is no parallel nested-version runtime, compatibility parser, automatic conversion, or automatic deletion path.
+The current alert-service Kafka readers accept only a valid outer v2 event and, when present, a valid canonical six-slot
+summary. Mongo projection writes and the internal projection read model preserve exact occurrence provenance without
+nested version metadata. Historical nested-version or malformed records are rejected or quarantined according to the
+owning recovery/retention procedure; consumers must not invent identity, model lineage, evidence, or a lower-risk status.
 
-Before enabling producer emission or deploying a reader change, the operator must verify the bounded retained-topic
-and projection scope, confirm all known deployed readers understand nested v2, and identify external consumers. A
-rollback to a v1-only reader is not a compatibility strategy: it requires proof that no v2 event can reach that
-reader. This is a controlled deployment decision, not an application startup migration.
+Before enabling producer emission or deploying a reader change, the operator must verify the bounded retained-topic and
+projection scope, confirm known deployed readers understand the canonical payload, and identify external consumers. The
+pre-release single-contract amendment and retained-data handling are recorded in the
+[single-contract decision](engine_intelligence_contract_version_adr.md). This is a controlled deployment decision,
+not an application startup migration.
 
 ## Non-claims
 

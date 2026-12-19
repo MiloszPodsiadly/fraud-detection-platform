@@ -38,9 +38,7 @@ final class EngineIntelligenceReadModelPolicy {
         if (!TRANSACTION_ID_PATTERN.matcher(transactionId).matches()) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_TRANSACTION_ID_INVALID");
         }
-
         projectionPolicy.validatedCopy(new EngineIntelligenceSummary(
-                source.getContractVersion(),
                 source.getGeneratedAt(),
                 bounded(source.getEngines(), EngineIntelligenceProjectionPolicy.MAX_ENGINES).stream()
                         .map(this::engine)

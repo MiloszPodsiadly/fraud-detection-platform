@@ -2,6 +2,12 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createAlertsApiClient } from "../api/alertsApi.js";
+import { createDemoAuthProvider } from "../auth/authProvider.js";
+import {
+  dedicatedEngineIntelligenceFixture,
+  readSharedEngineIntelligenceFixture
+} from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 import { EngineIntelligencePanel } from "./EngineIntelligencePanel.jsx";
 
 describe("EngineIntelligencePanel", () => {
@@ -38,6 +44,23 @@ describe("EngineIntelligencePanel", () => {
     expect(screen.queryByText(/raw failure|token|stacktrace|secret/i)).not.toBeInTheDocument();
   });
 
+  it("renders an unavailable state without engine or model details for an invalid dedicated API response", async () => {
+    const dedicatedResponse = dedicatedEngineIntelligenceFixture("txn-1");
+    dedicatedResponse.status = "DEGRADED";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(dedicatedResponse), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    }));
+    const apiClient = createAlertsApiClient({ session: null, authProvider: createDemoAuthProvider() });
+
+    render(<EngineIntelligencePanel transactionId="txn-1" getEngineIntelligence={apiClient.getEngineIntelligence} />);
+
+    expect(await screen.findByText("Engine intelligence is temporarily unavailable.")).toBeInTheDocument();
+    const panel = screen.getByTestId("engine-intelligence-panel");
+    expect(panel).not.toHaveTextContent(/velocity\.primary|python-logistic-fraud-model|synthetic-version|NOT_APPLICABLE/);
+    expect(within(panel).queryByRole("article")).not.toBeInTheDocument();
+  });
+
   it("rendersUnauthorizedAndNotFoundStates", async () => {
     const { rerender } = renderPanel({ state: "unauthorized" });
 
@@ -61,7 +84,26 @@ describe("EngineIntelligencePanel", () => {
     expect(screen.getAllByText("HIGH_VELOCITY").length).toBeGreaterThan(0);
   });
 
-  it("rendersSharedThreeEngineGoldenFixture", async () => {
+  it.each([
+    ["dedicated_read_model_full_response.json", "txn-full", "Not evaluated. No risk or score is reported.", "Engine timed out"],
+    ["dedicated_read_model_fallback_response.json", "txn-fallback", "Fallback result used", "ML_MODEL_UNAVAILABLE"]
+  ])("renders Java-serialized dedicated response %s", async (fixtureName, transactionId, expectedCopy, expectedDiagnostic) => {
+    const response = readSharedEngineIntelligenceFixture(fixtureName);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(response), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    }));
+    const apiClient = createAlertsApiClient({ session: null, authProvider: createDemoAuthProvider() });
+
+    render(<EngineIntelligencePanel transactionId={transactionId} getEngineIntelligence={apiClient.getEngineIntelligence} />);
+
+    const panel = await screen.findByTestId("engine-intelligence-panel");
+    expect(await within(panel).findByRole("heading", { name: "Engine intelligence" })).toBeInTheDocument();
+    expect(panel).toHaveTextContent(expectedCopy);
+    expect(panel).toHaveTextContent(expectedDiagnostic);
+  });
+
+  it("renders the shared canonical six-engine golden fixture", async () => {
     renderPanel(goldenPanelResult());
 
     expect(await screen.findByRole("heading", { name: "Engine intelligence" })).toBeInTheDocument();
@@ -69,7 +111,27 @@ describe("EngineIntelligencePanel", () => {
     expect(screen.getByText("ML model")).toBeInTheDocument();
     expect(screen.getByText("Velocity")).toBeInTheDocument();
     expect(panelText()).toContain("velocity.primary / VELOCITY");
-    expect(screen.getAllByText("RAPID_PLN_20K_BURST").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Not evaluated. No risk or score is reported.").length).toBeGreaterThan(0);
+  });
+
+  it("renders both canonical candidate slots as uncalibrated diagnostic content", async () => {
+    renderPanel(candidateDiagnosticPanelResult());
+
+    const panel = await screen.findByTestId("engine-intelligence-panel");
+    for (const [label, engineId] of [
+      ["Merchant diagnostic", "merchant.primary"],
+      ["Graph diagnostic", "graph.primary"]
+    ]) {
+      const candidateCard = within(panel).getByText(label).closest("article");
+      expect(candidateCard).toHaveTextContent(engineId);
+      expect(within(candidateCard).getByText("Diagnostic-only candidate. No calibrated risk or score is reported.")).toBeInTheDocument();
+      expect(within(candidateCard).getByText("UNAVAILABLE")).toBeInTheDocument();
+      expect(within(candidateCard).queryByText("Risk level")).not.toBeInTheDocument();
+      expect(candidateCard?.textContent ?? "").not.toMatch(/\bLOW\b|\bMEDIUM\b|\bHIGH\b|\bCRITICAL\b/);
+    }
+    expect(panel).toHaveTextContent("velocity.primary");
+    expect(panel).toHaveTextContent("device.primary");
+    expect(panel).toHaveTextContent("Not evaluated. No risk or score is reported.");
   });
 
   it("rendersFeedbackControlsBelowEngineIntelligencePanelWhenSubmitClientIsProvided", async () => {
@@ -384,7 +446,7 @@ function availableResult({ engineStatus = "AVAILABLE", engineRiskLevel = "HIGH",
 function goldenPanelResult() {
   const golden = JSON.parse(readFileSync(resolve(
     process.cwd(),
-    "../common-events/src/test/resources/fixtures/engine-intelligence/engine_intelligence_three_engine_golden.json"
+    "../common-events/src/test/resources/fixtures/engine-intelligence/engine_intelligence_canonical_six_engine_golden.json"
   ), "utf8"));
   return {
     state: "available",
@@ -393,6 +455,25 @@ function goldenPanelResult() {
     ...golden,
     diagnosticSignals: golden.diagnosticSignals.map((signal) => ({
       ...signal,
+      reasonCodes: [signal.reasonCode]
+    }))
+  };
+}
+
+function candidateDiagnosticPanelResult() {
+  const summary = JSON.parse(readFileSync(resolve(
+    process.cwd(),
+    "../common-events/src/test/resources/fixtures/engine-intelligence/engine_intelligence_candidate_diagnostics_golden.json"
+  ), "utf8"));
+  return {
+    state: "available",
+    available: true,
+    transactionId: "txn-1",
+    ...summary,
+    engines: summary.engines.map((engine) => ({ ...engine, riskLevel: engine.riskLevel ?? "" })),
+    diagnosticSignals: summary.diagnosticSignals.map((signal) => ({
+      ...signal,
+      riskLevel: signal.riskLevel ?? "",
       reasonCodes: [signal.reasonCode]
     }))
   };

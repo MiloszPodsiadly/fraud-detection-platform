@@ -70,15 +70,18 @@ class CanonicalTransactionScoredEventDeserializationTest {
     @Test
     void canonicalDeserializerRejectsMalformedEvidence() throws Exception {
         ObjectNode evidenceAndOmission = validEventJson("event-both-outcomes");
+        assertCanonicalEventAccepted(evidenceAndOmission);
         evidenceAndOmission.put(
                 "mlPredictionEvidenceOmissionReason",
                 MlPredictionEvidenceOmissionReason.PREDICTION_NOT_ACCEPTED.name()
         );
 
         ObjectNode partialIdentity = validEventJson("event-partial-identity");
+        assertCanonicalEventAccepted(partialIdentity);
         ((ObjectNode) partialIdentity.path("mlPredictionEvidence")).remove("modelVersion");
 
         ObjectNode unsupportedVersion = validEventJson("event-version");
+        assertCanonicalEventAccepted(unsupportedVersion);
         ((ObjectNode) unsupportedVersion.path("mlPredictionEvidence")).put("contractVersion", 2);
 
         for (ObjectNode malformed : List.of(evidenceAndOmission, partialIdentity, unsupportedVersion)) {
@@ -103,6 +106,7 @@ class CanonicalTransactionScoredEventDeserializationTest {
     @Test
     void canonicalDeserializerRejectsRemovedLegacyScoringEvidenceStatus() throws Exception {
         ObjectNode legacyEvent = validEventJson("event-legacy-scoring-evidence");
+        assertCanonicalEventAccepted(legacyEvent);
         ObjectNode legacyEvidence = legacyEvent.putArray("scoringEvidence").addObject();
         legacyEvidence.put("evidenceId", "SCORING_FALLBACK:ml_decision_fallback_used:0");
         legacyEvidence.put("evidenceType", "DIAGNOSTIC");
@@ -166,6 +170,19 @@ class CanonicalTransactionScoredEventDeserializationTest {
 
     private ObjectNode validEventJson(String eventId) {
         return objectMapper.valueToTree(MlPredictionEvidenceProjectionTestSupport.event(eventId, 0.8123d, "v1"));
+    }
+
+    private void assertCanonicalEventAccepted(ObjectNode pristine) throws Exception {
+        RecordHeaders headers = new RecordHeaders();
+        TransactionScoredEvent deserialized = canonicalDeserializer().deserialize(
+                "transactions.scored",
+                headers,
+                objectMapper.writeValueAsBytes(pristine)
+        );
+
+        assertThat(deserialized).isNotNull();
+        assertThat(headers).isEmpty();
+        assertThat(deserialized.mlPredictionEvidence()).isNotNull();
     }
 
     @SuppressWarnings("unchecked")

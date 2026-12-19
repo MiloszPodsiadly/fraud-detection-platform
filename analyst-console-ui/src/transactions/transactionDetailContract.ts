@@ -45,7 +45,6 @@ export interface ScoredTransactionDetail {
   reasonCodes: readonly string[];
   engineIntelligence: {
     status: "AVAILABLE" | "ABSENT" | "UNAVAILABLE" | "DEGRADED";
-    contractVersion: number | null;
     generatedAt: CanonicalUtcTimestamp | null;
     comparison: EngineComparison | null;
     engines: readonly EngineResult[];

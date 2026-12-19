@@ -21,22 +21,24 @@ final class EngineIntelligenceSummarySemanticPolicy {
             EngineIntelligenceComparison comparison,
             List<EngineIntelligenceDiagnosticSignal> diagnosticSignals
     ) {
-        Map<String, EngineIntelligenceEngineResult> byEngineId = requireMandatoryEngineSet(engines);
+        Map<String, EngineIntelligenceEngineResult> byEngineId = requireCompleteEngineSet(engines);
         requireComparisonCoherence(comparison, byEngineId);
         requireDiagnosticSignalCoherence(diagnosticSignals, byEngineId);
     }
 
-    private static Map<String, EngineIntelligenceEngineResult> requireMandatoryEngineSet(
+    private static Map<String, EngineIntelligenceEngineResult> requireCompleteEngineSet(
             List<EngineIntelligenceEngineResult> engines
     ) {
-        if (engines.size() < 2 || engines.size() > FraudEngineIdentityContract.maxEngineIntelligenceEngines()) {
+        if (engines.size() != FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_ENGINES) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REQUIRED_ENGINES_MISSING");
         }
         Map<String, EngineIntelligenceEngineResult> byEngineId = new HashMap<>();
         for (EngineIntelligenceEngineResult engine : engines) {
-            byEngineId.put(engine.engineId(), engine);
+            if (byEngineId.put(engine.engineId(), engine) != null) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DUPLICATE_ENGINE_ID");
+            }
         }
-        if (!byEngineId.containsKey(RULES) || !byEngineId.containsKey(ML)) {
+        if (!byEngineId.keySet().equals(FraudEngineIdentityContract.definition().engineTypes().keySet())) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REQUIRED_ENGINES_MISSING");
         }
         return Map.copyOf(byEngineId);
@@ -105,10 +107,15 @@ final class EngineIntelligenceSummarySemanticPolicy {
             if (engine == null) {
                 throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DIAGNOSTIC_ENGINE_ABSENT");
             }
+            if (engine.status() == FraudEngineStatus.SKIPPED) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_SKIPPED_ENGINE_HAS_OBSERVATIONS");
+            }
             if (signal.engineType() != engine.engineType() || signal.engineStatus() != engine.status()) {
                 throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DIAGNOSTIC_ENGINE_INCONSISTENT");
             }
-            if (isAvailable(engine)) {
+            if (isUncalibratedCandidate(engine.engineId())) {
+                requireCandidateDiagnosticSignal(signal, engine);
+            } else if (isAvailable(engine)) {
                 requireFraudSignalCoherence(signal, engine);
             } else {
                 requireOperationalSignalCoherence(signal, engine);
@@ -117,6 +124,23 @@ final class EngineIntelligenceSummarySemanticPolicy {
                 throw new IllegalArgumentException("ENGINE_INTELLIGENCE_DIAGNOSTIC_REASON_INCONSISTENT");
             }
         }
+    }
+
+    private static void requireCandidateDiagnosticSignal(
+            EngineIntelligenceDiagnosticSignal signal,
+            EngineIntelligenceEngineResult engine
+    ) {
+        if (signal.signalCategory() != EngineIntelligenceSignalCategory.DIAGNOSTIC_SIGNAL
+                || (engine.status() != FraudEngineStatus.DEGRADED && engine.status() != FraudEngineStatus.UNAVAILABLE)
+                || signal.riskLevel() != null
+                || signal.scoreBucket() != EngineIntelligenceScoreBucket.UNAVAILABLE) {
+            throw new IllegalArgumentException("ENGINE_INTELLIGENCE_CANDIDATE_SIGNAL_INCONSISTENT");
+        }
+    }
+
+    private static boolean isUncalibratedCandidate(String engineId) {
+        return FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)
+                || FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId);
     }
 
     private static void requireFraudSignalCoherence(

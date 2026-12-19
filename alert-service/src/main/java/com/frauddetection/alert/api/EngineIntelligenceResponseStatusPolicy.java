@@ -10,6 +10,8 @@ public final class EngineIntelligenceResponseStatusPolicy {
     private static final String ML = FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID;
     private static final String VELOCITY = FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID;
     private static final String DEVICE = FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID;
+    private static final String MERCHANT = FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID;
+    private static final String GRAPH = FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID;
 
     private EngineIntelligenceResponseStatusPolicy() {
     }
@@ -31,7 +33,9 @@ public final class EngineIntelligenceResponseStatusPolicy {
         }
         EngineIntelligenceEngineStatusResponse velocity = statusFor(safeEngines, VELOCITY);
         if (isOptionalDiagnosticAvailable(velocity)
-                && isOptionalDiagnosticAvailable(statusFor(safeEngines, DEVICE))) {
+                && isOptionalDiagnosticAvailable(statusFor(safeEngines, DEVICE))
+                && isOptionalDiagnosticAvailable(statusFor(safeEngines, MERCHANT))
+                && isOptionalDiagnosticAvailable(statusFor(safeEngines, GRAPH))) {
             return EngineIntelligenceResponseStatus.AVAILABLE;
         }
         return EngineIntelligenceResponseStatus.DEGRADED;

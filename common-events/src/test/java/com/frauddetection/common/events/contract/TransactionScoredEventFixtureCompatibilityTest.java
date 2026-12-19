@@ -2,6 +2,7 @@ package com.frauddetection.common.events.contract;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import org.junit.jupiter.api.Test;
@@ -24,11 +25,14 @@ class TransactionScoredEventFixtureCompatibilityTest {
     }
 
     @Test
-    void minimalEngineIntelligenceFixtureDeserializes() throws Exception {
-        TransactionScoredEvent event = read(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+    void historicalShortEngineInventoryIsRejected() throws Exception {
+        ObjectNode shortInventory = (ObjectNode) objectMapper.readTree(
+                TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
+        ArrayNode engines = (ArrayNode) shortInventory.path("engineIntelligence").path("engines");
+        while (engines.size() > 2) engines.remove(engines.size() - 1);
 
-        assertThat(event.engineIntelligence()).isNotNull();
-        assertThat(event.modelVersion()).isEqualTo("v2");
+        assertThatThrownBy(() -> read(shortInventory.toString()))
+                .isInstanceOf(Exception.class);
     }
 
     @Test
@@ -36,14 +40,14 @@ class TransactionScoredEventFixtureCompatibilityTest {
         TransactionScoredEvent event = read(TransactionScoredEventFixtureLoader.fullBoundedEngineIntelligenceJson());
 
         assertThat(event.modelVersion()).isEqualTo("v2");
-        assertThat(event.engineIntelligence().engines()).hasSize(2);
+        assertThat(event.engineIntelligence().engines()).hasSize(6);
         assertThat(event.engineIntelligence().diagnosticSignals()).hasSize(2);
     }
 
     @Test
-    void unknownNestedEngineIntelligenceFixtureDeserializes() throws Exception {
-        assertThat(read(TransactionScoredEventFixtureLoader.unknownNestedEngineIntelligenceFieldsJson()).engineIntelligence())
-                .isNotNull();
+    void unknownNestedEngineIntelligenceFixtureIsRejected() {
+        assertThatThrownBy(() -> read(TransactionScoredEventFixtureLoader.unknownNestedEngineIntelligenceFieldsJson()))
+                .isInstanceOf(Exception.class);
     }
 
     @Test
@@ -75,9 +79,7 @@ class TransactionScoredEventFixtureCompatibilityTest {
 
     @Test
     void currentCanonicalFixturesHaveIdenticalBaseTransactionFieldsExceptEngineIntelligenceAndUnknownFields() throws Exception {
-        JsonNode baseline = reviewedBaseTransactionFields(
-                TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson()
-        );
+        JsonNode baseline = reviewedBaseTransactionFields(TransactionScoredEventFixtureLoader.minimalEngineIntelligenceJson());
 
         for (String fixture : currentCanonicalFixtures()) {
             assertThat(reviewedBaseTransactionFields(fixture)).isEqualTo(baseline);

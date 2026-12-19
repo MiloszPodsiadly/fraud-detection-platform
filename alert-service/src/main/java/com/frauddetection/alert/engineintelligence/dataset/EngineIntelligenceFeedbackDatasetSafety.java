@@ -129,7 +129,7 @@ final class EngineIntelligenceFeedbackDatasetSafety {
     }
 
     static Map<String, List<String>> copyEngineReasonCodesByEngine(Map<String, List<String>> source) {
-        if (source == null || source.size() > EngineIntelligenceProjectionPolicy.MAX_ENGINES) {
+        if (source == null || source.size() > FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_ENGINES) {
             throw new IllegalArgumentException("reasonCodesByEngine exceeds supported engine count");
         }
         Map<String, List<String>> copy = new LinkedHashMap<>();

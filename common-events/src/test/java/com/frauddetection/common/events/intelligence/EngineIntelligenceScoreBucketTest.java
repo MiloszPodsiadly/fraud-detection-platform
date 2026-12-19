@@ -1,9 +1,9 @@
 package com.frauddetection.common.events.intelligence;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.RecordComponent;
 import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,7 +51,9 @@ class EngineIntelligenceScoreBucketTest {
 
     @Test
     void publicDtoDoesNotExposeRawScoreField() {
-        assertThat(Arrays.stream(EngineIntelligenceEngineResult.class.getRecordComponents()).map(RecordComponent::getName))
+        assertThat(Arrays.stream(EngineIntelligenceEngineResult.class.getDeclaredMethods())
+                .filter(method -> method.isAnnotationPresent(JsonProperty.class))
+                .map(method -> method.getAnnotation(JsonProperty.class).value()))
                 .doesNotContain("score", "rawScore");
     }
 

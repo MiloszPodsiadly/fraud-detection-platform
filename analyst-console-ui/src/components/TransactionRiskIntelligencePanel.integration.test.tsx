@@ -1,11 +1,37 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AUTHORITIES, normalizeSession } from "../auth/session.js";
+import { createAlertsApiClient } from "../api/alertsApi.js";
+import { createDemoAuthProvider } from "../auth/authProvider.js";
 import { availableDetail } from "../transactions/transactionRiskIntelligenceFixtures.js";
+import {
+  publicEngineIntelligenceMutation,
+  readSharedEngineIntelligenceFixture,
+  type SharedMutationCase
+} from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 import { WorkspaceRuntimeProvider } from "../workspace/WorkspaceRuntimeProvider.jsx";
 import { TransactionRiskIntelligencePanel } from "./TransactionRiskIntelligencePanel.jsx";
 
 describe("TransactionRiskIntelligencePanel API integration", () => {
+  it("renders the Java-serialized embedded response and preserves public boundary semantics", async () => {
+    const embedded = readSharedEngineIntelligenceFixture("embedded_transaction_engine_intelligence_available.json");
+    const detail = availableDetail({ transactionId: "txn-embedded", engineIntelligence: embedded });
+    const apiClient = {
+      getScoredTransactionDetail: vi.fn().mockResolvedValue(detail),
+      getFraudFeedback: vi.fn().mockRejectedValue({ status: 404 }),
+      createFraudFeedback: vi.fn()
+    };
+
+    renderWorkspace(detail, workspaceSession("embedded-reader", "READ_ONLY_ANALYST"), apiClient);
+
+    const statusRegion = await screen.findByRole("region", { name: "Engine Intelligence Status" });
+    expect(statusRegion).toHaveTextContent("DEGRADED");
+    expect(screen.getAllByText("Not evaluated. No risk or score is reported.")).toHaveLength(4);
+    expect(screen.getAllByText("Engine timed out").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("ML_MODEL_TIMEOUT").length).toBeGreaterThan(0);
+    expect(apiClient.getScoredTransactionDetail).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["correlationId", "riskLevel"])("fails closed when the API returns an invalid %s", async (field) => {
     const rawMarker = "PRIVATE_RAW_DETAIL_CANARY";
     const response = availableDetail({ [field]: { rawMarker } });
@@ -26,6 +52,33 @@ describe("TransactionRiskIntelligencePanel API integration", () => {
     expect(screen.queryByRole("region", { name: "Engine Intelligence Status" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Analyst Feedback" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Record feedback" })).not.toBeInTheDocument();
+  });
+
+  it("renders the embedded detail error without engine or model details for an internal status", async () => {
+    const corpus = readSharedEngineIntelligenceFixture<{
+      cases: SharedMutationCase[];
+    }>("engine_intelligence_public_boundary_cases.json");
+    const mutationCase = corpus.cases.find((candidate) => candidate.caseId === "public-engine-status-skipped");
+    if (!mutationCase) throw new Error("PUBLIC_ENGINE_STATUS_SKIPPED_CASE_MISSING");
+    const response = availableDetail({
+      engineIntelligence: publicEngineIntelligenceMutation(mutationCase)
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(response), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    }));
+    const apiClient = createAlertsApiClient({ session: null, authProvider: createDemoAuthProvider() });
+
+    render(<TransactionRiskIntelligencePanel transactionId={response.transactionId} apiClient={apiClient} />);
+
+    expect(await screen.findByText(
+      "The transaction risk intelligence response is malformed or missing required safety fields."
+    )).toBeInTheDocument();
+    expect(screen.queryByText("velocity.primary")).not.toBeInTheDocument();
+    expect(screen.queryByText("python-logistic-fraud-model")).not.toBeInTheDocument();
+    expect(screen.queryByText("2026-06-18")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Transaction Summary" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Engine Intelligence Status" })).not.toBeInTheDocument();
   });
 
   it("redacts owner A's uncertain feedback before owner B loads the same transaction", async () => {

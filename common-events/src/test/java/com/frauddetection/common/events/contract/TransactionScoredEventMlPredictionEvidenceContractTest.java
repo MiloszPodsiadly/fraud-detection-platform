@@ -18,13 +18,18 @@ import com.frauddetection.common.events.kafka.JacksonKafkaDeserializer;
 import org.apache.kafka.common.errors.SerializationException;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -244,6 +249,58 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
     }
 
     @Test
+    void kafkaIngressRejectsMlPredictionEvidenceWithMismatchedSourceIdentity() throws Exception {
+        ObjectNode json = eventWithSummary();
+        json.set("mlPredictionEvidence", objectMapper.valueToTree(evidence(
+                0.8123d,
+                RiskLevel.HIGH,
+                new MlModelIdentity(
+                        "python-logistic-fraud-model",
+                        "other-version",
+                        MODEL_IDENTITY.featureContractVersion()
+                )
+        )));
+
+        assertThatThrownBy(() -> kafkaDeserializer.deserialize(
+                "transactions.scored",
+                json.toString().getBytes(StandardCharsets.UTF_8)
+        ))
+                .isInstanceOf(SerializationException.class)
+                .hasRootCauseMessage("ML_PREDICTION_EVIDENCE_SOURCE_ENGINE_INCONSISTENT");
+    }
+
+    @Test
+    void kafkaIngressRejectsCleanSkippedRequiredRulesAndMlSlots() throws Exception {
+        JsonNode corpus = objectMapper.readTree(Files.readString(Path.of(
+                "src/test/resources/fixtures/engine-intelligence/engine_intelligence_strict_wire_cases.json"
+        )));
+        Set<String> requiredSkippedCaseIds = Set.of(
+                "required-rules-skipped-clean-slot",
+                "required-ml-skipped-clean-slot"
+        );
+        Set<String> exercisedCaseIds = new HashSet<>();
+        for (JsonNode wireCase : corpus.get("cases")) {
+            String caseId = wireCase.path("caseId").asText();
+            if (!requiredSkippedCaseIds.contains(caseId)) {
+                continue;
+            }
+            ObjectNode json = eventJson();
+            json.put("mlPredictionEvidenceOmissionReason", MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE.name());
+            json.set("engineIntelligence", strictWireMutation(wireCase));
+
+            assertThatThrownBy(() -> kafkaDeserializer.deserialize(
+                    "transactions.scored",
+                    json.toString().getBytes(StandardCharsets.UTF_8)
+            ))
+                    .as(caseId)
+                    .isInstanceOf(SerializationException.class)
+                    .hasRootCauseMessage("ENGINE_INTELLIGENCE_REQUIRED_ENGINE_SKIPPED");
+            exercisedCaseIds.add(caseId);
+        }
+        assertThat(exercisedCaseIds).containsExactlyInAnyOrderElementsOf(requiredSkippedCaseIds);
+    }
+
+    @Test
     void partialEvidenceWithoutArtifactDigestFailsKafkaDeserialization() throws Exception {
         ObjectNode json = eventWithSummary();
         ObjectNode evidence = objectMapper.valueToTree(evidence(0.8123d, RiskLevel.HIGH, MODEL_IDENTITY));
@@ -300,9 +357,29 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
         )));
     }
 
+    private ObjectNode strictWireMutation(JsonNode wireCase) throws Exception {
+        Path fixturePath = Path.of(
+                "src/test/resources/fixtures/engine-intelligence",
+                wireCase.path("baseFixture").asText()
+        );
+        ObjectNode summary = (ObjectNode) objectMapper.readTree(Files.readString(fixturePath));
+        for (JsonNode operation : wireCase.path("operations")) {
+            String[] path = operation.path("path").asText().split("/");
+            ObjectNode engine = (ObjectNode) summary.path(path[0]).get(Integer.parseInt(path[1]));
+            String field = path[2];
+            if ("set".equals(operation.path("op").asText())) {
+                engine.set(field, operation.path("value").deepCopy());
+            } else if ("remove".equals(operation.path("op").asText())) {
+                engine.remove(field);
+            } else {
+                throw new IllegalArgumentException("Unsupported required-slot strict wire operation");
+            }
+        }
+        return summary;
+    }
+
     private EngineIntelligenceSummary summary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
                 List.of(
                         new EngineIntelligenceEngineResult(
@@ -321,7 +398,11 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
                                 EngineIntelligenceScoreBucket.VERY_HIGH,
                                 List.of("MODEL_HIGH_RISK"),
                                 MODEL_IDENTITY
-                        )
+                        ),
+                        skipped("velocity.primary", FraudEngineType.VELOCITY),
+                        skipped("device.primary", FraudEngineType.DEVICE_RISK),
+                        skipped("merchant.primary", FraudEngineType.MERCHANT_RISK),
+                        skipped("graph.primary", FraudEngineType.GRAPH_RISK)
                 ),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
@@ -337,7 +418,6 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
 
     private EngineIntelligenceSummary summaryWithUnavailableMl() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
                 List.of(
                         new EngineIntelligenceEngineResult(
@@ -355,7 +435,11 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
                                 null,
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_UNAVAILABLE")
-                        )
+                        ),
+                        skipped("velocity.primary", FraudEngineType.VELOCITY),
+                        skipped("device.primary", FraudEngineType.DEVICE_RISK),
+                        skipped("merchant.primary", FraudEngineType.MERCHANT_RISK),
+                        skipped("graph.primary", FraudEngineType.GRAPH_RISK)
                 ),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
@@ -367,6 +451,11 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
                 List.of(),
                 List.of()
         );
+    }
+
+    private EngineIntelligenceEngineResult skipped(String engineId, FraudEngineType type) {
+        return new EngineIntelligenceEngineResult(engineId, type, FraudEngineStatus.SKIPPED, null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE, List.of());
     }
 
     private MlPredictionEvidence evidence(double score, RiskLevel riskLevel, MlModelIdentity identity) {

@@ -131,9 +131,8 @@ final class TransactionFraudScoringServiceEngineIntelligenceTestSupport {
 
     static EngineIntelligenceSummary summary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
-                List.of(
+                com.frauddetection.scoring.EngineIntelligenceTestSupport.completeWithNotEvaluatedSlots(List.of(
                         new EngineIntelligenceEngineResult(
                                 "rules.primary",
                                 FraudEngineType.RULES,
@@ -150,7 +149,7 @@ final class TransactionFraudScoringServiceEngineIntelligenceTestSupport {
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_TIMEOUT")
                         )
-                ),
+                )),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
                         List.of("rules.primary", "ml.python.primary"),
@@ -165,9 +164,8 @@ final class TransactionFraudScoringServiceEngineIntelligenceTestSupport {
 
     static EngineIntelligenceSummary availableMlSummary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
-                List.of(
+                com.frauddetection.scoring.EngineIntelligenceTestSupport.completeWithNotEvaluatedSlots(List.of(
                         new EngineIntelligenceEngineResult(
                                 "rules.primary",
                                 FraudEngineType.RULES,
@@ -185,7 +183,7 @@ final class TransactionFraudScoringServiceEngineIntelligenceTestSupport {
                                 List.of("MODEL_HIGH_RISK"),
                                 mlModelIdentity()
                         )
-                ),
+                )),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
                         List.of("rules.primary", "ml.python.primary"),
@@ -200,9 +198,8 @@ final class TransactionFraudScoringServiceEngineIntelligenceTestSupport {
 
     static EngineIntelligenceSummary degradedMlSummary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
-                List.of(
+                com.frauddetection.scoring.EngineIntelligenceTestSupport.completeWithNotEvaluatedSlots(List.of(
                         new EngineIntelligenceEngineResult(
                                 "rules.primary",
                                 FraudEngineType.RULES,
@@ -219,7 +216,7 @@ final class TransactionFraudScoringServiceEngineIntelligenceTestSupport {
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_INVALID_RESPONSE")
                         )
-                ),
+                )),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
                         List.of("rules.primary", "ml.python.primary"),

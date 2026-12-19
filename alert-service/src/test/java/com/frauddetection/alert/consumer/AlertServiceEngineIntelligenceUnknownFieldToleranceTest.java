@@ -6,15 +6,17 @@ import com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissio
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AlertServiceEngineIntelligenceUnknownFieldToleranceTest {
 
     private final ScoredTransactionDocumentMapper mapper = new ScoredTransactionDocumentMapper();
 
     @Test
-    void consumerToleratesUnknownNestedEngineIntelligenceField() {
-        assertThat(AlertServiceTransactionScoredEventFixtureLoader.unknownNestedEngineIntelligenceFields().engineIntelligence())
-                .isNotNull();
+    void consumerRejectsUnknownNestedEngineIntelligenceField() {
+        assertThatThrownBy(AlertServiceTransactionScoredEventFixtureLoader::unknownNestedEngineIntelligenceFields)
+                .isInstanceOf(org.apache.kafka.common.errors.SerializationException.class)
+                .hasMessageContaining("Unable to deserialize Kafka payload");
     }
 
     @Test
@@ -24,12 +26,12 @@ class AlertServiceEngineIntelligenceUnknownFieldToleranceTest {
     }
 
     @Test
-    void consumerKeepsExistingProjectionUnchangedWhenUnknownFieldsPresent() {
-        TransactionScoredEvent unknownNested = AlertServiceTransactionScoredEventFixtureLoader.unknownNestedEngineIntelligenceFields();
+    void consumerKeepsExistingProjectionUnchangedForCanonicalEngineIntelligence() {
+        TransactionScoredEvent canonical = AlertServiceTransactionScoredEventFixtureLoader.fullBoundedEngineIntelligence();
 
         AlertServiceBaselineProjectionAssertions.assertBaselineDecisionFieldsUnaffected(
                 mapper,
-                unknownNested,
+                canonical,
                 MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE
         );
     }

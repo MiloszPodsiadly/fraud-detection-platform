@@ -35,6 +35,10 @@ public final class FraudEngineAggregationService {
         Objects.requireNonNull(orchestrationResult, "orchestrationResult is required");
         List<FraudEngineAggregationWarning> warnings = new ArrayList<>();
         validateEngineIdentities(orchestrationResult.engineResults());
+        Set<String> registeredEngineIds = Set.copyOf(orchestrationResult.registeredEngineIds());
+        if (orchestrationResult.engineResults().stream().anyMatch(result -> !registeredEngineIds.contains(result.engineId()))) {
+            throw new IllegalArgumentException("AGGREGATION_UNREGISTERED_ENGINE_RESULT");
+        }
         List<FraudEngineResult> orderedResults = orchestrationResult.engineResults().stream()
                 .sorted(Comparator.comparingInt(result -> FraudEngineIdentityContract.orderOf(result.engineId())))
                 .toList();
@@ -52,6 +56,7 @@ public final class FraudEngineAggregationService {
                 .toList();
         return new FraudEngineAggregationResult(
                 normalized,
+                orchestrationResult.registeredEngineIds(),
                 agreementAnalyzer.analyze(normalized),
                 scoreDeltaCalculator.calculate(normalized),
                 riskMismatchCalculator.calculate(normalized),

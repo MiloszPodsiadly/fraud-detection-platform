@@ -78,14 +78,10 @@ public class EngineIntelligenceProjectionPolicy {
 
     public EngineIntelligenceSummary validatedCopy(EngineIntelligenceSummary source) {
         requireShape(source);
-        if (source.contractVersion() != EngineIntelligenceSummary.CONTRACT_VERSION) {
-            throw validation(EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_UNSUPPORTED_CONTRACT_VERSION);
-        }
         // Alert-service projection revalidates engine intelligence through the shared bounded public event
         // contract. This avoids maintaining a divergent second source of truth for public reason codes and
         // enum semantics while the projection adds storage-specific size and omission safeguards.
         EngineIntelligenceSummary validated = publicContract(() -> new EngineIntelligenceSummary(
-                source.contractVersion(),
                 source.generatedAt(),
                 copyBounded(source.engines(), MAX_ENGINES, this::validatedEngine),
                 validatedComparison(source.comparison()),
@@ -155,9 +151,7 @@ public class EngineIntelligenceProjectionPolicy {
         ));
     }
 
-    private EngineIntelligenceDiagnosticSignal validatedDiagnosticSignal(
-            EngineIntelligenceDiagnosticSignal source
-    ) {
+    private EngineIntelligenceDiagnosticSignal validatedDiagnosticSignal(EngineIntelligenceDiagnosticSignal source) {
         requireShape(source);
         return publicContract(() -> new EngineIntelligenceDiagnosticSignal(
                 allowedEngineId(source.engineId()),
@@ -180,7 +174,7 @@ public class EngineIntelligenceProjectionPolicy {
 
     private String allowedEngineId(String engineId) {
         String safe = boundedString(engineId);
-        if (!FraudEngineIdentityContract.engineOrder().contains(safe)) {
+        if (!FraudEngineIdentityContract.isKnownEngineId(safe)) {
             throw validation(EngineIntelligenceProjectionOmissionReason.ENGINE_INTELLIGENCE_INVALID_SHAPE);
         }
         return safe;

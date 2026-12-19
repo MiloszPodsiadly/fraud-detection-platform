@@ -29,7 +29,6 @@ public class EngineIntelligenceResponseMapper {
             List<EngineIntelligenceWarningResponse> warnings = warnings(readModel);
             return new EngineIntelligenceResponse(
                     EngineIntelligenceResponseStatusPolicy.derive(engines, warnings),
-                    readModel.contractVersion(),
                     readModel.generatedAt(),
                     comparison,
                     engines,

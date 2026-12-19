@@ -1,6 +1,7 @@
 package com.frauddetection.alert.engineintelligence;
 
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
@@ -86,7 +87,6 @@ final class MlPredictionEvidenceProjectionTestSupport {
                 "2026-05-30.feature-contract.v1"
         );
         EngineIntelligenceSummary summary = new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 EXECUTED_AT,
                 List.of(
                         new EngineIntelligenceEngineResult(
@@ -105,6 +105,22 @@ final class MlPredictionEvidenceProjectionTestSupport {
                                 EngineIntelligenceScoreBucket.from(FraudEngineStatus.AVAILABLE, score),
                                 List.of("MODEL_HIGH_RISK"),
                                 identity
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
+                                FraudEngineType.VELOCITY
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
+                                FraudEngineType.DEVICE_RISK
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+                                FraudEngineType.MERCHANT_RISK
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID,
+                                FraudEngineType.GRAPH_RISK
                         )
                 ),
                 new EngineIntelligenceComparison(
@@ -151,6 +167,18 @@ final class MlPredictionEvidenceProjectionTestSupport {
                 summary,
                 evidence,
                 null,
+                null
+        );
+    }
+
+    private static EngineIntelligenceEngineResult skippedOptionalEngine(String engineId, FraudEngineType engineType) {
+        return new EngineIntelligenceEngineResult(
+                engineId,
+                engineType,
+                FraudEngineStatus.SKIPPED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of(),
                 null
         );
     }

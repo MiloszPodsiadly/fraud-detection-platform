@@ -185,9 +185,8 @@ class TransactionScoredEventMapperEngineIntelligenceTest {
 
     private EngineIntelligenceSummary summary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
-                List.of(
+                com.frauddetection.scoring.EngineIntelligenceTestSupport.completeWithNotEvaluatedSlots(List.of(
                         new EngineIntelligenceEngineResult(
                                 "rules.primary",
                                 FraudEngineType.RULES,
@@ -204,7 +203,7 @@ class TransactionScoredEventMapperEngineIntelligenceTest {
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_TIMEOUT")
                         )
-                ),
+                )),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
                         List.of("rules.primary", "ml.python.primary"),
@@ -219,9 +218,8 @@ class TransactionScoredEventMapperEngineIntelligenceTest {
 
     private EngineIntelligenceSummary availableMlSummary(String mlModelVersion) {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
-                List.of(
+                com.frauddetection.scoring.EngineIntelligenceTestSupport.completeWithNotEvaluatedSlots(List.of(
                         new EngineIntelligenceEngineResult(
                                 "rules.primary",
                                 FraudEngineType.RULES,
@@ -243,7 +241,7 @@ class TransactionScoredEventMapperEngineIntelligenceTest {
                                         "2026-05-30.feature-contract.v1"
                                 )
                         )
-                ),
+                )),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
                         List.of("rules.primary", "ml.python.primary"),

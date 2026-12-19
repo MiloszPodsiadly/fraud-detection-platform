@@ -88,7 +88,13 @@ public final class FraudScoringOrchestrator implements AutoCloseable {
         Instant generatedAt = engineResults.isEmpty()
                 ? clock.instant()
                 : engineResults.getLast().generatedAt();
-        return new FraudScoringOrchestrationResult(status, engineResults, executionWarnings, generatedAt);
+        return new FraudScoringOrchestrationResult(
+                status,
+                engineResults,
+                registry.registeredEngineIds(),
+                executionWarnings,
+                generatedAt
+        );
     }
 
     @Override

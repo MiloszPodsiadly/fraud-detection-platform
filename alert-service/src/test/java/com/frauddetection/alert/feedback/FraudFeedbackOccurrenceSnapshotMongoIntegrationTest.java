@@ -670,7 +670,6 @@ class FraudFeedbackOccurrenceSnapshotMongoIntegrationTest {
         return new EngineIntelligenceProjection(
                 TRANSACTION_ID,
                 new ScoringOccurrenceOwnership(eventId, createdAt, fingerprint),
-                1,
                 createdAt,
                 EngineIntelligenceComparisonType.RULES_VS_ML,
                 List.of("rules.primary", "ml.python.primary"),
@@ -694,13 +693,29 @@ class FraudFeedbackOccurrenceSnapshotMongoIntegrationTest {
                                 EngineIntelligenceScoreBucket.HIGH,
                                 List.of("MODEL_HIGH_RISK"),
                                 new MlModelIdentity("fraud-model", modelVersion, "feature-contract-v2")
-                        )
+                        ),
+                        skippedEngine("velocity.primary"),
+                        skippedEngine("device.primary"),
+                        skippedEngine("merchant.primary"),
+                        skippedEngine("graph.primary")
                 ),
                 List.of(),
                 List.of(),
                 createdAt,
                 createdAt
         );
+    }
+
+    private EngineIntelligenceEngineProjection skippedEngine(String engineId) {
+        FraudEngineType type = switch (engineId) {
+            case "velocity.primary" -> FraudEngineType.VELOCITY;
+            case "device.primary" -> FraudEngineType.DEVICE_RISK;
+            case "merchant.primary" -> FraudEngineType.MERCHANT_RISK;
+            case "graph.primary" -> FraudEngineType.GRAPH_RISK;
+            default -> throw new IllegalArgumentException("unknown optional engine fixture");
+        };
+        return new EngineIntelligenceEngineProjection(
+                engineId, type, FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of());
     }
 
     private MlPredictionEvidenceProjection evidence(String eventId, Instant createdAt, String modelVersion) {

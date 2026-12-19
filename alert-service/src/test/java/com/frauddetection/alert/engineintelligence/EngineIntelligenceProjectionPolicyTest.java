@@ -33,12 +33,13 @@ class EngineIntelligenceProjectionPolicyTest {
     }
 
     @Test
-    void acceptsVersion2DeviceResultWithoutChangingRulesMlComparison() {
-        var summary = EngineIntelligenceProjectionTestFixtures.v2DeviceSummary();
+    void acceptsCanonicalSixEngineSummaryWithoutChangingRulesMlComparison() {
+        var summary = EngineIntelligenceProjectionTestFixtures.fullSummary();
 
         assertThat(policy.validatedCopy(summary)).isEqualTo(summary);
         assertThat(summary.engines()).extracting(EngineIntelligenceEngineResult::engineId)
-                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
+                        "merchant.primary", "graph.primary");
         assertThat(summary.comparison().comparedEngineIds()).containsExactly("rules.primary", "ml.python.primary");
     }
 
@@ -76,9 +77,12 @@ class EngineIntelligenceProjectionPolicyTest {
     }
 
     @Test
-    void rejectsMoreThanFourEngineResultsAtThePublicContractBoundary() {
+    void rejectsMoreThanSixEngineResultsAtThePublicContractBoundary() {
         EngineIntelligenceSummary source = summaryMock();
-        when(source.engines()).thenReturn(Collections.nCopies(5, EngineIntelligenceProjectionTestFixtures.timeoutMl()));
+        when(source.engines()).thenReturn(Collections.nCopies(
+                EngineIntelligenceProjectionPolicy.MAX_ENGINES + 1,
+                EngineIntelligenceProjectionTestFixtures.timeoutMl()
+        ));
 
         assertOversized(source);
     }
@@ -280,11 +284,7 @@ class EngineIntelligenceProjectionPolicyTest {
 
     @Test
     void acceptsOperationalStatusWithoutRiskLevel() {
-        EngineIntelligenceSummary source = summaryMock();
-        when(source.engines()).thenReturn(List.of(
-                EngineIntelligenceProjectionTestFixtures.availableRules(RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH),
-                EngineIntelligenceProjectionTestFixtures.timeoutMl()
-        ));
+        EngineIntelligenceSummary source = EngineIntelligenceProjectionTestFixtures.fullSummary();
 
         assertThat(policy.validatedCopy(source).engines().get(1).riskLevel()).isNull();
     }
@@ -375,7 +375,6 @@ class EngineIntelligenceProjectionPolicyTest {
     private EngineIntelligenceSummary summaryMock() {
         EngineIntelligenceSummary source = mock(EngineIntelligenceSummary.class);
         EngineIntelligenceSummary valid = EngineIntelligenceProjectionTestFixtures.fullSummary();
-        when(source.contractVersion()).thenReturn(EngineIntelligenceSummary.CONTRACT_VERSION);
         when(source.generatedAt()).thenReturn(EngineIntelligenceProjectionTestFixtures.GENERATED_AT);
         when(source.engines()).thenReturn(valid.engines());
         when(source.comparison()).thenReturn(valid.comparison());
@@ -385,7 +384,20 @@ class EngineIntelligenceProjectionPolicyTest {
     }
 
     private List<EngineIntelligenceEngineResult> enginesWithRequiredMl(EngineIntelligenceEngineResult rules) {
-        return List.of(rules, EngineIntelligenceProjectionTestFixtures.timeoutMl());
+        return List.of(
+                rules,
+                EngineIntelligenceProjectionTestFixtures.timeoutMl(),
+                skippedEngine("velocity.primary", FraudEngineType.VELOCITY),
+                skippedEngine("device.primary", FraudEngineType.DEVICE_RISK),
+                skippedEngine("merchant.primary", FraudEngineType.MERCHANT_RISK),
+                skippedEngine("graph.primary", FraudEngineType.GRAPH_RISK)
+        );
+    }
+
+    private EngineIntelligenceEngineResult skippedEngine(String id, FraudEngineType type) {
+        return new EngineIntelligenceEngineResult(
+                id, type, FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE, List.of()
+        );
     }
 
     private EngineIntelligenceEngineResult engineMock(String engineId, List<String> reasonCodes) {

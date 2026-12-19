@@ -1,0 +1,33 @@
+{
+  "purpose": "Synthetic Engine Intelligence contract examples for tests; fixtures do not assert that candidate engines executed.",
+  "authoritativeLocation": "common-events/src/test/resources/fixtures/engine-intelligence",
+  "canonicalSummaryCases": [
+    {
+      "caseId": "six-engine-inventory-with-optional-engines-not-evaluated",
+      "fixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "expectedEngineIds": ["rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary"],
+      "expectedDiagnosticCount": 0
+    },
+    {
+      "caseId": "six-engine-inventory-with-safe-candidate-diagnostics",
+      "fixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "expectedEngineIds": ["rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary"],
+      "expectedDiagnosticCount": 2
+    }
+  ],
+  "legacyRejectedFixtures": [
+    "invalid/engine_intelligence_legacy_two_engine.json",
+    "invalid/engine_intelligence_legacy_three_engine.json",
+    "expanded/rules_ml_only.json",
+    "expanded/original_four_engines.json",
+    "expanded/merchant_candidate.json",
+    "expanded/graph_candidate.json",
+    "expanded/merchant_graph_candidates.json"
+  ],
+  "engineRegistryFixture": "engine_registry_contract.json",
+  "reasonCodeOwnershipFixture": "engine_reason_code_ownership_contract.json",
+  "semanticMatrixFixture": "engine_intelligence_semantic_matrix.json",
+  "invalidCaseCorpus": "invalid_semantic_cases.json",
+  "strictWireCaseCorpus": "engine_intelligence_strict_wire_cases.json",
+  "publicBoundaryCaseCorpus": "engine_intelligence_public_boundary_cases.json"
+}

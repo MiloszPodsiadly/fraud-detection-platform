@@ -59,10 +59,9 @@ class AlertServiceIgnoresEngineIntelligenceProjectionTest {
     }
 
     @Test
-    void unknownNestedEngineIntelligenceFieldsDoNotAffectProjection() {
+    void unknownTopLevelFieldsDoNotAffectBaselineProjection() {
         assertBaselineDecisionAndOccurrenceContract(
-                AlertServiceTransactionScoredEventFixtureLoader
-                        .unknownNestedEngineIntelligenceFields()
+                AlertServiceTransactionScoredEventFixtureLoader.unknownTopLevelField()
         );
     }
 

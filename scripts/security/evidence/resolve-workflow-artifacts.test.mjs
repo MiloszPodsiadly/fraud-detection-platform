@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { artifactSelectorOutputLines, fetchRunMetadata, fetchWithBoundedRetry, parseRetryAfter } from './resolve-workflow-artifacts.mjs';
+import { selectEffectiveWorkflowArtifacts } from './select-effective-workflow-artifacts.mjs';
+import { buildWorkflowArtifactName } from './workflow-artifact-name.mjs';
 
 function pushIdentity({ runId = '77', runAttempt = '2', testedGitSha = 'a'.repeat(40) } = {}) {
   return {
@@ -45,10 +52,155 @@ async function withServer(handler, callback) {
   await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
   try {
     const address = server.address();
-    await callback(`http://127.0.0.1:${address.port}`);
+    return await callback(`http://127.0.0.1:${address.port}`);
   } finally {
     await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
   }
+}
+
+function respondWithWorkflowIdentity(pathname, response, identity) {
+  if (pathname === `/repos/owner/repo/actions/runs/${identity.runId}`) {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(pushRun(identity)));
+    return true;
+  }
+  const attempt = pathname.match(new RegExp(`/runs/${identity.runId}/attempts/(\\d+)$`))?.[1];
+  if (attempt) {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(pushAttempt(identity, Number(attempt))));
+    return true;
+  }
+  return false;
+}
+
+function spawnProcess(command, args, options) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, options);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }));
+  });
+}
+
+async function runResolverCli({ artifact, selectors }) {
+  const repositoryRoot = process.cwd();
+  const testedGitSha = execFileSync('git', [
+    '-c', `safe.directory=${repositoryRoot.replaceAll('\\', '/')}`, 'rev-parse', 'HEAD',
+  ], { encoding: 'utf8' }).trim();
+  const identity = pushIdentity({ testedGitSha });
+  const selectedArtifact = typeof artifact === 'function' ? artifact(identity) : artifact;
+  const fixtureDirectory = mkdtempSync(join(tmpdir(), 'workflow-artifact-resolver-'));
+  const selectorPath = join(fixtureDirectory, 'selectors.json');
+  const eventPath = join(fixtureDirectory, 'event.json');
+  const manifestPath = join(fixtureDirectory, 'manifest.json');
+  const outputPath = join(fixtureDirectory, 'github-output.txt');
+  writeFileSync(selectorPath, JSON.stringify({ schemaVersion: 1, selectors }));
+  writeFileSync(eventPath, JSON.stringify({
+    repository: { full_name: 'owner/repo', id: 5 },
+    after: testedGitSha, ref: 'refs/heads/master', deleted: false,
+  }));
+  writeFileSync(outputPath, '');
+
+  try {
+    return await withServer((request, response) => {
+      const url = new URL(request.url, 'http://fixture');
+      if (respondWithWorkflowIdentity(url.pathname, response, identity)) return;
+      if (url.pathname.endsWith('/artifacts')) {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ total_count: selectedArtifact ? 1 : 0, artifacts: selectedArtifact ? [selectedArtifact] : [] }));
+        return;
+      }
+      const attempt = url.pathname.match(/\/attempts\/(\d+)\/jobs$/)?.[1];
+      if (attempt) {
+        const job = Number(attempt) === 2 ? [{
+          id: 501, run_id: Number(identity.runId), run_attempt: 2,
+          workflow_name: 'CI', head_branch: 'master', head_sha: testedGitSha,
+          name: 'Required Producer', labels: ['ubuntu-latest'],
+          status: 'completed', conclusion: 'success',
+          started_at: '2026-12-01T11:01:00Z', completed_at: '2026-12-01T11:02:00Z',
+          steps: [{ number: 1, name: 'Run producer', status: 'completed', conclusion: 'success' }],
+        }] : [];
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ total_count: job.length, jobs: job }));
+        return;
+      }
+      response.writeHead(404);
+      response.end('{}');
+    }, async (apiUrl) => {
+      const environment = {
+        ...process.env,
+        GITHUB_API_URL: apiUrl,
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_REPOSITORY: 'owner/repo',
+        GITHUB_REPOSITORY_ID: '5',
+        GITHUB_RUN_ID: identity.runId,
+        GITHUB_RUN_ATTEMPT: identity.runAttempt,
+        GITHUB_SHA: testedGitSha,
+        GITHUB_REF: 'refs/heads/master',
+        GITHUB_TOKEN: 'fixture-token',
+        GITHUB_OUTPUT: outputPath,
+      };
+      const scriptPath = fileURLToPath(new URL('./resolve-workflow-artifacts.mjs', import.meta.url));
+      const child = await spawnProcess(process.execPath, [scriptPath, selectorPath, manifestPath], {
+        cwd: repositoryRoot, env: environment, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return {
+        ...child,
+        manifestExists: existsSync(manifestPath),
+        manifest: existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : null,
+        output: readFileSync(outputPath, 'utf8'),
+      };
+    });
+  } finally {
+    rmSync(fixtureDirectory, { recursive: true, force: true });
+  }
+}
+
+function completeSelectionFixture(identity) {
+  const selectors = Array.from({ length: 26 }, (_, index) => {
+    const suffix = String(index + 1).padStart(2, '0');
+    return {
+      artifactBase: `required-evidence-${suffix}`,
+      producerJobId: `required-producer-${suffix}`,
+      producerJobName: `Required Producer ${suffix}`,
+      downloadGroup: 'required-evidence',
+    };
+  });
+  const artifacts = selectors.map((selector, index) => ({
+    id: 1001 + index,
+    name: buildWorkflowArtifactName(selector.artifactBase, {
+      runId: identity.runId, runAttempt: 2, testedGitSha: identity.testedGitSha,
+    }),
+    expired: false,
+    size_in_bytes: 4096,
+    digest: `sha256:${String(index + 1).padStart(64, '0')}`,
+    created_at: '2026-12-01T11:01:30Z',
+    workflow_run: {
+      id: Number(identity.runId), head_sha: identity.workflowHeadSha,
+      repository_id: Number(identity.repositoryId), head_repository_id: Number(identity.repositoryId),
+    },
+  }));
+  artifacts.push(...Array.from({ length: 6 }, (_, index) => ({ id: 2001 + index, name: `unrelated-${index}` })));
+  const jobs = selectors.map((selector, index) => ({
+    id: 3001 + index,
+    run_id: Number(identity.runId),
+    run_attempt: 2,
+    workflow_name: 'CI',
+    head_branch: 'master',
+    head_sha: identity.workflowHeadSha,
+    name: selector.producerJobName,
+    labels: ['ubuntu-latest'],
+    status: 'completed',
+    conclusion: 'success',
+    started_at: '2026-12-01T11:01:00Z',
+    completed_at: '2026-12-01T11:02:00Z',
+    steps: [{ number: 1, name: 'Run producer', status: 'completed', conclusion: 'success' }],
+  }));
+  return { selectors, artifacts, jobs };
 }
 
 test('fixture HTTP 429 with Retry-After seconds succeeds on the next bounded request', async () => {
@@ -343,6 +495,208 @@ test('paginates complete artifact and job inventories with bounded 30-record pag
   assert.equal(requests.filter((url) => url.pathname.endsWith('/artifacts')).length, 3);
   assert.equal(requests.filter((url) => /\/attempts\/1\/jobs$/.test(url.pathname)).length, 2);
   assert.ok(requests.filter((url) => url.searchParams.has('per_page')).every((url) => url.searchParams.get('per_page') === '30'));
+});
+
+test('restarts from page 1 after artifact inventory growth and selects all 26 required producer artifacts', async () => {
+  const identity = pushIdentity();
+  const fixture = completeSelectionFixture(identity);
+  const artifactPageCalls = new Map();
+  const inventoryRetries = [];
+  await withServer((request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    if (respondWithWorkflowIdentity(url.pathname, response, identity)) return;
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    if (url.pathname.endsWith('/artifacts')) {
+      const page = Number(url.searchParams.get('page'));
+      artifactPageCalls.set(page, (artifactPageCalls.get(page) ?? 0) + 1);
+      const pass = artifactPageCalls.get(1);
+      const totalCount = page === 1 ? (pass === 1 ? 31 : 32) : (pass === 1 ? 32 : 32);
+      response.end(JSON.stringify({ total_count: totalCount, artifacts: fixture.artifacts.slice((page - 1) * 30, page * 30) }));
+      return;
+    }
+    const attempt = url.pathname.match(/\/attempts\/(\d+)\/jobs$/)?.[1];
+    if (attempt) {
+      const jobs = Number(attempt) === 2 ? fixture.jobs : [];
+      response.end(JSON.stringify({ total_count: jobs.length, jobs }));
+      return;
+    }
+    response.writeHead(404);
+    response.end('{}');
+  }, async (apiUrl) => {
+    const metadata = await fetchRunMetadata({ apiUrl, identity, token: 'fixture-token' }, {
+      sleep: async () => {},
+      onInventoryRetry: (retry) => inventoryRetries.push(retry),
+    });
+    assert.deepEqual(metadata.artifacts.map(({ id }) => id), [
+      ...Array.from({ length: 26 }, (_, index) => 1001 + index),
+      ...Array.from({ length: 6 }, (_, index) => 2001 + index),
+    ]);
+    const selected = selectEffectiveWorkflowArtifacts({
+      selectors: fixture.selectors,
+      artifacts: metadata.artifacts,
+      jobsByAttempt: metadata.jobsByAttempt,
+      workflowAttempts: metadata.workflowAttempts,
+      identity,
+    });
+    assert.equal(selected.length, 26);
+    assert.deepEqual(selected.map(({ artifactId }) => artifactId), Array.from({ length: 26 }, (_, index) => String(1001 + index)));
+    assert.deepEqual(selected.map(({ producerAttempt }) => producerAttempt), Array(26).fill(2));
+  });
+  assert.equal(artifactPageCalls.get(1), 2, 'page 1 is fetched again with a fresh pass cache');
+  assert.equal(artifactPageCalls.get(2), 2);
+  assert.deepEqual(inventoryRetries.map(({ inventory, completedPass, nextPass, maxPasses }) => [
+    inventory, completedPass, nextPass, maxPasses,
+  ]), [['artifacts', 1, 2, 3]]);
+  assert.match(inventoryRetries[0].error.message, /expected 31, observed 32/);
+});
+
+test('restarts the complete job inventory from page 1 when a producer becomes visible between pages', async () => {
+  const identity = pushIdentity();
+  const fixture = completeSelectionFixture(identity);
+  const jobs = [...fixture.jobs, ...Array.from({ length: 6 }, (_, index) => ({ id: 4001 + index, name: `new-job-${index}` }))];
+  const jobPageCalls = new Map();
+  const inventoryRetries = [];
+  await withServer((request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    if (respondWithWorkflowIdentity(url.pathname, response, identity)) return;
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    if (url.pathname.endsWith('/artifacts')) {
+      const page = Number(url.searchParams.get('page'));
+      response.end(JSON.stringify({
+        total_count: fixture.artifacts.length,
+        artifacts: fixture.artifacts.slice((page - 1) * 30, page * 30),
+      }));
+      return;
+    }
+    const attempt = url.pathname.match(new RegExp('/attempts/([0-9]+)/jobs$'))?.[1];
+    if (attempt) {
+      const page = Number(url.searchParams.get('page'));
+      const key = `${attempt}-${page}`;
+      jobPageCalls.set(key, (jobPageCalls.get(key) ?? 0) + 1);
+      if (Number(attempt) !== 2) {
+        response.end(JSON.stringify({ total_count: 0, jobs: [] }));
+        return;
+      }
+      const pass = jobPageCalls.get('2-1');
+      const totalCount = page === 1 && pass === 1 ? 31 : 32;
+      response.end(JSON.stringify({ total_count: totalCount, jobs: jobs.slice((page - 1) * 30, page * 30) }));
+      return;
+    }
+    response.writeHead(404);
+    response.end('{}');
+  }, async (apiUrl) => {
+    const metadata = await fetchRunMetadata({ apiUrl, identity, token: 'fixture-token' }, {
+      sleep: async () => {},
+      onInventoryRetry: (retry) => inventoryRetries.push(retry),
+    });
+    const currentAttemptJobs = metadata.jobsByAttempt.find(({ attempt }) => attempt === 2).jobs;
+    assert.deepEqual(currentAttemptJobs.map(({ id }) => id), [
+      ...Array.from({ length: 26 }, (_, index) => 3001 + index),
+      ...Array.from({ length: 6 }, (_, index) => 4001 + index),
+    ]);
+  });
+  assert.equal(jobPageCalls.get('2-1'), 2, 'page 1 is fetched again in a fresh complete inventory pass');
+  assert.equal(jobPageCalls.get('2-2'), 2);
+  assert.equal(inventoryRetries.length, 1);
+  assert.equal(inventoryRetries[0].inventory, 'jobs');
+  assert.match(inventoryRetries[0].error.message, /expected 31, observed 32/);
+});
+
+test('restarts from page 1 after artifact inventory shrink and accepts only the complete stable pass', async () => {
+  const identity = pushIdentity();
+  const artifacts = Array.from({ length: 31 }, (_, index) => ({ id: index + 1 }));
+  const artifactPageCalls = new Map();
+  const inventoryRetries = [];
+  await withServer((request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    if (respondWithWorkflowIdentity(url.pathname, response, identity)) return;
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    if (url.pathname.endsWith('/artifacts')) {
+      const page = Number(url.searchParams.get('page'));
+      artifactPageCalls.set(page, (artifactPageCalls.get(page) ?? 0) + 1);
+      const totalCount = page === 1 && artifactPageCalls.get(1) === 1 ? 32 : 31;
+      response.end(JSON.stringify({ total_count: totalCount, artifacts: artifacts.slice((page - 1) * 30, page * 30) }));
+      return;
+    }
+    if (/\/attempts\/\d+\/jobs$/.test(url.pathname)) {
+      response.end(JSON.stringify({ total_count: 0, jobs: [] }));
+      return;
+    }
+    response.writeHead(404);
+    response.end('{}');
+  }, async (apiUrl) => {
+    const metadata = await fetchRunMetadata({ apiUrl, identity, token: 'fixture-token' }, {
+      sleep: async () => {},
+      onInventoryRetry: (retry) => inventoryRetries.push(retry),
+    });
+    assert.deepEqual(metadata.artifacts.map(({ id }) => id), Array.from({ length: 31 }, (_, index) => index + 1));
+  });
+  assert.equal(artifactPageCalls.get(1), 2);
+  assert.equal(artifactPageCalls.get(2), 2);
+  assert.equal(inventoryRetries.length, 1);
+  assert.match(inventoryRetries[0].error.message, /expected 32, observed 31/);
+});
+
+test('fails closed after three complete artifact scans observe repeated count changes', async () => {
+  const identity = pushIdentity();
+  const artifactPageCalls = new Map();
+  const inventoryRetries = [];
+  await withServer((request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    if (respondWithWorkflowIdentity(url.pathname, response, identity)) return;
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    if (url.pathname.endsWith('/artifacts')) {
+      const page = Number(url.searchParams.get('page'));
+      artifactPageCalls.set(page, (artifactPageCalls.get(page) ?? 0) + 1);
+      const pass = artifactPageCalls.get(1);
+      const totalCount = page === 1 ? 30 + pass : 31 + pass;
+      const artifacts = page === 1 ? Array.from({ length: 30 }, (_, index) => ({ id: 100 * pass + index + 1 })) : [];
+      response.end(JSON.stringify({ total_count: totalCount, artifacts }));
+      return;
+    }
+    response.end(JSON.stringify({ total_count: 0, jobs: [] }));
+  }, async (apiUrl) => {
+    await assert.rejects(fetchRunMetadata({ apiUrl, identity, token: 'fixture-token' }, {
+      sleep: async () => {},
+      onInventoryRetry: (retry) => inventoryRetries.push(retry),
+    }), /artifacts inventory remained unstable after 3 complete scans; GitHub Actions artifacts total_count changed during pagination at page 2 \(expected 33, observed 34\)/);
+  });
+  assert.equal(artifactPageCalls.get(1), 3);
+  assert.equal(artifactPageCalls.get(2), 3);
+  assert.deepEqual(inventoryRetries.map(({ nextPass }) => nextPass), [2, 3]);
+});
+
+test('writes the artifact selection manifest only after a valid producer and artifact selection', async () => {
+  const selectors = [{
+    artifactBase: 'required-evidence', producerJobId: 'required-producer',
+    producerJobName: 'Required Producer', downloadGroup: 'test-group',
+  }];
+  const validArtifact = (identity) => ({
+    id: 501,
+    name: buildWorkflowArtifactName('required-evidence', {
+      runId: identity.runId, runAttempt: 2, testedGitSha: identity.testedGitSha,
+    }),
+    expired: false,
+    size_in_bytes: 4096,
+    digest: `sha256:${'d'.repeat(64)}`,
+    created_at: '2026-12-01T11:01:30Z',
+    workflow_run: {
+      id: Number(identity.runId), head_sha: identity.workflowHeadSha,
+      repository_id: Number(identity.repositoryId), head_repository_id: Number(identity.repositoryId),
+    },
+  });
+  const valid = await runResolverCli({ artifact: validArtifact, selectors });
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(valid.manifestExists, true);
+  assert.deepEqual(valid.manifest.selectedArtifacts.map(({ artifactId }) => artifactId), ['501']);
+  assert.match(valid.output, /^artifact_ids_test_group=501$/m);
+  assert.match(valid.output, /^manifest_sha256=[a-f0-9]{64}$/m);
+
+  const invalid = await runResolverCli({ artifact: null, selectors });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /expected exactly one artifact from the latest successful producer execution; found 0/);
+  assert.equal(invalid.manifestExists, false);
+  assert.equal(invalid.output, '');
 });
 
 test('rejects incomplete pagination and duplicate metadata identities', async () => {

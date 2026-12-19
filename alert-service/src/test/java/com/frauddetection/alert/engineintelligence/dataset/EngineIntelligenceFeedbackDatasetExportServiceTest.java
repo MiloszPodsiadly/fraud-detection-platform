@@ -24,7 +24,6 @@ import com.frauddetection.common.events.intelligence.EngineIntelligenceRiskMisma
 import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreBucket;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceScoreDeltaBucket;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceSignalCategory;
-import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceWarningCode;
 import com.frauddetection.common.events.intelligence.MlModelIdentity;
 import org.junit.jupiter.api.Test;
@@ -368,7 +367,7 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     }
 
     @Test
-    void supportedProjectionContractVersionIsAccepted() {
+    void canonicalProjectionIsAccepted() {
         EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(projectionWithBothEngines());
 
         assertThat(result.failed()).isFalse();
@@ -377,11 +376,10 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     }
 
     @Test
-    void version2ProjectionWithDeviceStatusIsAcceptedWithoutRiskInference() {
-        EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(v2DeviceProjection());
+    void canonicalProjectionWithDeviceStatusIsAcceptedWithoutRiskInference() {
+        EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(deviceProjection());
 
         assertThat(result.failed()).as("failureReason=%s", result.failureReason()).isFalse();
-        assertThat(result.records().getFirst().engineIntelligenceContractVersion()).isEqualTo(2);
         assertThat(result.records().getFirst().deviceEngineStatus()).isEqualTo(FraudEngineStatus.DEGRADED);
         assertThat(result.records().getFirst().deviceScoreBucket()).isEqualTo(EngineIntelligenceScoreBucket.UNAVAILABLE);
         assertThat(result.records().getFirst().deviceRiskLevel()).isNull();
@@ -396,7 +394,7 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
 
         for (String reasonCode : EngineIntelligenceReasonCodePolicy.deviceReasonCodes()) {
             EngineIntelligenceFeedbackDatasetRecord record = mapper.map(
-                    feedback, alert, v2DeviceProjection(reasonCode));
+                    feedback, alert, deviceProjection(reasonCode));
 
             assertThat(record.reasonCodes()).as("device engine reason code %s", reasonCode).contains(reasonCode);
             assertThat(record.diagnosticSignals()).as("device signal reason code %s", reasonCode).contains(reasonCode);
@@ -416,13 +414,18 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
                     continue;
                 }
                 FraudEngineType engineType = FraudEngineIdentityContract.expectedTypeFor(engineId).orElseThrow();
+                if (engineType == FraudEngineType.MERCHANT_RISK || engineType == FraudEngineType.GRAPH_RISK) {
+                    // Candidate engines have a separate observation lifecycle and are covered by
+                    // their dedicated ownership cases below; don't build an invalid AVAILABLE baseline here.
+                    continue;
+                }
                 String ownedReasonCode = validReasonCodeFor(engineType);
 
                 assertCorruptedProjection(
                         mapper,
                         feedback,
                         alert,
-                        projection(2, "txn-1", engineProfileWithReasonCodes(engineId, List.of(reasonCode)))
+                projection("txn-1", engineProfileWithReasonCodes(engineId, List.of(reasonCode)))
                 );
 
                 EngineIntelligenceDiagnosticSignalProjection invalidSignal = new EngineIntelligenceDiagnosticSignalProjection(
@@ -455,7 +458,10 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
                 engine(FraudEngineType.ML_MODEL, FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
                         List.of("ML_MODEL_SIGNAL")),
                 engine(FraudEngineType.VELOCITY, FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
-                        List.of("VELOCITY_FEATURES_UNAVAILABLE"))
+                        List.of("VELOCITY_FEATURES_UNAVAILABLE")),
+                skippedEngine(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID),
+                skippedEngine(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
+                skippedEngine(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID)
         );
         List<EngineIntelligenceDiagnosticSignalProjection> signals = List.of(
                 diagnosticSignal(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
@@ -474,6 +480,10 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
                 "VELOCITY_FEATURES_UNAVAILABLE");
 
         for (String engineId : FraudEngineIdentityContract.engineOrder()) {
+            if (FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)
+                    || FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engineId)) {
+                continue;
+            }
             FraudEngineType engineType = FraudEngineIdentityContract.expectedTypeFor(engineId).orElseThrow();
             for (String sharedReasonCode : EngineIntelligenceReasonCodePolicy.sharedOrchestratorReasonCodes()) {
                 List<EngineIntelligenceEngineProjection> sharedEngineProfile = engineProfileWithReasonCodes(
@@ -499,13 +509,13 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
                 "feedback-1", "txn-1", FROM.plusSeconds(1), List.of());
         AlertDocument alert = alert("txn-1", AnalystDecision.CONFIRMED_FRAUD);
 
-        assertCorruptedProjection(mapper, feedback, alert, projection(2, "txn-1", List.of(
+        assertCorruptedProjection(mapper, feedback, alert, projection("txn-1", List.of(
                 engine(FraudEngineType.ML_MODEL, FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
                         List.of("ML_MODEL_SIGNAL")),
                 engine(FraudEngineType.ML_MODEL, FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
                         List.of("ML_MODEL_SIGNAL"))
         )));
-        assertCorruptedProjection(mapper, feedback, alert, projection(2, "txn-1", List.of(
+        assertCorruptedProjection(mapper, feedback, alert, projection("txn-1", List.of(
                 engine(FraudEngineType.RULES, FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
                         List.of("HIGH_RISK_FLAGS_PRESENT")),
                 engine(FraudEngineType.ML_MODEL, FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
@@ -544,7 +554,7 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
                 feedback, alert, fourEngineProjection);
         assertThat(twentyCodeRecord.reasonCodes()).hasSize(20);
         assertThat(twentyCodeRecord.reasonCodesByEngine().keySet())
-                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
         assertThat(twentyCodeRecord.reasonCodes())
                 .containsExactlyElementsOf(flattenReasonCodes(fourEngineProjection.getEngines()));
         assertThat(twentyCodeRecord.reasonCodes()).filteredOn("HIGH_RISK_FLAGS_PRESENT"::equals).hasSize(2);
@@ -601,9 +611,9 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
                 FraudEngineType.ML_MODEL, FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID);
 
         assertCorruptedProjection(mapper, feedback, alert,
-                projection(2, "txn-1", List.of(ml, rules)));
+                projection("txn-1", List.of(ml, rules)));
         assertCorruptedProjection(mapper, feedback, alert,
-                projection(2, "txn-1", List.of(rules, ml, ml)));
+                projection("txn-1", List.of(rules, ml, ml)));
     }
 
     @Test
@@ -930,7 +940,6 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
 
         for (String reasonCode : List.of("DEVICE_ÉVIDENCE", "CUSTOMER_123_FLAGGED", "A".repeat(65))) {
             EngineIntelligenceProjection corrupted = projection(
-                    2,
                     "txn-1",
                     engineProfileWithReasonCodes(FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
                             List.of(reasonCode))
@@ -940,9 +949,9 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     }
 
     @Test
-    void version2ProjectionRejectsUnknownDeviceReasonCode() {
+    void canonicalProjectionRejectsUnknownDeviceReasonCode() {
         EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(
-                v2DeviceProjection("DEVICE_CUSTOMER_123"));
+                deviceProjection("DEVICE_CUSTOMER_123"));
 
         assertThat(result.failureReason())
                 .isEqualTo(EngineIntelligenceFeedbackDatasetExportFailureReason.CORRUPTED_PROJECTION);
@@ -950,20 +959,12 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     }
 
     @Test
-    void unsupportedProjectionContractVersionFailsClosed() {
-        EngineIntelligenceFeedbackDatasetExportResult result =
-                exportWithProjection(projection(1, "txn-1", projectionEngines()));
+    void incompleteCanonicalEngineInventoryFailsClosedWithoutCreatingDatasetRecord() {
+        EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(
+                projection("txn-1", projectionEngines().subList(0, 4)));
 
         assertThat(result.failureReason())
                 .isEqualTo(EngineIntelligenceFeedbackDatasetExportFailureReason.CORRUPTED_PROJECTION);
-        assertThat(result.records()).isEmpty();
-    }
-
-    @Test
-    void unsupportedProjectionVersionDoesNotCreateDatasetRecord() {
-        EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(projection(3, "txn-1", projectionEngines()));
-
-        assertThat(result.failed()).isTrue();
         assertThat(result.records()).isEmpty();
     }
 
@@ -975,7 +976,7 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
 
     @Test
     void projectionTransactionMismatchFailsClosed() {
-        assertThat(exportWithProjection(projection(EngineIntelligenceSummary.CONTRACT_VERSION, "txn-other", projectionEngines())).failureReason())
+        assertThat(exportWithProjection(projection("txn-other", projectionEngines())).failureReason())
                 .isEqualTo(EngineIntelligenceFeedbackDatasetExportFailureReason.CORRUPTED_PROJECTION);
     }
 
@@ -991,7 +992,7 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     @Test
     void projectionMismatchDoesNotExportEngineSignals() {
         EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(
-                projection(EngineIntelligenceSummary.CONTRACT_VERSION, "txn-other", projectionEngines())
+                projection("txn-other", projectionEngines())
         );
 
         assertThat(result.records()).isEmpty();
@@ -1021,7 +1022,6 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     @Test
     void unsafeProjectionReasonCodeFailsAsCorruptedProjection() {
         EngineIntelligenceProjection projection = projection(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 "txn-1",
                 engineProfileWithReasonCodes(FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
                         List.of("deviceId:abc"))
@@ -1034,7 +1034,6 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     @Test
     void tooManyProjectionReasonCodesFailsAsCorruptedProjection() {
         EngineIntelligenceProjection projection = projection(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 "txn-1",
                 engineProfileWithReasonCodes(FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID, List.of(
                         "CODE_A", "CODE_B", "CODE_C", "CODE_D", "CODE_E", "CODE_F"
@@ -1048,7 +1047,6 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     @Test
     void unsafeProjectionDiagnosticSignalFailsAsCorruptedProjection() {
         EngineIntelligenceProjection projection = projection(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 "txn-1",
                 projectionEngines(),
                 "customer_123_flagged"
@@ -1074,7 +1072,6 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
         EngineIntelligenceProjection corrupted = new EngineIntelligenceProjection(
                 null,
                 occurrence(),
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 FROM,
                 null,
                 null,
@@ -1090,6 +1087,27 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
 
         assertThat(exportWithProjection(corrupted).failureReason())
                 .isEqualTo(EngineIntelligenceFeedbackDatasetExportFailureReason.CORRUPTED_PROJECTION);
+    }
+
+    @Test
+    void contradictoryCandidateReasonStateFailsClosedDuringFeedbackExport() {
+        List<EngineIntelligenceEngineProjection> engines = new ArrayList<>(projectionEngines());
+        engines.set(4, new EngineIntelligenceEngineProjection(
+                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+                FraudEngineType.MERCHANT_RISK,
+                FraudEngineStatus.DEGRADED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of("MERCHANT_FIRST_OBSERVED_IN_WINDOW", "MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW")
+        ));
+
+        EngineIntelligenceFeedbackDatasetExportResult result = exportWithProjection(
+                projection("txn-1", engines, "ML_MODEL_SIGNAL")
+        );
+
+        assertThat(result.failureReason())
+                .isEqualTo(EngineIntelligenceFeedbackDatasetExportFailureReason.CORRUPTED_PROJECTION);
+        assertThat(result.records()).isEmpty();
     }
 
     @Test
@@ -1454,7 +1472,6 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
                 List.of(),
                 null,
                 null,
-                null,
                 null
         );
     }
@@ -1540,18 +1557,17 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     }
 
     private EngineIntelligenceProjection projectionWithBothEngines() {
-        return projection(EngineIntelligenceSummary.CONTRACT_VERSION, "txn-1", projectionEngines());
+        return projection("txn-1", projectionEngines());
     }
 
-    private EngineIntelligenceProjection v2DeviceProjection() {
-        return v2DeviceProjection("DEVICE_SCORE_NOT_CALIBRATED");
+    private EngineIntelligenceProjection deviceProjection() {
+        return deviceProjection("DEVICE_SCORE_NOT_CALIBRATED");
     }
 
-    private EngineIntelligenceProjection v2DeviceProjection(String deviceReasonCode) {
+    private EngineIntelligenceProjection deviceProjection(String deviceReasonCode) {
         return new EngineIntelligenceProjection(
                 "txn-1",
                 occurrence(),
-                2,
                 FROM,
                 EngineIntelligenceComparisonType.RULES_VS_ML,
                 List.of("rules.primary", "ml.python.primary"),
@@ -1566,12 +1582,12 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
                                 FraudEngineStatus.AVAILABLE, RiskLevel.LOW, EngineIntelligenceScoreBucket.LOW,
                                 List.of("LOW_MODEL_RISK"), new MlModelIdentity(
                                         "python-logistic-fraud-model", "2026-06-18.v1", "feature-contract-v2")),
-                        new EngineIntelligenceEngineProjection("velocity.primary", FraudEngineType.VELOCITY,
-                                FraudEngineStatus.SKIPPED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of("VELOCITY_FEATURES_UNAVAILABLE")),
+                        skippedEngine(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID),
                         new EngineIntelligenceEngineProjection("device.primary", FraudEngineType.DEVICE_RISK,
                                 FraudEngineStatus.DEGRADED, null, EngineIntelligenceScoreBucket.UNAVAILABLE,
-                                List.of(deviceReasonCode))
+                                List.of(deviceReasonCode)),
+                        skippedEngine(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
+                        skippedEngine(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID)
                 ),
                 List.of(new EngineIntelligenceDiagnosticSignalProjection("device.primary", FraudEngineType.DEVICE_RISK,
                         FraudEngineStatus.DEGRADED, EngineIntelligenceSignalCategory.OPERATIONAL_SIGNAL, null,
@@ -1584,11 +1600,14 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
 
     private EngineIntelligenceProjection projectionWithMlOnly() {
         return projection(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 "txn-1",
                 List.of(
                         unavailableEngine(FraudEngineType.RULES, "rules.primary", "ORCHESTRATOR_ENGINE_TIMEOUT"),
-                        engine(FraudEngineType.ML_MODEL, "ml.python.primary")
+                        engine(FraudEngineType.ML_MODEL, "ml.python.primary"),
+                        skippedEngine(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID),
+                        skippedEngine(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID),
+                        skippedEngine(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
+                        skippedEngine(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID)
                 ),
                 "ML_MODEL_SIGNAL",
                 EngineIntelligenceAgreementStatus.REQUIRED_ENGINE_NOT_COMPARABLE,
@@ -1599,11 +1618,14 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
 
     private EngineIntelligenceProjection projectionWithRulesOnly() {
         return projection(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 "txn-1",
                 List.of(
                         engine(FraudEngineType.RULES, "rules.primary"),
-                        unavailableEngine(FraudEngineType.ML_MODEL, "ml.python.primary", "ML_MODEL_UNAVAILABLE")
+                        unavailableEngine(FraudEngineType.ML_MODEL, "ml.python.primary", "ML_MODEL_UNAVAILABLE"),
+                        skippedEngine(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID),
+                        skippedEngine(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID),
+                        skippedEngine(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
+                        skippedEngine(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID)
                 ),
                 null,
                 EngineIntelligenceAgreementStatus.PARTIAL,
@@ -1615,26 +1637,27 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     private List<EngineIntelligenceEngineProjection> projectionEngines() {
         return List.of(
                 engine(FraudEngineType.RULES, "rules.primary"),
-                engine(FraudEngineType.ML_MODEL, "ml.python.primary")
+                engine(FraudEngineType.ML_MODEL, "ml.python.primary"),
+                skippedEngine(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID),
+                skippedEngine(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID),
+                skippedEngine(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
+                skippedEngine(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID)
         );
     }
 
     private EngineIntelligenceProjection projection(
-            int contractVersion,
             String transactionId,
             List<EngineIntelligenceEngineProjection> engines
     ) {
-        return projection(contractVersion, transactionId, engines, "ML_MODEL_SIGNAL");
+        return projection(transactionId, engines, "ML_MODEL_SIGNAL");
     }
 
     private EngineIntelligenceProjection projection(
-            int contractVersion,
             String transactionId,
             List<EngineIntelligenceEngineProjection> engines,
             String diagnosticReasonCode
     ) {
         return projection(
-                contractVersion,
                 transactionId,
                 engines,
                 diagnosticReasonCode,
@@ -1645,7 +1668,6 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     }
 
     private EngineIntelligenceProjection projection(
-            int contractVersion,
             String transactionId,
             List<EngineIntelligenceEngineProjection> engines,
             String diagnosticReasonCode,
@@ -1656,7 +1678,6 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
         return new EngineIntelligenceProjection(
                 transactionId,
                 occurrence(),
-                contractVersion,
                 FROM,
                 EngineIntelligenceComparisonType.RULES_VS_ML,
                 List.of("rules.primary", "ml.python.primary"),
@@ -1741,7 +1762,6 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
         return new EngineIntelligenceProjection(
                 transactionId,
                 occurrence(),
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 FROM,
                 comparisonType,
                 comparedEngineIds,
@@ -1759,13 +1779,17 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
     private List<EngineIntelligenceEngineProjection> reasonCodeProfile(int engineCount, boolean elevenCodeProfile) {
         List<EngineIntelligenceEngineProjection> engines = new java.util.ArrayList<>();
         List<String> engineOrder = FraudEngineIdentityContract.engineOrder();
-        for (int index = 0; index < engineCount; index++) {
+        for (int index = 0; index < engineOrder.size(); index++) {
             String engineId = engineOrder.get(index);
-            List<String> reasonCodes = reasonCodesForEngine(engineId);
-            if (elevenCodeProfile && FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID.equals(engineId)) {
-                reasonCodes = List.of(reasonCodes.getFirst());
+            if (index >= engineCount) {
+                engines.add(skippedEngine(engineId));
+            } else {
+                List<String> reasonCodes = reasonCodesForEngine(engineId);
+                if (elevenCodeProfile && FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID.equals(engineId)) {
+                    reasonCodes = List.of(reasonCodes.getFirst());
+                }
+                engines.add(engineProjectionForProfile(engineId, reasonCodes));
             }
-            engines.add(engineProjectionForProfile(engineId, reasonCodes));
         }
         return List.copyOf(engines);
     }
@@ -1783,6 +1807,8 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
                         ? selectedReasonCodes
                         : List.of(validReasonCodeFor(FraudEngineIdentityContract.expectedTypeFor(engineId).orElseThrow()));
                 engines.add(engineProjectionForProfile(engineId, codes));
+            } else {
+                engines.add(skippedEngine(engineId));
             }
         }
         return List.copyOf(engines);
@@ -1859,9 +1885,16 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
         assertThat(record.reasonCodes()).hasSize(expectedOccurrenceCount)
                 .containsExactlyElementsOf(flattenReasonCodes(engines));
         assertThat(record.reasonCodesByEngine().keySet())
-                .containsExactlyElementsOf(engines.stream().map(EngineIntelligenceEngineProjection::engineId).toList());
+                .containsExactlyElementsOf(engines.stream()
+                        .filter(engine -> engine.status() != FraudEngineStatus.SKIPPED)
+                        .map(EngineIntelligenceEngineProjection::engineId)
+                        .toList());
         for (EngineIntelligenceEngineProjection engine : engines) {
-            assertThat(record.reasonCodesByEngine().get(engine.engineId())).containsExactlyElementsOf(engine.reasonCodes());
+            if (engine.status() == FraudEngineStatus.SKIPPED) {
+                assertThat(record.reasonCodesByEngine()).doesNotContainKey(engine.engineId());
+            } else {
+                assertThat(record.reasonCodesByEngine().get(engine.engineId())).containsExactlyElementsOf(engine.reasonCodes());
+            }
         }
     }
 
@@ -1942,6 +1975,17 @@ class EngineIntelligenceFeedbackDatasetExportServiceTest {
 
     private EngineIntelligenceEngineProjection engine(FraudEngineType engineType, String engineId) {
         return engine(engineType, engineId, List.of(validReasonCodeFor(engineType)));
+    }
+
+    private EngineIntelligenceEngineProjection skippedEngine(String engineId) {
+        return new EngineIntelligenceEngineProjection(
+                engineId,
+                FraudEngineIdentityContract.expectedTypeFor(engineId).orElseThrow(),
+                FraudEngineStatus.SKIPPED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of()
+        );
     }
 
     private EngineIntelligenceEngineProjection engine(

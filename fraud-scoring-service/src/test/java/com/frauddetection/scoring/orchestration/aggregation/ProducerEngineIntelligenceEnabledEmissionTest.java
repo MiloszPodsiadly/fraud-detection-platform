@@ -39,11 +39,12 @@ class ProducerEngineIntelligenceEnabledEmissionTest {
         var summary = enrichment.engineIntelligenceSummary();
         String json = tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build().writeValueAsString(summary);
 
-        assertThat(summary.engines()).hasSize(2);
+        assertThat(summary.engines()).hasSize(6);
         assertThat(summary.engines().get(1).riskLevel()).isNull();
         assertThat(summary.engines().get(1).scoreBucket()).isEqualTo(EngineIntelligenceScoreBucket.UNAVAILABLE);
         assertThat(json)
-                .contains("\"contractVersion\":2", "\"status\":\"TIMEOUT\"")
+                .contains("\"status\":\"TIMEOUT\"")
+                .doesNotContain("contractVersion")
                 .doesNotContain("FraudEngineAggregationResult", "contributions", "evidence", "raw");
     }
 }

@@ -8,17 +8,30 @@ import {
   ENGINE_TYPE_BY_ID,
   ENGINE_REASON_CODES_BY_ID,
   MAX_ENGINE_INTELLIGENCE_ENGINES,
+  deriveEngineIntelligenceResponseStatus,
+  isCanonicalEngineIntelligenceTimestamp,
   isCanonicalUtcTimestamp,
   isComparisonShape,
   isDiagnosticSignalShape,
+  isDedicatedDiagnosticSignalShape,
+  isDedicatedEngineShape,
   isEngineIntelligenceResponseShape,
   isWithinEngineIntelligenceSerializedByteLimit,
   isEngineShape,
+  isPublicDiagnosticSignalShape,
+  isPublicEngineShape,
   hasRequiredRulesMlEngineSet,
   isModelIdentityShape,
   isWarningShape,
   safeString
 } from "./engineIntelligenceContractValidation.js";
+import {
+  dedicatedEngineIntelligenceFixture,
+  embeddedEngineIntelligenceFixture,
+  publicEngineIntelligenceMutation,
+  readSharedEngineIntelligenceFixture,
+  type SharedMutationCase
+} from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 
 describe("engineIntelligenceContractValidation", () => {
   it("measures the serialized payload limit in UTF-8 bytes", () => {
@@ -38,8 +51,31 @@ describe("engineIntelligenceContractValidation", () => {
     expect(registry.order).toEqual(ENGINE_ORDER);
     expect(registry.comparison.comparisonType).toBe(COMPARISON_TYPE);
     expect(registry.comparison.comparedEngineIds).toEqual(COMPARED_ENGINE_IDS);
-    expect(Object.fromEntries(registry.engines.map((engine) => [engine.engineId, engine.engineType]))).toEqual(ENGINE_TYPE_BY_ID);
+    expect(Object.fromEntries(registry.engines.map((engine) => [engine.engineId, engine.engineType])))
+      .toEqual(Object.fromEntries(ENGINE_ORDER.map((engineId) => [engineId, ENGINE_TYPE_BY_ID[engineId]])));
     expect(new Set(registry.engines.map((engine) => engine.engineId)).size).toBe(registry.engines.length);
+
+    expect(registry.engines.map((engine) => engine.order)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(Object.fromEntries(registry.engines.map((engine) => [engine.engineId, engine.engineType])))
+      .toEqual(ENGINE_TYPE_BY_ID);
+  });
+
+  it("loads canonical and diagnostic examples from the shared Java test contract corpus", () => {
+    const corpus = sharedFixture("engine_intelligence_contract_corpus.json");
+
+    expect(corpus.purpose).toContain("Synthetic");
+    expect(corpus.canonicalSummaryCases).toHaveLength(2);
+    expect(corpus.legacyRejectedFixtures).toHaveLength(7);
+    expect(new Set(corpus.canonicalSummaryCases.map((fixtureCase) => fixtureCase.caseId)).size)
+      .toBe(corpus.canonicalSummaryCases.length);
+    expect(new Set(corpus.canonicalSummaryCases.map((fixtureCase) => fixtureCase.fixture)).size)
+      .toBe(corpus.canonicalSummaryCases.length);
+    for (const fixtureCase of corpus.canonicalSummaryCases) {
+      const fixture = sharedFixture(fixtureCase.fixture);
+      expect(fixture.engines.map((engine) => engine.engineId)).toEqual(fixtureCase.expectedEngineIds);
+      expect(fixture.diagnosticSignals).toHaveLength(fixtureCase.expectedDiagnosticCount);
+      expect(isEngineIntelligenceResponseShape(apiResponseFromSharedFixture(fixture)), fixtureCase.caseId).toBe(true);
+    }
   });
 
   it("applies the shared reason-code ownership matrix", () => {
@@ -52,11 +88,24 @@ describe("engineIntelligenceContractValidation", () => {
 
     expect(actual).toEqual(expected);
 
+    const canonicalExpected = {
+      ...expected,
+      ...Object.fromEntries(Object.entries(ownership.candidateReasonCodes)
+        .map(([engineId, reasonCodes]) => [engineId, [...reasonCodes].sort()]))
+    };
+    const canonicalActual = Object.fromEntries(Object.entries(ENGINE_REASON_CODES_BY_ID)
+      .map(([engineId, reasonCodes]) => [engineId, [...reasonCodes].sort()]));
+    expect(canonicalActual).toEqual(canonicalExpected);
+
     const candidates = [...new Set(Object.values(allowedByEngine).flat())];
     for (const engineId of ENGINE_ORDER) {
       for (const reasonCode of candidates) {
-        expect(isEngineShape(engineWithReasonCode(engineId, reasonCode)))
-          .toBe(allowedByEngine[engineId].includes(reasonCode));
+        const allowed = allowedByEngine[engineId].includes(reasonCode);
+        if (engineId === "merchant.primary" || engineId === "graph.primary") {
+          expect(ENGINE_REASON_CODES_BY_ID[engineId].has(reasonCode)).toBe(allowed);
+        } else {
+          expect(isEngineShape(engineWithReasonCode(engineId, reasonCode))).toBe(allowed);
+        }
       }
     }
     for (const reasonCode of ownership.nonDeviceSharedReasonCodes) {
@@ -64,8 +113,120 @@ describe("engineIntelligenceContractValidation", () => {
     }
   });
 
-  it("accepts shared three-engine golden fixture", () => {
-    expect(isValidEngineIntelligence(sharedFixture("engine_intelligence_three_engine_golden.json"))).toBe(true);
+  it("accepts the shared canonical six-engine golden fixture", () => {
+    expect(isValidEngineIntelligence(sharedFixture("engine_intelligence_canonical_six_engine_golden.json"))).toBe(true);
+  });
+
+  it("keeps shared SKIPPED and public NOT_APPLICABLE vocabularies at their own boundaries", () => {
+    const shared = sharedFixture("engine_intelligence_canonical_six_engine_golden.json");
+    const publicResponse = apiResponseFromSharedFixture(shared);
+    const sharedVelocity = shared.engines[2];
+    const publicVelocity = publicResponse.engines[2];
+    const requiredRulesSkipped = {
+      ...shared.engines[0],
+      status: "SKIPPED",
+      riskLevel: null,
+      scoreBucket: "UNAVAILABLE",
+      reasonCodes: []
+    };
+
+    expect(isEngineShape(sharedVelocity)).toBe(true);
+    expect(isPublicEngineShape(publicVelocity)).toBe(true);
+    expect(isEngineShape(publicVelocity)).toBe(false);
+    expect(isPublicEngineShape(sharedVelocity)).toBe(false);
+    expect(isEngineShape(requiredRulesSkipped)).toBe(false);
+    expect(isPublicEngineShape({ ...publicVelocity, status: "FALLBACK_USED" })).toBe(false);
+    expect(isPublicEngineShape({ ...publicVelocity, reasonCodes: ["VELOCITY_FEATURES_UNAVAILABLE"] })).toBe(false);
+
+    const internalFallbackSignal = {
+      engineId: "velocity.primary",
+      engineType: "VELOCITY",
+      engineStatus: "FALLBACK_USED",
+      signalCategory: "OPERATIONAL_SIGNAL",
+      riskLevel: null,
+      scoreBucket: "UNAVAILABLE",
+      reasonCode: "VELOCITY_FEATURES_UNAVAILABLE"
+    };
+    expect(isDiagnosticSignalShape(internalFallbackSignal)).toBe(true);
+    expect(isPublicDiagnosticSignalShape(internalFallbackSignal)).toBe(false);
+  });
+
+  it("validates dedicated internal statuses and omitted risk separately from embedded public wire data", () => {
+    const skippedVelocity = {
+      engineId: "velocity.primary",
+      engineType: "VELOCITY",
+      status: "SKIPPED",
+      scoreBucket: "UNAVAILABLE",
+      reasonCodes: []
+    };
+    const fallbackMl = {
+      engineId: "ml.python.primary",
+      engineType: "ML_MODEL",
+      status: "FALLBACK_USED",
+      scoreBucket: "UNAVAILABLE",
+      reasonCodes: ["ML_MODEL_UNAVAILABLE"]
+    };
+
+    expect(isDedicatedEngineShape(skippedVelocity)).toBe(true);
+    expect(isPublicEngineShape({ ...skippedVelocity, status: "NOT_APPLICABLE", riskLevel: null })).toBe(true);
+    expect(isDedicatedEngineShape({ ...skippedVelocity, status: "NOT_APPLICABLE" })).toBe(false);
+    expect(isDedicatedEngineShape({ ...skippedVelocity, riskLevel: null })).toBe(false);
+    expect(isDedicatedEngineShape({ ...skippedVelocity, riskLevel: undefined })).toBe(false);
+    expect(isDedicatedEngineShape({ ...fallbackMl, riskLevel: null })).toBe(false);
+    expect(isDedicatedEngineShape({ ...fallbackMl, riskLevel: "HIGH" })).toBe(false);
+    expect(isDedicatedEngineShape({ ...fallbackMl, reasonCodes: ["HIGH_VELOCITY"] })).toBe(false);
+    expect(isDedicatedEngineShape({
+      ...fallbackMl,
+      status: "AVAILABLE",
+      riskLevel: "HIGH",
+      scoreBucket: "HIGH"
+    })).toBe(false);
+
+    const fallbackSignal = {
+      engineId: "ml.python.primary",
+      engineType: "ML_MODEL",
+      engineStatus: "FALLBACK_USED",
+      signalCategory: "OPERATIONAL_SIGNAL",
+      scoreBucket: "UNAVAILABLE",
+      reasonCode: "ML_MODEL_UNAVAILABLE"
+    };
+    expect(isDedicatedDiagnosticSignalShape(fallbackSignal)).toBe(true);
+    expect(isPublicDiagnosticSignalShape({ ...fallbackSignal, engineStatus: "DEGRADED", riskLevel: null })).toBe(true);
+    expect(isDedicatedDiagnosticSignalShape({ ...fallbackSignal, engineStatus: "NOT_APPLICABLE" })).toBe(false);
+    expect(isDedicatedDiagnosticSignalShape({ ...fallbackSignal, riskLevel: null })).toBe(false);
+    expect(isDedicatedDiagnosticSignalShape({ ...fallbackSignal, riskLevel: "LOW" })).toBe(false);
+  });
+
+  it("proves a pristine Java dedicated skipped slot is valid before one-field pollution is rejected", () => {
+    const baseline = dedicatedEngineIntelligenceFixture("txn-dedicated-control");
+    const velocity = baseline.engines[2];
+
+    expect(isDedicatedEngineShape(velocity)).toBe(true);
+    expect(isDedicatedEngineShape({ ...velocity, reasonCodes: ["VELOCITY_FEATURES_UNAVAILABLE"] })).toBe(false);
+  });
+
+  it("rejects every shared public boundary mutation through the response shape validator", () => {
+    const corpus = readSharedEngineIntelligenceFixture<{
+      baseFixture: string;
+      expectedCaseCount: number;
+      cases: SharedMutationCase[];
+    }>("engine_intelligence_public_boundary_cases.json");
+    expect(corpus.cases).toHaveLength(corpus.expectedCaseCount);
+    const pristine = embeddedEngineIntelligenceFixture(corpus.baseFixture);
+    expect(isEngineIntelligenceResponseShape(pristine)).toBe(true);
+    expect(pristine.status).toBe("DEGRADED");
+    expect(pristine.engines.map(({ engineId }) => engineId)).toEqual([
+      "rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary"
+    ]);
+
+    let rejected = 0;
+    for (const mutationCase of corpus.cases) {
+      const response = publicEngineIntelligenceMutation(mutationCase);
+      expect(isEngineIntelligenceResponseShape(response), mutationCase.caseId).toBe(false);
+      rejected++;
+    }
+    expect(rejected).toBe(corpus.expectedCaseCount);
+    expect(rejected).toBeGreaterThan(0);
   });
 
   it.each(sharedSemanticMatrixCases())("accepts shared semantic matrix case $caseId", (semanticCase) => {
@@ -79,6 +240,28 @@ describe("engineIntelligenceContractValidation", () => {
     expect(isEngineIntelligenceResponseShape(value)).toBe(false);
   });
 
+  it("matches the shared Merchant and Graph candidate coherence matrix", () => {
+    const matrix = sharedFixture("engine_intelligence_candidate_coherence_matrix.json");
+    expect(matrix.validCases).toHaveLength(matrix.expectedValidCaseCount);
+    expect(matrix.invalidCases).toHaveLength(matrix.expectedInvalidCaseCount);
+
+    let accepted = 0;
+    for (const candidateCase of matrix.validCases) {
+      expect(isEngineIntelligenceResponseShape(candidateCoherenceResponse(candidateCase, matrix)), candidateCase.caseId)
+        .toBe(true);
+      accepted++;
+    }
+    expect(accepted).toBe(15);
+
+    let rejected = 0;
+    for (const candidateCase of matrix.invalidCases) {
+      expect(isEngineIntelligenceResponseShape(candidateCoherenceResponse(candidateCase, matrix)), candidateCase.caseId)
+        .toBe(false);
+      rejected++;
+    }
+    expect(rejected).toBe(25);
+  });
+
   it("rejects a diagnostic signal that refers to an engine absent from the shared matrix case", () => {
     const semanticCase = sharedSemanticMatrixCases()
       .find((candidate) => candidate.engineIntelligence.diagnosticSignals.length > 0);
@@ -90,28 +273,61 @@ describe("engineIntelligenceContractValidation", () => {
     expect(isEngineIntelligenceResponseShape(value)).toBe(false);
   });
 
-  it("accepts bounded v2 with operational Device Risk and Rules-vs-ML comparison", () => {
-    const value = v2Fixture();
+  it("accepts the canonical six-engine response with operational Device Risk and Rules-vs-ML comparison", () => {
+    const value = canonicalSixEngineResponse();
 
     expect(isEngineIntelligenceResponseShape(value)).toBe(true);
     expect(value.engines.map((engine) => engine.engineId)).toEqual([
-      "rules.primary", "ml.python.primary", "velocity.primary", "device.primary"
+      ...ENGINE_ORDER
     ]);
   });
 
-  it("accepts v2 Device Risk when optional Velocity is absent", () => {
-    const value = v2Fixture();
+  it("rejects a response when a required optional-engine slot is missing", () => {
+    const value = canonicalSixEngineResponse();
     value.engines.splice(2, 1);
     value.diagnosticSignals = value.diagnosticSignals.filter((signal) => signal.engineId !== "velocity.primary");
 
-    expect(isEngineIntelligenceResponseShape(value)).toBe(true);
+    expect(isEngineIntelligenceResponseShape(value)).toBe(false);
+  });
+
+  it("rejects legacy nested contract version selectors", () => {
+    const canonical = apiResponseFromSharedFixture(
+      sharedFixture("engine_intelligence_canonical_six_engine_golden.json")
+    );
+    canonical.contractVersion = 3;
+
+    expect(isEngineIntelligenceResponseShape(canonical)).toBe(false);
+  });
+
+  it.each([
+    ["calibrated risk level", (response) => { response.engines[4].riskLevel = "HIGH"; }],
+    ["calibrated score bucket", (response) => { response.engines[4].scoreBucket = "LOW"; }],
+    ["available status", (response) => { response.engines[4].status = "AVAILABLE"; }],
+    ["foreign reason", (response) => { response.engines[4].reasonCodes = ["HIGH_VELOCITY"]; }],
+    ["inconsistent informative reason", (response) => { response.engines[4].reasonCodes = ["MERCHANT_FIRST_OBSERVED_IN_WINDOW"]; response.engines[4].status = "UNAVAILABLE"; }]
+  ])("rejects Merchant diagnostic candidate with %s", (_name, mutate) => {
+    const response = apiResponseFromSharedFixture(sharedFixture("engine_intelligence_candidate_diagnostics_golden.json"));
+    mutate(response);
+
+    expect(isEngineIntelligenceResponseShape(response)).toBe(false);
+  });
+
+  it.each([
+    ["calibrated risk level", (response) => { response.diagnosticSignals[0].riskLevel = "HIGH"; }],
+    ["operational signal category", (response) => { response.diagnosticSignals[0].signalCategory = "OPERATIONAL_SIGNAL"; }],
+    ["fraud signal category", (response) => { response.diagnosticSignals[0].signalCategory = "FRAUD_SIGNAL"; }]
+  ])("rejects candidate diagnostic with %s", (_name, mutate) => {
+    const response = apiResponseFromSharedFixture(sharedFixture("engine_intelligence_candidate_diagnostics_golden.json"));
+    mutate(response);
+
+    expect(isEngineIntelligenceResponseShape(response)).toBe(false);
   });
 
   it.each(reasonCodeOwnershipFixture().deviceOwnedReasonCodes)(
     "rejects Device Risk reason %s in every non-Device engine result",
     (reasonCode) => {
-      for (const engineId of ["rules.primary", "ml.python.primary", "velocity.primary"]) {
-        const value = v2Fixture();
+      for (const engineId of ENGINE_ORDER.filter((id) => id !== "device.primary")) {
+        const value = canonicalSixEngineResponse();
         engine(value, engineId).reasonCodes = [reasonCode];
 
         expect(isEngineIntelligenceResponseShape(value)).toBe(false);
@@ -122,8 +338,8 @@ describe("engineIntelligenceContractValidation", () => {
   it.each(reasonCodeOwnershipFixture().deviceOwnedReasonCodes)(
     "rejects Device Risk reason %s in every non-Device diagnostic signal",
     (reasonCode) => {
-      for (const engineId of ["rules.primary", "ml.python.primary", "velocity.primary"]) {
-        const value = v2Fixture();
+      for (const engineId of ENGINE_ORDER.filter((id) => id !== "device.primary")) {
+        const value = canonicalSixEngineResponse();
         const sourceEngine = engine(value, engineId);
         sourceEngine.reasonCodes = [reasonCode];
         value.diagnosticSignals = [diagnosticSignal(sourceEngine, reasonCode)];
@@ -136,7 +352,7 @@ describe("engineIntelligenceContractValidation", () => {
   it.each(reasonCodeOwnershipFixture().deviceOwnedReasonCodes)(
     "accepts Device Risk reason %s only on device.primary",
     (reasonCode) => {
-      const value = v2Fixture();
+      const value = canonicalSixEngineResponse();
       const device = engine(value, "device.primary");
       device.reasonCodes = [reasonCode];
       value.diagnosticSignals = [diagnosticSignal(device, reasonCode)];
@@ -148,9 +364,10 @@ describe("engineIntelligenceContractValidation", () => {
   it.each(reasonCodeOwnershipFixture().sharedOrchestratorReasonCodes)(
     "preserves shared orchestrator reason %s on every canonical engine",
     (reasonCode) => {
-      for (const engineId of ENGINE_ORDER) {
-        const value = v2Fixture();
+      for (const engineId of ENGINE_ORDER.slice(0, 4)) {
+        const value = canonicalSixEngineResponse();
         const sourceEngine = engine(value, engineId);
+        Object.assign(sourceEngine, engineWithReasonCode(engineId, reasonCode));
         sourceEngine.reasonCodes = [reasonCode];
         value.diagnosticSignals = [diagnosticSignal(sourceEngine, reasonCode)];
 
@@ -160,7 +377,7 @@ describe("engineIntelligenceContractValidation", () => {
   );
 
   it("accepts bounded non-sensitive per-signal Device Risk reason codes", () => {
-    const value = v2Fixture();
+    const value = canonicalSixEngineResponse();
     const reasonCodes = [
       "DEVICE_NOVELTY_NOT_SEEN_IN_WINDOW",
       "DEVICE_SWITCH_OBSERVED",
@@ -182,19 +399,17 @@ describe("engineIntelligenceContractValidation", () => {
     expect(isEngineIntelligenceResponseShape(value)).toBe(true);
   });
 
-  it("recognizes required Rules and ML identities independently of the envelope version", () => {
-    expect(hasRequiredRulesMlEngineSet([
-      { engineId: "rules.primary" },
-      { engineId: "ml.python.primary" }
-    ])).toBe(true);
+  it("requires all six identities in canonical order", () => {
+    expect(hasRequiredRulesMlEngineSet(ENGINE_ORDER.map((engineId) => ({ engineId })))).toBe(true);
+    expect(hasRequiredRulesMlEngineSet([{ engineId: "rules.primary" }, { engineId: "ml.python.primary" }])).toBe(false);
   });
 
   it.each([
     ["available Device Risk", (value) => { value.engines[3] = deviceEngine({ status: "AVAILABLE", riskLevel: "HIGH", scoreBucket: "HIGH" }); }],
     ["unknown Device Risk reason", (value) => { value.engines[3] = deviceEngine({ reasonCodes: ["device-id:customer-123"] }); }],
-    ["Device Risk under v1", (value) => { value.contractVersion = 1; }]
+    ["legacy nested contract version", (value) => { value.contractVersion = 1; }]
   ])("rejects %s", (_name, mutate) => {
-    const value = v2Fixture();
+    const value = canonicalSixEngineResponse();
     mutate(value);
 
     expect(isEngineIntelligenceResponseShape(value)).toBe(false);
@@ -216,6 +431,13 @@ describe("engineIntelligenceContractValidation", () => {
 
   it.each(timestampCases())("applies shared timestamp matrix $caseId", ({ value, valid }) => {
     expect(isCanonicalUtcTimestamp(value)).toBe(valid);
+  });
+
+  it.each(engineIntelligenceTimestampCases())("applies the canonical EI generatedAt matrix $caseId", ({ value, valid }) => {
+    expect(isCanonicalEngineIntelligenceTimestamp(value)).toBe(valid);
+    const response = publicApiFixture("engine-intelligence-full-path-composition-response.json");
+    response.generatedAt = value;
+    expect(isEngineIntelligenceResponseShape(response)).toBe(valid);
   });
 
   it.each(stringBoundaryCases())("applies shared bounded-string matrix $caseId", ({ value, maxLength, valid }) => {
@@ -275,7 +497,7 @@ describe("engineIntelligenceContractValidation", () => {
   );
 
   it("rejects extra field at every nested public DTO", () => {
-    const fixture = sharedFixture("engine_intelligence_three_engine_golden.json");
+    const fixture = sharedFixture("engine_intelligence_candidate_diagnostics_golden.json");
 
     expect(isComparisonShape({ ...fixture.comparison, extra: "x" })).toBe(false);
     expect(isEngineShape({ ...fixture.engines[0], extra: "x" })).toBe(false);
@@ -285,9 +507,10 @@ describe("engineIntelligenceContractValidation", () => {
 });
 
 function isValidEngineIntelligence(value) {
+  const apiValue = apiResponseFromSharedFixture(value);
   return isEngineIntelligenceResponseShape({
     status: "AVAILABLE",
-    ...value
+    ...apiValue
   });
 }
 
@@ -301,10 +524,36 @@ function sharedSemanticMatrixCases() {
 }
 
 function semanticMatrixResponse(semanticCase) {
+  const response = apiResponseFromSharedFixture(semanticCase.engineIntelligence);
   return {
     status: semanticCase.responseStatus,
-    ...semanticCase.engineIntelligence
+    ...response
   };
+}
+
+function candidateCoherenceResponse(candidateCase, matrix) {
+  const response = apiResponseFromSharedFixture(sharedFixture(matrix.baseFixture));
+  const candidate = engine(response, candidateCase.engineId);
+  candidate.status = candidateCase.status === "SKIPPED" ? "NOT_APPLICABLE" : candidateCase.status;
+  candidate.reasonCodes = [...candidateCase.reasonCodes];
+  Object.assign(candidate, candidateCase.engineOverrides ?? {});
+
+  response.diagnosticSignals = response.diagnosticSignals.filter((signal) => signal.engineId !== candidateCase.engineId);
+  const signalOverrides = candidateCase.signalOverrides ?? {};
+  for (const reasonCode of candidateCase.diagnosticReasonCodes) {
+    response.diagnosticSignals.push({
+      engineId: candidateCase.engineId,
+      engineType: candidate.engineType,
+      engineStatus: signalOverrides.engineStatus
+        ?? (candidateCase.status === "SKIPPED" ? "NOT_APPLICABLE" : candidateCase.status),
+      signalCategory: signalOverrides.signalCategory ?? "DIAGNOSTIC_SIGNAL",
+      riskLevel: signalOverrides.riskLevel ?? null,
+      scoreBucket: signalOverrides.scoreBucket ?? "UNAVAILABLE",
+      reasonCode
+    });
+  }
+  response.status = deriveEngineIntelligenceResponseStatus(response.engines, response.warnings);
+  return response;
 }
 
 function sharedInvalidEngineIntelligenceResponseCases() {
@@ -320,8 +569,24 @@ function sharedFixture(name) {
   ), "utf8"));
 }
 
+function apiResponseFromSharedFixture(summary) {
+  const response = JSON.parse(JSON.stringify(summary));
+  for (const engine of response.engines) {
+    if (engine.status === "SKIPPED") engine.status = "NOT_APPLICABLE";
+  }
+  for (const engine of response.engines) {
+    if (engine.status === "NOT_APPLICABLE") engine.reasonCodes = [];
+  }
+  response.status = deriveEngineIntelligenceResponseStatus(response.engines, response.warnings);
+  return response;
+}
+
 function timestampCases() {
   return publicApiFixture("canonical-utc-timestamp-cases.json").cases;
+}
+
+function engineIntelligenceTimestampCases() {
+  return publicApiFixture("engine-intelligence-generated-at-cases.json").cases;
 }
 
 function stringBoundaryCases() {
@@ -344,7 +609,8 @@ function allowedReasonCodesByEngine(ownership) {
     "rules.primary": [...shared, ...rulesMlShared, ...ownership.rulesOwnedReasonCodes],
     "ml.python.primary": [...shared, ...rulesMlShared, ...mlVelocityShared, ...ownership.mlOwnedReasonCodes],
     "velocity.primary": [...shared, ...mlVelocityShared, ...ownership.velocityOwnedReasonCodes],
-    "device.primary": [...ownership.deviceOwnedReasonCodes, ...ownership.sharedOrchestratorReasonCodes]
+    "device.primary": [...ownership.deviceOwnedReasonCodes, ...ownership.sharedOrchestratorReasonCodes],
+    ...Object.fromEntries(Object.entries(ownership.candidateReasonCodes))
   };
 }
 
@@ -377,16 +643,17 @@ function operationalMlEngine(status) {
   };
 }
 
-function v2Fixture() {
+function canonicalSixEngineResponse() {
   const engines = [
     availableEngine("rules.primary", "RULES"),
     { ...availableEngine("ml.python.primary", "ML_MODEL"), modelIdentity: canonicalModelIdentity() },
-    { ...availableEngine("velocity.primary", "VELOCITY"), status: "NOT_APPLICABLE", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: ["VELOCITY_FEATURES_UNAVAILABLE"] },
-    deviceEngine()
+    { ...availableEngine("velocity.primary", "VELOCITY"), status: "NOT_APPLICABLE", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: [] },
+    deviceEngine(),
+    { engineId: "merchant.primary", engineType: "MERCHANT_RISK", status: "NOT_APPLICABLE", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: [] },
+    { engineId: "graph.primary", engineType: "GRAPH_RISK", status: "NOT_APPLICABLE", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: [] }
   ];
   return {
     status: "DEGRADED",
-    contractVersion: 2,
     generatedAt: "2026-06-02T10:00:00Z",
     comparison: {
       comparisonType: "RULES_VS_ML",
@@ -439,8 +706,23 @@ function diagnosticSignal(sourceEngine, reasonCode) {
 }
 
 function engineWithReasonCode(engineId, reasonCode) {
-  const value = v2Fixture();
-  const sourceEngine = engine(value, engineId);
+  const value = canonicalSixEngineResponse();
+  const sourceEngine = structuredClone(engine(value, engineId));
+  if (engineId === "device.primary") {
+    sourceEngine.status = "DEGRADED";
+    sourceEngine.riskLevel = null;
+    sourceEngine.scoreBucket = "UNAVAILABLE";
+    delete sourceEngine.modelIdentity;
+  } else {
+    sourceEngine.status = "AVAILABLE";
+    sourceEngine.riskLevel = "HIGH";
+    sourceEngine.scoreBucket = "HIGH";
+    if (engineId === "ml.python.primary") {
+      sourceEngine.modelIdentity = canonicalModelIdentity();
+    } else {
+      delete sourceEngine.modelIdentity;
+    }
+  }
   sourceEngine.reasonCodes = [reasonCode];
   return sourceEngine;
 }

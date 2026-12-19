@@ -23,9 +23,10 @@ class TransactionScoredEventEngineIntelligenceCompatibilityTest {
     }
 
     @Test
-    void forwardCompatibleFixturesStillDeserialize() throws Exception {
-        assertThat(read(TransactionScoredEventFixtureLoader.unknownNestedEngineIntelligenceFieldsJson())
-                .engineIntelligence()).isNotNull();
+    void nestedUnknownEngineIntelligenceFieldsAreRejectedButTopLevelAdditionsRemainCompatible() throws Exception {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> read(
+                TransactionScoredEventFixtureLoader.unknownNestedEngineIntelligenceFieldsJson()))
+                .isInstanceOf(Exception.class);
         assertThat(read(TransactionScoredEventFixtureLoader.unknownTopLevelFieldJson()).transactionId())
                 .isEqualTo("txn-engine-intelligence-contract-001");
     }

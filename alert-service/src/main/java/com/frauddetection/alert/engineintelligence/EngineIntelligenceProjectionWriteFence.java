@@ -126,7 +126,6 @@ public class EngineIntelligenceProjectionWriteFence {
                 .set("sourceEventCreatedAtEpochSecond", candidate.getSourceEventCreatedAtEpochSecond())
                 .set("sourceEventCreatedAtNano", candidate.getSourceEventCreatedAtNano())
                 .set("sourceEventFingerprint", candidate.getSourceEventFingerprint())
-                .set("contractVersion", candidate.getContractVersion())
                 .set("generatedAt", candidate.getGeneratedAt())
                 .set("comparisonType", candidate.getComparisonType())
                 .set("comparedEngineIds", candidate.getComparedEngineIds())

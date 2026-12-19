@@ -33,6 +33,7 @@ class EngineIntelligenceApiArchitectureGuardTest {
             "analyst-console-ui/src/components/AnalystRecommendationPanel.test.tsx",
             "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.tsx",
             "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.test.tsx",
+            "analyst-console-ui/src/components/TransactionRiskIntelligencePanel.integration.test.tsx",
             "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractTypes.ts",
             "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.ts",
             "analyst-console-ui/src/engineIntelligence/engineIntelligenceContractValidation.test.ts",
@@ -89,8 +90,11 @@ class EngineIntelligenceApiArchitectureGuardTest {
     @Test
     void uiExposesEngineIntelligenceOnlyThroughBoundedReadAndFeedbackSurfaces() throws Exception {
         assertThat(engineIntelligenceUiSurfaceFiles())
+                .contains("analyst-console-ui/src/components/TransactionRiskIntelligencePanel.integration.test.tsx")
                 .doesNotContain("analyst-console-ui/src/workspace/PromotionReviewReadinessScopeGuard.test.tsx")
                 .isSubsetOf(FDP97_ANALYST_CONSOLE_ENGINE_INTELLIGENCE_ALLOWED_FILES);
+        assertThat(FDP97_ANALYST_CONSOLE_ENGINE_INTELLIGENCE_ALLOWED_FILES)
+                .doesNotContain("analyst-console-ui/src/components/TransactionRiskIntelligencePanel.other-test.tsx");
     }
 
     @Test
@@ -419,7 +423,7 @@ class EngineIntelligenceApiArchitectureGuardTest {
         assertThat(Arrays.stream(EngineIntelligenceResponse.class.getRecordComponents())
                         .map(RecordComponent::getName)
                         .toList())
-                .containsExactly("status", "contractVersion", "generatedAt", "comparison", "engines",
+                .containsExactly("status", "generatedAt", "comparison", "engines",
                         "diagnosticSignals", "warnings");
         assertThat(Arrays.stream(EngineIntelligenceResponseStatus.values()).map(Enum::name).toList())
                 .contains("ABSENT", "UNAVAILABLE");
@@ -450,9 +454,9 @@ class EngineIntelligenceApiArchitectureGuardTest {
                 .contains("The orchestrator owns optional-engine failure isolation and execution metadata.")
                 .contains("Published `latencyMs` comes from monotonic elapsed")
                 .contains("measurement; `generatedAt` is a wall-clock timestamp")
-                .contains("one current nested `contractVersion=2` shape with a four-ID allowlist")
-                .contains("Velocity and Device Risk are optional diagnostics in canonical order")
-                .contains("Current readers reject v1 or unknown versions", "compatibility with older deployed readers")
+                .contains("one exact six-engine identity inventory in canonical order")
+                .contains("Merchant and Graph remain uncalibrated candidate diagnostics")
+                .contains("Current readers reject historical partial engine inventories")
                 .contains("This ADR does not change authentication, authorization");
     }
 

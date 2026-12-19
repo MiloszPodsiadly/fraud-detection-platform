@@ -48,7 +48,6 @@ public class EngineIntelligenceProjectionMapper {
             return EngineIntelligenceProjectionResult.projected(new EngineIntelligenceProjection(
                     safeTransactionId,
                     ownership,
-                    safe.contractVersion(),
                     safe.generatedAt(),
                     safe.comparison().comparisonType(),
                     safe.comparison().comparedEngineIds(),

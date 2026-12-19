@@ -1,6 +1,7 @@
 package com.frauddetection.alert.mapper;
 
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
@@ -200,7 +201,6 @@ class ScoredTransactionDocumentMapperTest {
 
     private EngineIntelligenceSummary unavailableMlSummary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-01-01T00:00:01Z"),
                 List.of(
                         new EngineIntelligenceEngineResult(
@@ -218,6 +218,22 @@ class ScoredTransactionDocumentMapperTest {
                                 null,
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_UNAVAILABLE")
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
+                                FraudEngineType.VELOCITY
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
+                                FraudEngineType.DEVICE_RISK
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+                                FraudEngineType.MERCHANT_RISK
+                        ),
+                        skippedOptionalEngine(
+                                FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID,
+                                FraudEngineType.GRAPH_RISK
                         )
                 ),
                 new EngineIntelligenceComparison(
@@ -229,6 +245,18 @@ class ScoredTransactionDocumentMapperTest {
                 ),
                 List.of(),
                 List.of()
+        );
+    }
+
+    private EngineIntelligenceEngineResult skippedOptionalEngine(String engineId, FraudEngineType engineType) {
+        return new EngineIntelligenceEngineResult(
+                engineId,
+                engineType,
+                FraudEngineStatus.SKIPPED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of(),
+                null
         );
     }
 

@@ -6,6 +6,7 @@ import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -15,15 +16,29 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class EngineIntelligencePayloadLimitsTest {
 
     @Test
-    void rejectsFiveEngineResultsBeforeIdentityValidation() {
+    void rejectsAnIncompleteFiveEngineInventory() {
+        List<EngineIntelligenceEngineResult> incomplete = new ArrayList<>(
+                EngineIntelligenceTestSupport.completeEngineInventory(List.of(
+                        EngineIntelligenceTestSupport.rulesEngine(),
+                        EngineIntelligenceTestSupport.mlEngine(RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH)
+                )));
+        incomplete.remove(incomplete.size() - 1);
+        assertThatThrownBy(() -> new EngineIntelligenceSummary(
+                EngineIntelligenceTestSupport.GENERATED_AT, incomplete,
+                EngineIntelligenceTestSupport.comparison(), List.of(), List.of()
+        )).hasMessage("ENGINE_INTELLIGENCE_REQUIRED_ENGINES_MISSING");
+    }
+
+    @Test
+    void rejectsMoreThanSixEngineResultsBeforeIdentityValidation() {
         assertThatThrownBy(() -> EngineIntelligenceTestSupport.summary(
-                Collections.nCopies(5, EngineIntelligenceTestSupport.engine()), List.of(), List.of()
+                Collections.nCopies(7, EngineIntelligenceTestSupport.engine()), List.of(), List.of()
         )).hasMessage("ENGINE_INTELLIGENCE_ENGINES_LIMIT_EXCEEDED");
     }
 
     @Test
-    void acceptsTwoRequiredEnginesWithOptionalVelocityAbsentOrPresent() {
-        assertThat(EngineIntelligenceTestSupport.summary(
+    void canonicalSummaryKeepsNonExecutedDiagnosticSlotsAsSkipped() {
+        EngineIntelligenceSummary withVelocity = EngineIntelligenceTestSupport.summary(
                 List.of(
                         EngineIntelligenceTestSupport.engine(),
                         EngineIntelligenceTestSupport.mlEngine(
@@ -41,9 +56,13 @@ class EngineIntelligencePayloadLimitsTest {
                 ),
                 List.of(),
                 List.of()
-        ).engines()).hasSize(3);
+        );
+        assertThat(withVelocity.engines()).hasSize(6)
+                .extracting(EngineIntelligenceEngineResult::engineId)
+                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+        assertThat(withVelocity.engines().get(2).status()).isEqualTo(FraudEngineStatus.AVAILABLE);
 
-        assertThat(EngineIntelligenceTestSupport.summary(
+        EngineIntelligenceSummary withoutVelocity = EngineIntelligenceTestSupport.summary(
                 List.of(
                         EngineIntelligenceTestSupport.engine(),
                         EngineIntelligenceTestSupport.mlEngine(
@@ -53,11 +72,15 @@ class EngineIntelligencePayloadLimitsTest {
                 ),
                 List.of(),
                 List.of()
-        ).engines()).hasSize(2);
+        );
+        assertThat(withoutVelocity.engines()).hasSize(6)
+                .extracting(EngineIntelligenceEngineResult::engineId)
+                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+        assertThat(withoutVelocity.engines().get(2).status()).isEqualTo(FraudEngineStatus.SKIPPED);
     }
 
     @Test
-    void acceptsExactlyFourValidEngineResultsInCanonicalOrder() {
+    void acceptsExactlySixValidEngineResultsInCanonicalOrder() {
         EngineIntelligenceSummary summary = EngineIntelligenceTestSupport.summary(
                 List.of(
                         EngineIntelligenceTestSupport.rulesEngine(),
@@ -86,6 +109,7 @@ class EngineIntelligencePayloadLimitsTest {
         assertThat(summary.engines())
                 .extracting(EngineIntelligenceEngineResult::engineId)
                 .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+        assertThat(summary.engines()).hasSize(6);
     }
 
     @Test
@@ -160,14 +184,18 @@ class EngineIntelligencePayloadLimitsTest {
     @Test
     void rejectsTooManyDiagnosticSignals() {
         assertThatThrownBy(() -> EngineIntelligenceTestSupport.summary(
-                List.of(), Collections.nCopies(6, EngineIntelligenceTestSupport.signal()), List.of()
+                List.of(EngineIntelligenceTestSupport.rulesEngine(),
+                        EngineIntelligenceTestSupport.mlEngine(RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH)),
+                Collections.nCopies(6, EngineIntelligenceTestSupport.signal()), List.of()
         )).hasMessage("ENGINE_INTELLIGENCE_DIAGNOSTICSIGNALS_LIMIT_EXCEEDED");
     }
 
     @Test
     void rejectsTooManyWarnings() {
         assertThatThrownBy(() -> EngineIntelligenceTestSupport.summary(
-                List.of(), List.of(), Collections.nCopies(11, EngineIntelligenceTestSupport.warning())
+                List.of(EngineIntelligenceTestSupport.rulesEngine(),
+                        EngineIntelligenceTestSupport.mlEngine(RiskLevel.HIGH, EngineIntelligenceScoreBucket.HIGH)),
+                List.of(), Collections.nCopies(11, EngineIntelligenceTestSupport.warning())
         )).hasMessage("ENGINE_INTELLIGENCE_WARNINGS_LIMIT_EXCEEDED");
     }
 

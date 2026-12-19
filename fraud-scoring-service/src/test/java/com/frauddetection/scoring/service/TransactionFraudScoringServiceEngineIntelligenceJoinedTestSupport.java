@@ -126,9 +126,8 @@ final class TransactionFraudScoringServiceEngineIntelligenceJoinedTestSupport {
 
     static EngineIntelligenceSummary highDiagnosticSummary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-05-31T10:00:01Z"),
-                List.of(
+                com.frauddetection.scoring.EngineIntelligenceTestSupport.completeWithNotEvaluatedSlots(List.of(
                         new EngineIntelligenceEngineResult(
                                 "rules.primary",
                                 FraudEngineType.RULES,
@@ -150,7 +149,7 @@ final class TransactionFraudScoringServiceEngineIntelligenceJoinedTestSupport {
                                         "feature-contract-v2"
                                 )
                         )
-                ),
+                )),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
                         List.of("rules.primary", "ml.python.primary"),
@@ -165,9 +164,8 @@ final class TransactionFraudScoringServiceEngineIntelligenceJoinedTestSupport {
 
     static EngineIntelligenceSummary timeoutDiagnosticSummary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 Instant.parse("2026-05-31T10:00:01Z"),
-                List.of(
+                com.frauddetection.scoring.EngineIntelligenceTestSupport.completeWithNotEvaluatedSlots(List.of(
                         new EngineIntelligenceEngineResult(
                                 "rules.primary",
                                 FraudEngineType.RULES,
@@ -184,7 +182,7 @@ final class TransactionFraudScoringServiceEngineIntelligenceJoinedTestSupport {
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_TIMEOUT")
                         )
-                ),
+                )),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
                         List.of("rules.primary", "ml.python.primary"),

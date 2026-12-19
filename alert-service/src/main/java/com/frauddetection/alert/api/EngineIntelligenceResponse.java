@@ -12,7 +12,6 @@ import java.util.Objects;
 
 public record EngineIntelligenceResponse(
         EngineIntelligenceResponseStatus status,
-        Integer contractVersion,
         Instant generatedAt,
         EngineIntelligenceComparisonResponse comparison,
         List<EngineIntelligenceEngineResponse> engines,
@@ -26,16 +25,15 @@ public record EngineIntelligenceResponse(
         diagnosticSignals = immutable(diagnosticSignals);
         warnings = immutable(warnings);
         if (status == EngineIntelligenceResponseStatus.ABSENT || status == EngineIntelligenceResponseStatus.UNAVAILABLE) {
-            requireEmptyUnavailableEnvelope(contractVersion, generatedAt, comparison, engines, diagnosticSignals, warnings);
+            requireEmptyUnavailableEnvelope(generatedAt, comparison, engines, diagnosticSignals, warnings);
         } else {
-            validateProjectedEnvelope(status, contractVersion, generatedAt, comparison, engines, diagnosticSignals, warnings);
+            validateProjectedEnvelope(status, generatedAt, comparison, engines, diagnosticSignals, warnings);
         }
     }
 
     public static EngineIntelligenceResponse absent() {
         return new EngineIntelligenceResponse(
                 EngineIntelligenceResponseStatus.ABSENT,
-                null,
                 null,
                 null,
                 List.of(),
@@ -49,7 +47,6 @@ public record EngineIntelligenceResponse(
                 EngineIntelligenceResponseStatus.UNAVAILABLE,
                 null,
                 null,
-                null,
                 List.of(),
                 List.of(),
                 List.of()
@@ -61,14 +58,13 @@ public record EngineIntelligenceResponse(
     }
 
     private static void requireEmptyUnavailableEnvelope(
-            Integer contractVersion,
             Instant generatedAt,
             EngineIntelligenceComparisonResponse comparison,
             List<EngineIntelligenceEngineResponse> engines,
             List<EngineIntelligenceDiagnosticSignalResponse> diagnosticSignals,
             List<EngineIntelligenceWarningResponse> warnings
     ) {
-        if (contractVersion != null || generatedAt != null || comparison != null
+        if (generatedAt != null || comparison != null
                 || !engines.isEmpty() || !diagnosticSignals.isEmpty() || !warnings.isEmpty()) {
             throw new IllegalArgumentException("ENGINE_INTELLIGENCE_UNAVAILABLE_ENVELOPE_MUST_BE_EMPTY");
         }
@@ -76,7 +72,6 @@ public record EngineIntelligenceResponse(
 
     private static void validateProjectedEnvelope(
             EngineIntelligenceResponseStatus status,
-            Integer contractVersion,
             Instant generatedAt,
             EngineIntelligenceComparisonResponse comparison,
             List<EngineIntelligenceEngineResponse> engines,
@@ -84,7 +79,6 @@ public record EngineIntelligenceResponse(
             List<EngineIntelligenceWarningResponse> warnings
     ) {
         new EngineIntelligenceSummary(
-                Objects.requireNonNull(contractVersion, "contractVersion is required"),
                 Objects.requireNonNull(generatedAt, "generatedAt is required"),
                 engines.stream()
                         .map(EngineIntelligenceResponse::engineResult)

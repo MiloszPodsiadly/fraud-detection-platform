@@ -36,9 +36,8 @@ class EngineIntelligenceInternalModelIsolationTest {
 
     @Test
     void publicDtoClassesDoNotContainInternalAggregationFields() {
-        assertThat(EngineIntelligencePublicTypes.records().stream()
-                .flatMap(type -> Arrays.stream(type.getRecordComponents()))
-                .map(component -> component.getGenericType().getTypeName()))
+        assertThat(EngineIntelligencePublicTypes.dtos().stream()
+                .flatMap(type -> EngineIntelligencePublicTypes.propertyTypes(type).stream()))
                 .noneMatch(type -> INTERNAL_TYPES.stream().anyMatch(type::contains));
     }
 

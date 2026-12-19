@@ -49,4 +49,5 @@ public record EngineIntelligenceEngineReadModel(
     ) {
         this(engineId, engineType, status, riskLevel, scoreBucket, reasonCodes, null);
     }
+
 }

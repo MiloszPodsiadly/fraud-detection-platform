@@ -128,7 +128,28 @@ class EngineIntelligenceProjectionWriteFenceMongoIntegrationTest {
         assertThat(writeFence.write(conflicting).status())
                 .isEqualTo(EngineIntelligenceProjectionWriteResult.Status.SOURCE_PAYLOAD_CONFLICT);
 
-        assertThat(stored().getSourceEventFingerprint()).isEqualTo("a".repeat(64));
+        assertThat(storedDocument().getString("sourceEventFingerprint")).isEqualTo("a".repeat(64));
+    }
+
+    @Test
+    void versionlessProjectionIsStoredAndLegacyVersionedDocumentFailsClosed() {
+        EngineIntelligenceProjection accepted = projection("event-current", LATER, "a".repeat(64));
+
+        assertThat(writeFence.write(accepted).status())
+                .isEqualTo(EngineIntelligenceProjectionWriteResult.Status.ACCEPTED);
+        assertThat(mongoTemplate.getCollection("engine_intelligence_projections")
+                .find(new Document("_id", "transaction-current")).first()).doesNotContainKey("contractVersion");
+
+        mongoTemplate.getCollection("engine_intelligence_projections").updateOne(
+                new Document("_id", "transaction-current"),
+                new Document("$set", new Document("contractVersion", 3))
+        );
+        assertThatThrownBy(this::stored)
+                .isInstanceOf(MappingInstantiationException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasRootCauseMessage("ENGINE_INTELLIGENCE_MONGO_LEGACY_VERSION_FIELD_UNSUPPORTED");
+        assertThat(storedDocument()).containsEntry("contractVersion", 3);
+        assertThat(storedDocument()).containsEntry("sourceEventFingerprint", "a".repeat(64));
     }
 
     @Test
@@ -206,5 +227,11 @@ class EngineIntelligenceProjectionWriteFenceMongoIntegrationTest {
 
     private EngineIntelligenceProjection stored() {
         return mongoTemplate.findById("transaction-current", EngineIntelligenceProjection.class);
+    }
+
+    private Document storedDocument() {
+        return mongoTemplate.getCollection("engine_intelligence_projections")
+                .find(new Document("_id", "transaction-current"))
+                .first();
     }
 }

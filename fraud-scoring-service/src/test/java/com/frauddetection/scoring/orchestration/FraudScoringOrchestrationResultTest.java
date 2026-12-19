@@ -22,6 +22,7 @@ class FraudScoringOrchestrationResultTest {
         FraudScoringOrchestrationResult result = new FraudScoringOrchestrationResult(
                 FraudScoringOrchestrationStatus.COMPLETE,
                 engineResults,
+                List.of("rules.primary"),
                 warnings,
                 Instant.parse("2026-05-30T10:00:00Z")
         );
@@ -39,6 +40,7 @@ class FraudScoringOrchestrationResultTest {
         assertThatThrownBy(() -> new FraudScoringOrchestrationResult(
                 null,
                 List.of(availableResult(ruleDescriptor(), 0.42d, RiskLevel.LOW)),
+                List.of("rules.primary"),
                 List.of(),
                 Instant.parse("2026-05-30T10:00:00Z")
         ))
@@ -51,6 +53,7 @@ class FraudScoringOrchestrationResultTest {
         assertThatThrownBy(() -> new FraudScoringOrchestrationResult(
                 FraudScoringOrchestrationStatus.COMPLETE,
                 null,
+                List.of(),
                 List.of(),
                 Instant.parse("2026-05-30T10:00:00Z")
         ))
@@ -66,6 +69,7 @@ class FraudScoringOrchestrationResultTest {
         assertThatThrownBy(() -> new FraudScoringOrchestrationResult(
                 FraudScoringOrchestrationStatus.COMPLETE,
                 engineResults,
+                List.of("rules.primary"),
                 List.of(),
                 Instant.parse("2026-05-30T10:00:00Z")
         ))
@@ -78,6 +82,7 @@ class FraudScoringOrchestrationResultTest {
         assertThatThrownBy(() -> new FraudScoringOrchestrationResult(
                 FraudScoringOrchestrationStatus.COMPLETE,
                 List.of(availableResult(ruleDescriptor(), 0.42d, RiskLevel.LOW)),
+                List.of("rules.primary"),
                 List.of(),
                 null
         ))
@@ -93,6 +98,7 @@ class FraudScoringOrchestrationResultTest {
         assertThatThrownBy(() -> new FraudScoringOrchestrationResult(
                 FraudScoringOrchestrationStatus.COMPLETE,
                 List.of(availableResult(ruleDescriptor(), 0.42d, RiskLevel.LOW)),
+                List.of("rules.primary"),
                 warnings,
                 Instant.parse("2026-05-30T10:00:00Z")
         ))

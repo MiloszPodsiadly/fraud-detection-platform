@@ -4,6 +4,7 @@ target/
 .vscode/
 node_modules/
 dist/
+analyst-console-ui/test-results/
 .DS_Store
 *.iml
 *.log

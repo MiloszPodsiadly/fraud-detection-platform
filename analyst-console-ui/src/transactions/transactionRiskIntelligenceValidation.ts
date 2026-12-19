@@ -67,7 +67,6 @@ const MERCHANT_INFO_KEYS = [
 ];
 const ENGINE_INTELLIGENCE_KEYS = [
   "status",
-  "contractVersion",
   "generatedAt",
   "comparison",
   "engines",
@@ -159,13 +158,12 @@ export function validateTransactionRiskIntelligenceDetail(detail: unknown): Tran
   if (typeof engineIntelligence.status !== "string" || !DETAIL_STATUSES.has(engineIntelligence.status)) {
     return invalid("INVALID_ENGINE_INTELLIGENCE_STATUS");
   }
-  if (!isNumberOrNull(engineIntelligence.contractVersion) || !isStringOrNull(engineIntelligence.generatedAt)) {
+  if (!isStringOrNull(engineIntelligence.generatedAt)) {
     return invalid("INVALID_ENGINE_INTELLIGENCE_METADATA");
   }
   if (engineIntelligence.status === "AVAILABLE" || engineIntelligence.status === "DEGRADED") {
     if (
-      !engineIntelligenceContract.isSupportedEngineIntelligenceVersion(engineIntelligence.contractVersion)
-      || !parseableDateString(engineIntelligence.generatedAt)
+      !parseableDateString(engineIntelligence.generatedAt)
     ) {
       return invalid("INVALID_ENGINE_INTELLIGENCE_METADATA");
     }
@@ -173,8 +171,7 @@ export function validateTransactionRiskIntelligenceDetail(detail: unknown): Tran
       return invalid("INVALID_ENGINE_INTELLIGENCE_COMPARISON");
     }
   } else if (
-    engineIntelligence.contractVersion !== null
-    || engineIntelligence.generatedAt !== null
+    engineIntelligence.generatedAt !== null
     || engineIntelligence.comparison !== null
     || !Array.isArray(engineIntelligence.engines)
     || engineIntelligence.engines.length !== 0
@@ -188,13 +185,17 @@ export function validateTransactionRiskIntelligenceDetail(detail: unknown): Tran
   if (engineIntelligence.comparison !== null && !isComparisonShape(engineIntelligence.comparison)) {
     return invalid("INVALID_ENGINE_INTELLIGENCE_COMPARISON");
   }
-  if (!isBoundedArray(engineIntelligence.engines, engineIntelligenceContract.MAX_ENGINE_INTELLIGENCE_ENGINES)) {
+  if (!isBoundedArray(engineIntelligence.engines, engineIntelligenceContract.MAX_ENGINE_INTELLIGENCE_ENGINES)
+    || ((engineIntelligence.status === "AVAILABLE" || engineIntelligence.status === "DEGRADED")
+      && engineIntelligence.engines.length !== engineIntelligenceContract.MAX_ENGINE_INTELLIGENCE_ENGINES)) {
     return invalid("ENGINE_LIMIT_EXCEEDED");
   }
   if (!engineIntelligence.engines.every((engine) => isEngineShape(engine))) {
     return invalid("INVALID_ENGINE_INTELLIGENCE_ENGINE");
   }
-  if (!hasUniqueCanonicalEngineOrder(engineIntelligence.engines)) {
+  const engineIntelligenceHasPayload = engineIntelligence.status === "AVAILABLE" || engineIntelligence.status === "DEGRADED";
+  if (engineIntelligenceHasPayload
+    && !hasUniqueCanonicalEngineOrder(engineIntelligence.engines)) {
     return invalid("INVALID_ENGINE_INTELLIGENCE_ENGINE_ORDER");
   }
   if ((engineIntelligence.status === "AVAILABLE" || engineIntelligence.status === "DEGRADED")
@@ -224,7 +225,9 @@ export function validateTransactionRiskIntelligenceDetail(detail: unknown): Tran
     && !engineIntelligenceContract.isComparisonCoherent(engineIntelligence.comparison, engineIntelligence.engines)) {
     return invalid("INVALID_ENGINE_INTELLIGENCE_COMPARISON");
   }
-  if (!engineIntelligenceContract.areDiagnosticSignalsCoherent(engineIntelligence.diagnosticSignals, engineIntelligence.engines)) {
+  if (engineIntelligenceHasPayload && !engineIntelligenceContract.areDiagnosticSignalsCoherent(
+    engineIntelligence.diagnosticSignals, engineIntelligence.engines
+  )) {
     return invalid("INVALID_ENGINE_INTELLIGENCE_DIAGNOSTIC_SIGNAL");
   }
   const analystRecommendationValidation = validateAnalystRecommendation(detail.analystRecommendation);
@@ -249,11 +252,11 @@ function isComparisonShape(value: unknown): value is import("../engineIntelligen
 }
 
 function isEngineShape(engine: unknown): engine is import("../engineIntelligence/engineIntelligenceContractTypes.js").EngineResult {
-  return engineIntelligenceContract.isEngineShape(engine);
+  return engineIntelligenceContract.isPublicEngineShape(engine);
 }
 
 function isDiagnosticSignalShape(signal: unknown): signal is import("../engineIntelligence/engineIntelligenceContractTypes.js").EngineDiagnosticSignal {
-  return engineIntelligenceContract.isDiagnosticSignalShape(signal);
+  return engineIntelligenceContract.isPublicDiagnosticSignalShape(signal);
 }
 
 function isWarningShape(warning: unknown): warning is import("../engineIntelligence/engineIntelligenceContractTypes.js").EngineWarning {
@@ -329,10 +332,6 @@ function safeStringArray(value: unknown, maxLength: number): value is string[] {
   );
 }
 
-function isNumberOrNull(value: unknown): value is number | null {
-  return value === null || (typeof value === "number" && Number.isFinite(value));
-}
-
 function isStringOrNull(value: unknown): value is string | null {
   return value === null || typeof value === "string";
 }
@@ -361,7 +360,7 @@ function safeString(value: unknown, maxLength = engineIntelligenceContract.MAX_P
 }
 
 function parseableDateString(value: unknown): value is import("../governance/canonicalUtcTimestamp.js").CanonicalUtcTimestamp {
-  return engineIntelligenceContract.isCanonicalUtcTimestamp(value);
+  return engineIntelligenceContract.isCanonicalEngineIntelligenceTimestamp(value);
 }
 
 function validOptionalTimestamp(value: unknown): value is string | null | undefined {

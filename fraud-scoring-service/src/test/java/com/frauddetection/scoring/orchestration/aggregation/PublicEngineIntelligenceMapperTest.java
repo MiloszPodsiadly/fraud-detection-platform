@@ -114,9 +114,7 @@ class PublicEngineIntelligenceMapperTest {
     }
 
     @Test
-    void mapsAggregationCompatibleWithSharedThreeEngineGoldenFixture() throws Exception {
-        EngineIntelligenceSummary expected = tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build()
-                .readValue(Files.readString(goldenFixturePath()), EngineIntelligenceSummary.class);
+    void mapsActualRuntimeResultsIntoCanonicalSixEngineSummary() throws Exception {
         EngineIntelligenceSummary actual = mapper.map(service.aggregate(AggregationTestSupport.orchestration(
                 AggregationTestSupport.available("rules.primary", 0.75d, RiskLevel.HIGH, "HIGH_VELOCITY"),
                 AggregationTestSupport.available("ml.python.primary", 0.25d, RiskLevel.LOW, "LOW_MODEL_RISK"),
@@ -129,8 +127,104 @@ class PublicEngineIntelligenceMapperTest {
                 )
         )));
 
-        assertThat(actual).usingRecursiveComparison().isEqualTo(expected);
+        assertThat(actual.engines()).extracting(EngineIntelligenceEngineResult::engineId)
+                .containsExactlyElementsOf(com.frauddetection.common.events.engine.FraudEngineIdentityContract.engineOrder());
+        assertThat(actual.engines()).extracting(EngineIntelligenceEngineResult::status)
+                .containsExactly(
+                        FraudEngineStatus.AVAILABLE,
+                        FraudEngineStatus.AVAILABLE,
+                        FraudEngineStatus.AVAILABLE,
+                        FraudEngineStatus.SKIPPED,
+                        FraudEngineStatus.SKIPPED,
+                        FraudEngineStatus.SKIPPED
+                );
         assertThat(actual.comparison().scoreDeltaBucket()).isEqualTo(EngineIntelligenceScoreDeltaBucket.LARGE);
+        assertThat(tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build()
+                .writeValueAsString(actual)).doesNotContain("contractVersion");
+    }
+
+    @Test
+    void disabledOptionalEnginesHaveOnlyNotEvaluatedSemantics() {
+        FraudEngineAggregationResult aggregation = service.aggregate(AggregationTestSupport.orchestration(
+                AggregationTestSupport.available("rules.primary", 0.8d, RiskLevel.HIGH, "HIGH_VELOCITY"),
+                AggregationTestSupport.available("ml.python.primary", 0.7d, RiskLevel.HIGH, "MODEL_HIGH_RISK")
+        ));
+        EngineIntelligenceSummary summary = mapper.map(aggregation);
+
+        assertThat(aggregation.registeredEngineIds()).containsExactly("rules.primary", "ml.python.primary");
+        assertThat(aggregation.normalizedEngineResults()).extracting(NormalizedFraudEngineResult::engineId)
+                .containsExactly("rules.primary", "ml.python.primary");
+
+        assertThat(summary.engines()).extracting(EngineIntelligenceEngineResult::status)
+                .containsExactly(
+                        FraudEngineStatus.AVAILABLE,
+                        FraudEngineStatus.AVAILABLE,
+                        FraudEngineStatus.SKIPPED,
+                        FraudEngineStatus.SKIPPED,
+                        FraudEngineStatus.SKIPPED,
+                        FraudEngineStatus.SKIPPED
+                );
+        assertThat(summary.engines().subList(2, 6)).allSatisfy(engine -> {
+            assertThat(engine.riskLevel()).isNull();
+            assertThat(engine.scoreBucket()).isEqualTo(EngineIntelligenceScoreBucket.UNAVAILABLE);
+            assertThat(engine.reasonCodes()).isEmpty();
+            assertThat(engine.modelIdentity()).isNull();
+        });
+        assertThat(summary.diagnosticSignals()).extracting(signal -> signal.engineId())
+                .contains("rules.primary", "ml.python.primary")
+                .doesNotContain("velocity.primary", "device.primary", "merchant.primary", "graph.primary");
+    }
+
+    @Test
+    void registeredRulesSkippedFailsClosedAtThePublicMapper() {
+        FraudEngineAggregationResult aggregation = service.aggregate(AggregationTestSupport.orchestration(
+                AggregationTestSupport.unavailable("rules.primary", FraudEngineStatus.SKIPPED, "ENGINE_NOT_EVALUATED"),
+                AggregationTestSupport.available("ml.python.primary", 0.7d, RiskLevel.HIGH, "MODEL_HIGH_RISK")
+        ));
+
+        assertThatThrownBy(() -> mapper.map(aggregation))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("ENGINE_INTELLIGENCE_REGISTERED_ENGINE_SKIPPED");
+    }
+
+    @Test
+    void registeredOptionalSkippedFailsClosedAtThePublicMapper() {
+        FraudEngineAggregationResult aggregation = service.aggregate(AggregationTestSupport.orchestration(
+                AggregationTestSupport.available("rules.primary", 0.8d, RiskLevel.HIGH, "HIGH_VELOCITY"),
+                AggregationTestSupport.available("ml.python.primary", 0.7d, RiskLevel.HIGH, "MODEL_HIGH_RISK"),
+                AggregationTestSupport.unavailable(
+                        "velocity.primary",
+                        FraudEngineStatus.SKIPPED,
+                        "ENGINE_NOT_EVALUATED"
+                )
+        ));
+
+        assertThatThrownBy(() -> mapper.map(aggregation))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("ENGINE_INTELLIGENCE_REGISTERED_ENGINE_SKIPPED");
+    }
+
+    @Test
+    void registeredEngineWithoutAnAggregatedResultFailsClosedInsteadOfBecomingSkipped() {
+        FraudEngineAggregationResult complete = service.aggregate(AggregationTestSupport.orchestration(
+                AggregationTestSupport.available("rules.primary", 0.8d, RiskLevel.HIGH, "HIGH_VELOCITY"),
+                AggregationTestSupport.available("ml.python.primary", 0.7d, RiskLevel.HIGH, "MODEL_HIGH_RISK"),
+                AggregationTestSupport.available("velocity.primary", 0.95d, RiskLevel.CRITICAL, "RAPID_PLN_20K_BURST")
+        ));
+        FraudEngineAggregationResult truncated = new FraudEngineAggregationResult(
+                complete.normalizedEngineResults().subList(0, 2),
+                complete.registeredEngineIds(),
+                complete.agreementStatus(),
+                complete.scoreDelta(),
+                complete.riskMismatch(),
+                complete.strongestSignals(),
+                complete.warnings(),
+                complete.generatedAt()
+        );
+
+        assertThatThrownBy(() -> mapper.map(truncated))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("ENGINE_INTELLIGENCE_REGISTERED_ENGINE_RESULT_MISSING");
     }
 
     @Test
@@ -141,11 +235,15 @@ class PublicEngineIntelligenceMapperTest {
                 map(0.10d, RiskLevel.HIGH, 0.60d, RiskLevel.LOW);
 
         assertThat(samePublicBucketMediumDelta.engines()).extracting(EngineIntelligenceEngineResult::scoreBucket)
-                .containsExactly(EngineIntelligenceScoreBucket.MEDIUM, EngineIntelligenceScoreBucket.MEDIUM);
+                .containsExactly(EngineIntelligenceScoreBucket.MEDIUM, EngineIntelligenceScoreBucket.MEDIUM,
+                        EngineIntelligenceScoreBucket.UNAVAILABLE, EngineIntelligenceScoreBucket.UNAVAILABLE,
+                        EngineIntelligenceScoreBucket.UNAVAILABLE, EngineIntelligenceScoreBucket.UNAVAILABLE);
         assertThat(samePublicBucketMediumDelta.comparison().scoreDeltaBucket())
                 .isEqualTo(EngineIntelligenceScoreDeltaBucket.MEDIUM);
         assertThat(lowHighLargeDelta.engines()).extracting(EngineIntelligenceEngineResult::scoreBucket)
-                .containsExactly(EngineIntelligenceScoreBucket.LOW, EngineIntelligenceScoreBucket.HIGH);
+                .containsExactly(EngineIntelligenceScoreBucket.LOW, EngineIntelligenceScoreBucket.HIGH,
+                        EngineIntelligenceScoreBucket.UNAVAILABLE, EngineIntelligenceScoreBucket.UNAVAILABLE,
+                        EngineIntelligenceScoreBucket.UNAVAILABLE, EngineIntelligenceScoreBucket.UNAVAILABLE);
         assertThat(lowHighLargeDelta.comparison().scoreDeltaBucket())
                 .isEqualTo(EngineIntelligenceScoreDeltaBucket.LARGE);
     }
@@ -178,6 +276,7 @@ class PublicEngineIntelligenceMapperTest {
     void rejectsAvailableRulesAndMlWhenAggregationDeltaIsUnavailable() {
         assertThatThrownBy(() -> mapper.map(new FraudEngineAggregationResult(
                 requiredAvailableRulesAndMl(),
+                List.of("rules.primary", "ml.python.primary"),
                 FraudEngineAgreementStatus.AGREEMENT,
                 new FraudEngineScoreDelta(FraudEngineScoreDeltaStatus.UNAVAILABLE_MISSING_SCORE, null),
                 new FraudEngineRiskMismatch(FraudEngineRiskMismatchStatus.SAME_RISK_LEVEL),
@@ -200,6 +299,7 @@ class PublicEngineIntelligenceMapperTest {
                                 "ML_MODEL_TIMEOUT"
                         )
                 ),
+                List.of("rules.primary", "ml.python.primary"),
                 FraudEngineAgreementStatus.PARTIAL,
                 new FraudEngineScoreDelta(FraudEngineScoreDeltaStatus.AVAILABLE, 0.1d),
                 new FraudEngineRiskMismatch(FraudEngineRiskMismatchStatus.NOT_COMPARABLE),
@@ -222,11 +322,6 @@ class PublicEngineIntelligenceMapperTest {
     }
 
     @Test
-    void mapsOperationalEngineRiskLevelToNull() {
-        assertMappedEngineRiskLevelIsNull(FraudEngineStatus.SKIPPED, RiskLevel.HIGH);
-    }
-
-    @Test
     void mapsTimeoutEngineRiskLevelToNull() {
         assertMappedEngineRiskLevelIsNull(FraudEngineStatus.TIMEOUT, RiskLevel.LOW);
     }
@@ -239,6 +334,21 @@ class PublicEngineIntelligenceMapperTest {
     @Test
     void mapsDegradedEngineRiskLevelToNull() {
         assertMappedEngineRiskLevelIsNull(FraudEngineStatus.DEGRADED, RiskLevel.MEDIUM);
+    }
+
+    @Test
+    void rejectsRegisteredRulesResultWithSkippedStatusEvenWhenEmpty() {
+        assertRegisteredSkippedEngineRejected("rules.primary");
+    }
+
+    @Test
+    void rejectsRegisteredMlResultWithSkippedStatusEvenWhenEmpty() {
+        assertRegisteredSkippedEngineRejected("ml.python.primary");
+    }
+
+    @Test
+    void rejectsRegisteredOptionalResultWithSkippedStatusEvenWhenEmpty() {
+        assertRegisteredSkippedEngineRejected("velocity.primary");
     }
 
     @Test
@@ -446,6 +556,7 @@ class PublicEngineIntelligenceMapperTest {
         List<NormalizedFraudEngineResult> engines = requiredEnginesIncluding(normalized);
         return new FraudEngineAggregationResult(
                 engines,
+                engines.stream().map(NormalizedFraudEngineResult::engineId).toList(),
                 FraudEngineAgreementStatus.INSUFFICIENT_DATA,
                 scoreDeltaFor(engines),
                 new FraudEngineRiskMismatch(FraudEngineRiskMismatchStatus.NOT_COMPARABLE),
@@ -453,6 +564,16 @@ class PublicEngineIntelligenceMapperTest {
                 List.of(),
                 AggregationTestSupport.GENERATED_AT
         );
+    }
+
+    private void assertRegisteredSkippedEngineRejected(String engineId) {
+        FraudEngineAggregationResult result = resultWithNormalizedEngine(
+                AggregationTestSupport.normalized(engineId, FraudEngineStatus.SKIPPED, null, null)
+        );
+
+        assertThatThrownBy(() -> mapper.map(result))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("ENGINE_INTELLIGENCE_REGISTERED_ENGINE_SKIPPED");
     }
 
     private void assertMappedEngineRiskLevelIsNull(FraudEngineStatus status, RiskLevel riskLevel) {
@@ -464,6 +585,7 @@ class PublicEngineIntelligenceMapperTest {
     private FraudEngineAggregationResult resultWithSignal(FraudEngineStrongestSignal signal) {
         return new FraudEngineAggregationResult(
                 requiredEnginesFor(signal),
+                requiredEnginesFor(signal).stream().map(NormalizedFraudEngineResult::engineId).toList(),
                 FraudEngineAgreementStatus.INSUFFICIENT_DATA,
                 new FraudEngineScoreDelta(FraudEngineScoreDeltaStatus.UNAVAILABLE_MISSING_SCORE, null),
                 new FraudEngineRiskMismatch(FraudEngineRiskMismatchStatus.NOT_COMPARABLE),
@@ -476,6 +598,7 @@ class PublicEngineIntelligenceMapperTest {
     private FraudEngineAggregationResult resultWithWarnings(List<FraudEngineAggregationWarning> warnings) {
         return new FraudEngineAggregationResult(
                 requiredAvailableRulesAndMl(),
+                List.of("rules.primary", "ml.python.primary"),
                 FraudEngineAgreementStatus.INSUFFICIENT_DATA,
                 new FraudEngineScoreDelta(FraudEngineScoreDeltaStatus.AVAILABLE, 0.0d),
                 new FraudEngineRiskMismatch(FraudEngineRiskMismatchStatus.NOT_COMPARABLE),
@@ -589,18 +712,4 @@ class PublicEngineIntelligenceMapperTest {
         );
     }
 
-    private Path goldenFixturePath() {
-        Path fromRoot = Path.of(
-                "common-events",
-                "src/test/resources/fixtures/engine-intelligence/engine_intelligence_three_engine_golden.json"
-        );
-        if (Files.exists(fromRoot)) {
-            return fromRoot;
-        }
-        return Path.of(
-                "..",
-                "common-events",
-                "src/test/resources/fixtures/engine-intelligence/engine_intelligence_three_engine_golden.json"
-        );
-    }
 }

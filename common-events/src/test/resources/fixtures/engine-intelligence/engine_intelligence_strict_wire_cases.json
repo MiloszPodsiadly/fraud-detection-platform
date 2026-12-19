@@ -1,0 +1,677 @@
+{
+  "cases": [
+    {
+      "caseId": "required-rules-skipped-clean-slot",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/0/status", "value": "SKIPPED" },
+        { "op": "set", "path": "engines/0/riskLevel", "value": null },
+        { "op": "set", "path": "engines/0/scoreBucket", "value": "UNAVAILABLE" },
+        { "op": "set", "path": "engines/0/reasonCodes", "value": [] },
+        { "op": "remove", "path": "engines/0/modelIdentity" }
+      ]
+    },
+    {
+      "caseId": "required-ml-skipped-clean-slot",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/1/status", "value": "SKIPPED" },
+        { "op": "set", "path": "engines/1/riskLevel", "value": null },
+        { "op": "set", "path": "engines/1/scoreBucket", "value": "UNAVAILABLE" },
+        { "op": "set", "path": "engines/1/reasonCodes", "value": [] },
+        { "op": "remove", "path": "engines/1/modelIdentity" }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-skipped-with-owned-reason",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/2/reasonCodes", "value": ["VELOCITY_FEATURES_UNAVAILABLE"] }
+      ]
+    },
+    {
+      "caseId": "optional-merchant-skipped-with-owned-reason",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/4/reasonCodes", "value": ["MERCHANT_SCORE_NOT_CALIBRATED"] }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-skipped-with-risk",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/2/riskLevel", "value": "HIGH" }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-skipped-with-usable-score-bucket",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/2/scoreBucket", "value": "HIGH" }
+      ]
+    },
+    {
+      "caseId": "optional-merchant-skipped-with-model-identity",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/4/modelIdentity",
+          "value": {
+            "modelName": "synthetic-model",
+            "modelVersion": "synthetic-version",
+            "featureContractVersion": "synthetic-contract"
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "optional-skipped-with-operational-signal",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": [
+            {
+              "engineId": "velocity.primary",
+              "engineType": "VELOCITY",
+              "engineStatus": "SKIPPED",
+              "signalCategory": "OPERATIONAL_SIGNAL",
+              "riskLevel": null,
+              "scoreBucket": "UNAVAILABLE",
+              "reasonCode": "VELOCITY_FEATURES_UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "contradictory-optional-diagnostic-signal-status",
+      "baseFixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/5/status", "value": "DEGRADED" },
+        {
+          "op": "set",
+          "path": "engines/5/reasonCodes",
+          "value": ["GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED", "GRAPH_SIGNAL_NOT_CALIBRATED"]
+        },
+        { "op": "set", "path": "diagnosticSignals/1/reasonCode", "value": "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED" }
+      ]
+    },
+    {
+      "caseId": "missing-canonical-engine-slot",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "remove", "path": "engines/5" }
+      ]
+    },
+    {
+      "caseId": "unsupported-v1",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "contractVersion",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "caseId": "unsupported-future-version",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "contractVersion",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "caseId": "zero-version",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "contractVersion",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "caseId": "fractional-version",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "contractVersion",
+          "value": 3.5
+        }
+      ]
+    },
+    {
+      "caseId": "string-version",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "contractVersion",
+          "value": "3"
+        }
+      ]
+    },
+    {
+      "caseId": "null-version",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "contractVersion",
+          "value": null
+        }
+      ]
+    },
+    {
+      "caseId": "wrong-engine-collection-primitive",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines",
+          "value": "rules.primary"
+        }
+      ]
+    },
+    {
+      "caseId": "missing-generated-at",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "remove",
+          "path": "generatedAt"
+        }
+      ]
+    },
+    {
+      "caseId": "null-generated-at",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "generatedAt",
+          "value": null
+        }
+      ]
+    },
+    {
+      "caseId": "unknown-engine-field",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/0/privateEvidence",
+          "value": "synthetic-only"
+        }
+      ]
+    },
+    {
+      "caseId": "missing-comparison-type",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "remove",
+          "path": "comparison/comparisonType"
+        }
+      ]
+    },
+    {
+      "caseId": "null-comparison-type",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "comparison/comparisonType",
+          "value": null
+        }
+      ]
+    },
+    {
+      "caseId": "missing-compared-engine-identities",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "remove",
+          "path": "comparison/comparedEngineIds"
+        }
+      ]
+    },
+    {
+      "caseId": "null-compared-engine-identities",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "comparison/comparedEngineIds",
+          "value": null
+        }
+      ]
+    },
+    {
+      "caseId": "unknown-engine-identity",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/2/engineId",
+          "value": "future.primary"
+        }
+      ]
+    },
+    {
+      "caseId": "duplicate-engine-identity",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "copy",
+          "path": "engines/0",
+          "from": "engines/1"
+        }
+      ]
+    },
+    {
+      "caseId": "noncanonical-engine-order",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "swap",
+          "path": "engines/2",
+          "with": "engines/3"
+        }
+      ]
+    },
+    {
+      "caseId": "identity-type-mismatch",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/0/engineType",
+          "value": "VELOCITY"
+        }
+      ]
+    },
+    {
+      "caseId": "invalid-model-metadata",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/1/modelIdentity/modelVersion",
+          "value": "unsafe/version"
+        }
+      ]
+    },
+    {
+      "caseId": "invalid-risk-level",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/0/riskLevel",
+          "value": "UNSPECIFIED"
+        }
+      ]
+    },
+    {
+      "caseId": "invalid-score-bucket",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/0/scoreBucket",
+          "value": "OUT_OF_RANGE"
+        }
+      ]
+    },
+    {
+      "caseId": "invalid-engine-status",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/0/status",
+          "value": "NO_SIGNAL"
+        }
+      ]
+    },
+    {
+      "caseId": "foreign-engine-reason",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/0/reasonCodes",
+          "value": [
+            "GRAPH_PROVIDER_NOT_CONFIGURED"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "unsupported-comparison-type",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "comparison/comparisonType",
+          "value": "RULES_VS_RULES"
+        }
+      ]
+    },
+    {
+      "caseId": "comparison-identity-conflict",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "comparison/comparedEngineIds",
+          "value": [
+            "rules.primary",
+            "velocity.primary"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "comparison-semantics-conflict",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "comparison/agreementStatus",
+          "value": "DISAGREEMENT"
+        }
+      ]
+    },
+    {
+      "caseId": "diagnostic-signal-owner-mismatch",
+      "baseFixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals/0/engineId",
+          "value": "graph.primary"
+        }
+      ]
+    },
+    {
+      "caseId": "too-many-diagnostic-signals",
+      "baseFixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "operations": [
+        {
+          "op": "repeatFrom",
+          "path": "diagnosticSignals",
+          "from": "diagnosticSignals/0",
+          "count": 6
+        }
+      ]
+    },
+    {
+      "caseId": "too-many-engines",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "repeatFrom",
+          "path": "engines",
+          "from": "engines/0",
+          "count": 7
+        }
+      ]
+    },
+    {
+      "caseId": "overlong-public-identity",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/0/engineId",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "caseId": "available-merchant-candidate",
+      "baseFixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/4/status",
+          "value": "AVAILABLE"
+        }
+      ]
+    },
+    {
+      "caseId": "calibrated-merchant-candidate",
+      "baseFixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/4/riskLevel",
+          "value": "HIGH"
+        }
+      ]
+    },
+    {
+      "caseId": "scored-graph-candidate",
+      "baseFixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/5/scoreBucket",
+          "value": "HIGH"
+        }
+      ]
+    },
+    {
+      "caseId": "graph-degraded-with-incomplete-diagnostics",
+      "baseFixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/5/status",
+          "value": "DEGRADED"
+        },
+        {
+          "op": "set",
+          "path": "diagnosticSignals/1/engineStatus",
+          "value": "DEGRADED"
+        }
+      ]
+    },
+    {
+      "caseId": "missing-candidate-reason",
+      "baseFixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/4/reasonCodes",
+          "value": []
+        }
+      ]
+    },
+    {
+      "caseId": "wrong-diagnostics-primitive",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": {}
+        }
+      ]
+    },
+    {
+      "caseId": "wrong-generated-at-primitive",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "generatedAt",
+          "value": 42
+        }
+      ]
+    },
+    {
+      "caseId": "null-engine-collection",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines",
+          "value": null
+        }
+      ]
+    },
+    {
+      "caseId": "unknown-comparison-field",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "comparison/privateEvidence",
+          "value": "synthetic-only"
+        }
+      ]
+    },
+    {
+      "caseId": "unknown-model-identity-field",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/1/modelIdentity/privateEvidence",
+          "value": "synthetic-only"
+        }
+      ]
+    },
+    {
+      "caseId": "unknown-diagnostic-signal-field",
+      "baseFixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals/0/privateEvidence",
+          "value": "synthetic-only"
+        }
+      ]
+    },
+    {
+      "caseId": "unknown-warning-field",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "warnings",
+          "value": [
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "op": "set",
+          "path": "warnings/0/privateEvidence",
+          "value": "synthetic-only"
+        }
+      ]
+    },
+    {
+      "caseId": "too-many-warnings",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "warnings",
+          "value": [
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            },
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            },
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            },
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            },
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            },
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            },
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            },
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            },
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            },
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            },
+            {
+              "code": "ENGINE_RESULT_LIMIT_APPLIED",
+              "count": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "overlong-reason-code",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/0/reasonCodes",
+          "value": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "overlong-model-identity",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/1/modelIdentity/modelName",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    }
+  ],
+  "rawWireCases": [
+    {
+      "caseId": "duplicate-nested-generated-at",
+      "nestedJson": "{\"generatedAt\":\"2026-06-18T10:00:00Z\",\"generatedAt\":\"2026-06-18T10:00:00Z\",\"engines\":[],\"comparison\":{},\"diagnosticSignals\":[],\"warnings\":[]}"
+    }
+  ]
+}

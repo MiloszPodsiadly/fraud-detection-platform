@@ -1,11 +1,11 @@
 package com.frauddetection.common.events.intelligence;
 
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.RecordComponent;
 import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -213,8 +213,7 @@ class EngineIntelligenceDiagnosticSignalTest {
     }
 
     private java.util.List<String> fields() {
-        return Arrays.stream(EngineIntelligenceDiagnosticSignal.class.getRecordComponents())
-                .map(RecordComponent::getName)
+        return Arrays.stream(EngineIntelligenceDiagnosticSignal.class.getAnnotation(JsonPropertyOrder.class).value())
                 .toList();
     }
 }

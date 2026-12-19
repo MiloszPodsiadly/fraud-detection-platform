@@ -30,45 +30,23 @@ class EngineIntelligenceGoldenContractParityTest {
     private final EngineIntelligenceResponseMapper responseMapper = new EngineIntelligenceResponseMapper();
 
     @Test
-    void twoEngineGoldenFixtureProjectsToReadModelAndPublicResponseWithoutVelocity() throws Exception {
-        EngineIntelligenceResponse response = publicResponse("engine_intelligence_two_engine_golden.json");
-
-        assertThat(response.status()).isEqualTo(EngineIntelligenceResponseStatus.AVAILABLE);
-        assertThat(response.contractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
-        assertThat(response.engines()).extracting(engine -> engine.engineId())
-                .containsExactly(
-                        FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
-                        FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID
-                );
-        assertThat(response.engines()).extracting(engine -> engine.engineType())
-                .containsExactly(FraudEngineType.RULES, FraudEngineType.ML_MODEL);
-        assertThat(response.diagnosticSignals()).isEmpty();
-    }
-
-    @Test
-    void threeEngineGoldenFixtureProjectsToReadModelAndPublicResponseInCanonicalOrder() throws Exception {
-        EngineIntelligenceResponse response = publicResponse("engine_intelligence_three_engine_golden.json");
+    void canonicalSixEngineGoldenFixtureProjectsVersionlesslyToReadModelAndPublicResponse() throws Exception {
+        EngineIntelligenceResponse response = publicResponse("engine_intelligence_canonical_six_engine_golden.json");
         JsonNode registry = jsonMapper.readTree(fixturePath("engine_registry_contract.json").toFile());
         List<String> registryOrder = StreamSupport.stream(registry.get("order").spliterator(), false)
                 .map(JsonNode::textValue)
                 .toList();
 
         assertThat(response.status()).isEqualTo(EngineIntelligenceResponseStatus.AVAILABLE);
-        assertThat(response.contractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
         assertThat(response.engines()).extracting(engine -> engine.engineId())
-                .containsExactlyElementsOf(registryOrder.subList(0, 3));
+                .containsExactlyElementsOf(registryOrder);
         assertThat(response.engines()).extracting(engine -> engine.engineType())
-                .containsExactly(FraudEngineType.RULES, FraudEngineType.ML_MODEL, FraudEngineType.VELOCITY);
+                .containsExactly(FraudEngineType.RULES, FraudEngineType.ML_MODEL, FraudEngineType.VELOCITY,
+                        FraudEngineType.DEVICE_RISK, FraudEngineType.MERCHANT_RISK, FraudEngineType.GRAPH_RISK);
         assertThat(response.comparison().comparisonType().name()).isEqualTo("RULES_VS_ML");
         assertThat(response.comparison().comparedEngineIds())
                 .containsExactlyElementsOf(FraudEngineIdentityContract.rulesVsMlComparisonEngineIds());
-        assertThat(response.diagnosticSignals()).extracting(signal -> signal.engineId())
-                .containsExactly(
-                        FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
-                        FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
-                        FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
-                        FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID
-                );
+        assertThat(response.diagnosticSignals()).isEmpty();
     }
 
     @Test
@@ -107,7 +85,7 @@ class EngineIntelligenceGoldenContractParityTest {
 
         assertThat(readModel.engines()).extracting(engine -> engine.engineId())
                 .containsExactlyElementsOf(expectedEngineOrder(summary));
-        assertThat(readModel.contractVersion()).isEqualTo(EngineIntelligenceSummary.CONTRACT_VERSION);
+        assertThat(readModel.engines()).hasSize(6);
 
         return responseMapper.toResponse(readModel);
     }

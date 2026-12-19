@@ -138,7 +138,6 @@ class EngineIntelligenceFeedbackDatasetContractTest {
                 List.of(),
                 null,
                 null,
-                null,
                 null
         )).isInstanceOf(IllegalArgumentException.class);
     }

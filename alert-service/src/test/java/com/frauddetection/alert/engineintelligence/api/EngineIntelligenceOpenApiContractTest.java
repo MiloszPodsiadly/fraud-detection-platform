@@ -57,7 +57,6 @@ class EngineIntelligenceOpenApiContractTest {
                 "transactionId:",
                 "available:",
                 "reason:",
-                "contractVersion:",
                 "generatedAt:",
                 "comparison:",
                 "comparisonType:",
@@ -72,6 +71,7 @@ class EngineIntelligenceOpenApiContractTest {
                 "diagnosticSignals:",
                 "warnings:"
         );
+        assertThat(schema).doesNotContain("contractVersion");
     }
 
     @Test
@@ -157,6 +157,14 @@ class EngineIntelligenceOpenApiContractTest {
     @Test
     void openApiScoredTransactionEngineIntelligenceHasExplicitAbsenceAndDegradationStatuses() throws Exception {
         String schema = publicEngineIntelligenceSchema();
+        String engineSchema = schema.substring(
+                schema.indexOf("EngineIntelligenceEngineResponse:"),
+                schema.indexOf("EngineIntelligenceDiagnosticSignalResponse:")
+        );
+        String signalSchema = schema.substring(
+                schema.indexOf("EngineIntelligenceDiagnosticSignalResponse:"),
+                schema.indexOf("EngineIntelligenceWarningResponse:")
+        );
 
         assertThat(schema).contains(
                 "EngineIntelligenceResponse:",
@@ -168,17 +176,25 @@ class EngineIntelligenceOpenApiContractTest {
                 "enum: [AVAILABLE, DEGRADED]",
                 "enum: [ABSENT]",
                 "enum: [UNAVAILABLE]",
-                "required: [status, contractVersion, generatedAt, comparison, engines, diagnosticSignals, warnings]",
+                "required: [status, generatedAt, comparison, engines, diagnosticSignals, warnings]",
                 "comparisonType:",
                 "comparedEngineIds:",
                 "ABSENT means no projection exists",
                 "UNAVAILABLE means the projection read path degraded",
-                "explicit null contractVersion, generatedAt, and comparison fields",
+                "explicit null generatedAt and comparison fields",
                 "EngineIntelligenceEngineResponse:",
                 "enum: [AVAILABLE, UNAVAILABLE, TIMEOUT, DEGRADED, NOT_APPLICABLE]",
                 "EngineIntelligenceDiagnosticSignalResponse:",
                 "EngineIntelligenceWarningResponse:"
-        ).contains("16,384 serialized bytes", "contractVersion 2", "DEVICE_RISK");
+        ).contains("16,384 serialized bytes", "DEVICE_RISK",
+                "MERCHANT_RISK", "GRAPH_RISK", "merchant.primary", "graph.primary");
+        assertThat(engineSchema)
+                .contains("enum: [UNAVAILABLE, TIMEOUT, DEGRADED]", "enum: [NOT_APPLICABLE]", "maxItems: 0")
+                .doesNotContain("enum: [UNAVAILABLE, TIMEOUT, DEGRADED, NOT_APPLICABLE]");
+        assertThat(signalSchema)
+                .contains("enum: [AVAILABLE, UNAVAILABLE, TIMEOUT, DEGRADED]")
+                .doesNotContain("NOT_APPLICABLE", "FALLBACK_USED", "SKIPPED");
+        assertThat(schema).doesNotContain("contractVersion", "ContractVersion 2", "ContractVersion 3");
     }
 
     @Test
@@ -298,7 +314,13 @@ class EngineIntelligenceOpenApiContractTest {
                 "enum: [VELOCITY]",
                 "DeviceEngineIdentity:",
                 "enum: [device.primary]",
-                "enum: [DEVICE_RISK]"
+                "enum: [DEVICE_RISK]",
+                "MerchantEngineIdentity:",
+                "enum: [merchant.primary]",
+                "enum: [MERCHANT_RISK]",
+                "GraphEngineIdentity:",
+                "enum: [graph.primary]",
+                "enum: [GRAPH_RISK]"
         );
         assertThat(schema("EngineIntelligenceEngineResponse")).contains(
                 "oneOf:",
@@ -323,10 +345,10 @@ class EngineIntelligenceOpenApiContractTest {
                 .map(JsonNode::textValue)
                 .toList())
                 .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
-        assertThat(enumValues(property(response, "contractVersion")))
-                .containsExactly(2);
+        assertThat(map(response.get("properties"))).doesNotContainKey("contractVersion");
         assertThat(property(response, "engines"))
-                .containsEntry("maxItems", 4);
+                .containsEntry("minItems", 6)
+                .containsEntry("maxItems", 6);
         Map<String, Object> comparison = schema(schemas, "EngineIntelligenceComparisonResponse");
         assertThat(list(comparison, "required")).containsExactly(
                 "comparisonType",
@@ -348,14 +370,18 @@ class EngineIntelligenceOpenApiContractTest {
                         "#/components/schemas/RulesEngineIdentity",
                         "#/components/schemas/MlEngineIdentity",
                         "#/components/schemas/VelocityEngineIdentity",
-                        "#/components/schemas/DeviceEngineIdentity"
+                        "#/components/schemas/DeviceEngineIdentity",
+                        "#/components/schemas/MerchantEngineIdentity",
+                        "#/components/schemas/GraphEngineIdentity"
                 );
         assertThat(identityOneOfRefs(schema(schemas, "EngineIntelligenceDiagnosticSignalResponse")))
                 .containsExactly(
                         "#/components/schemas/RulesEngineIdentity",
                         "#/components/schemas/MlEngineIdentity",
                         "#/components/schemas/VelocityEngineIdentity",
-                        "#/components/schemas/DeviceEngineIdentity"
+                        "#/components/schemas/DeviceEngineIdentity",
+                        "#/components/schemas/MerchantEngineIdentity",
+                        "#/components/schemas/GraphEngineIdentity"
                 );
         assertIdentitySchema(
                 schemas,
@@ -380,6 +406,18 @@ class EngineIntelligenceOpenApiContractTest {
                 "DeviceEngineIdentity",
                 "device.primary",
                 FraudEngineType.DEVICE_RISK
+        );
+        assertIdentitySchema(
+                schemas,
+                "MerchantEngineIdentity",
+                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+                FraudEngineType.MERCHANT_RISK
+        );
+        assertIdentitySchema(
+                schemas,
+                "GraphEngineIdentity",
+                FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID,
+                FraudEngineType.GRAPH_RISK
         );
     }
 

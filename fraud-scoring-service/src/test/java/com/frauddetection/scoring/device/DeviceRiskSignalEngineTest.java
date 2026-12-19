@@ -37,7 +37,7 @@ class DeviceRiskSignalEngineTest {
     }
 
     @Test
-    void canonicalRegistrySupportsOptionalFourthDeviceEngine() {
+    void canonicalRegistrySupportsOptionalDeviceEngineWithoutExpandingTheCatalog() {
         var registry = new FraudSignalEngineRegistry(List.of(
                 stub("rules.primary", FraudEngineType.RULES, true),
                 stub("ml.python.primary", FraudEngineType.ML_MODEL, true),
@@ -46,8 +46,45 @@ class DeviceRiskSignalEngineTest {
 
         assertThat(registry.orderedEngines()).extracting(engine -> engine.descriptor().engineId())
                 .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
-        assertThat(FraudEngineIdentityContract.engineOrder())
-                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
+        assertThat(registry.orderedEngines()).extracting(engine -> engine.descriptor().required())
+                .containsExactly(true, true, false, false);
+    }
+
+    @Test
+    void canonicalCatalogContainsSixOrderedIdsAndTheirTypedDefinitions() {
+        var catalog = FraudEngineIdentityContract.definition();
+
+        assertThat(catalog.engineOrder()).containsExactly(
+                "rules.primary",
+                "ml.python.primary",
+                "velocity.primary",
+                "device.primary",
+                "merchant.primary",
+                "graph.primary"
+        );
+        assertThat(catalog.engineOrder().stream()
+                .map(engineId -> catalog.expectedTypeFor(engineId).orElseThrow())
+                .toList())
+                .containsExactly(
+                        FraudEngineType.RULES,
+                        FraudEngineType.ML_MODEL,
+                        FraudEngineType.VELOCITY,
+                        FraudEngineType.DEVICE_RISK,
+                        FraudEngineType.MERCHANT_RISK,
+                        FraudEngineType.GRAPH_RISK
+                );
+        assertThat(FraudEngineIdentityContract.expectedTypeFor("rules.primary"))
+                .contains(FraudEngineType.RULES);
+        assertThat(FraudEngineIdentityContract.expectedTypeFor("ml.python.primary"))
+                .contains(FraudEngineType.ML_MODEL);
+        assertThat(FraudEngineIdentityContract.expectedTypeFor("velocity.primary"))
+                .contains(FraudEngineType.VELOCITY);
+        assertThat(FraudEngineIdentityContract.expectedTypeFor("device.primary"))
+                .contains(FraudEngineType.DEVICE_RISK);
+        assertThat(FraudEngineIdentityContract.expectedTypeFor("merchant.primary"))
+                .contains(FraudEngineType.MERCHANT_RISK);
+        assertThat(FraudEngineIdentityContract.expectedTypeFor("graph.primary"))
+                .contains(FraudEngineType.GRAPH_RISK);
     }
 
     @Test

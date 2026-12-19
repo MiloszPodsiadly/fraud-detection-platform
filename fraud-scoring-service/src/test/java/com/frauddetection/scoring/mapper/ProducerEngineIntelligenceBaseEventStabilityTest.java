@@ -80,9 +80,8 @@ class ProducerEngineIntelligenceBaseEventStabilityTest {
 
     private EngineIntelligenceSummary summary() {
         return new EngineIntelligenceSummary(
-                EngineIntelligenceSummary.CONTRACT_VERSION,
                 GENERATED_AT,
-                List.of(
+                com.frauddetection.scoring.EngineIntelligenceTestSupport.completeWithNotEvaluatedSlots(List.of(
                         new EngineIntelligenceEngineResult(
                                 "rules.primary",
                                 FraudEngineType.RULES,
@@ -99,7 +98,7 @@ class ProducerEngineIntelligenceBaseEventStabilityTest {
                                 EngineIntelligenceScoreBucket.UNAVAILABLE,
                                 List.of("ML_MODEL_TIMEOUT")
                         )
-                ),
+                )),
                 new EngineIntelligenceComparison(
                         EngineIntelligenceComparisonType.RULES_VS_ML,
                         List.of("rules.primary", "ml.python.primary"),
