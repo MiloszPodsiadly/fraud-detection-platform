@@ -60,6 +60,10 @@ public final class FraudEngineIdentityContract {
         return CANONICAL.expectedTypeFor(engineId).isPresent();
     }
 
+    public static boolean isRequiredRuntimeEngineId(String engineId) {
+        return CANONICAL.comparisonEngineIds().contains(engineId);
+    }
+
     public static Optional<FraudEngineType> expectedTypeFor(String engineId) {
         return CANONICAL.expectedTypeFor(engineId);
     }

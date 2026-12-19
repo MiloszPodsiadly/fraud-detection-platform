@@ -67,9 +67,12 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
             assertThat(context).hasSingleBean(PythonMlSignalEngine.class);
             assertThat(context).doesNotHaveBean(VelocitySignalEngine.class);
             assertThat(context).doesNotHaveBean(DeviceRiskSignalEngine.class);
-            assertThat(context.getBean(FraudSignalEngineRegistry.class).orderedEngines())
+            var registeredEngines = context.getBean(FraudSignalEngineRegistry.class).orderedEngines();
+            assertThat(registeredEngines)
                     .extracting(engine -> engine.descriptor().engineId())
                     .containsExactly("rules.primary", "ml.python.primary");
+            assertThat(registeredEngines).extracting(engine -> engine.descriptor().engineId())
+                    .doesNotContain("velocity.primary", "device.primary", "merchant.primary", "graph.primary");
             assertThat(context).hasSingleBean(BoundedFraudEngineExecutor.class);
             assertThat(context).hasSingleBean(FraudEngineAggregationService.class);
             assertThat(context).hasSingleBean(PublicEngineIntelligenceMapper.class);

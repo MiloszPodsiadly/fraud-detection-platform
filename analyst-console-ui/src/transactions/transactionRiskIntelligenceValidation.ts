@@ -252,11 +252,11 @@ function isComparisonShape(value: unknown): value is import("../engineIntelligen
 }
 
 function isEngineShape(engine: unknown): engine is import("../engineIntelligence/engineIntelligenceContractTypes.js").EngineResult {
-  return engineIntelligenceContract.isEngineShape(engine);
+  return engineIntelligenceContract.isPublicEngineShape(engine);
 }
 
 function isDiagnosticSignalShape(signal: unknown): signal is import("../engineIntelligence/engineIntelligenceContractTypes.js").EngineDiagnosticSignal {
-  return engineIntelligenceContract.isDiagnosticSignalShape(signal);
+  return engineIntelligenceContract.isPublicDiagnosticSignalShape(signal);
 }
 
 function isWarningShape(warning: unknown): warning is import("../engineIntelligence/engineIntelligenceContractTypes.js").EngineWarning {

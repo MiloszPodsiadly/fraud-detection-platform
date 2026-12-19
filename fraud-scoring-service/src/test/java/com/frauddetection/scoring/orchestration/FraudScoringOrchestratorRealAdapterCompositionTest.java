@@ -47,9 +47,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class FraudScoringOrchestratorRealAdapterCompositionTest {
     private static final List<String> ACTIVE_RULES_ML_VELOCITY_ENGINE_IDS = List.of(
-            FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
-            FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
-            FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID
+            "rules.primary",
+            "ml.python.primary",
+            "velocity.primary"
     );
 
     @Test
@@ -97,6 +97,7 @@ class FraudScoringOrchestratorRealAdapterCompositionTest {
         assertThat(result.engineResults()).hasSize(3);
         assertThat(engineIds(result)).containsExactlyElementsOf(ACTIVE_RULES_ML_VELOCITY_ENGINE_IDS);
         assertThat(result.registeredEngineIds()).containsExactlyElementsOf(ACTIVE_RULES_ML_VELOCITY_ENGINE_IDS);
+        assertThat(result.registeredEngineIds()).doesNotContain("device.primary", "merchant.primary", "graph.primary");
         assertThat(result.engineResults()).extracting(FraudEngineResult::status)
                 .containsExactly(FraudEngineStatus.AVAILABLE, FraudEngineStatus.AVAILABLE, FraudEngineStatus.AVAILABLE);
         assertThat(result.engineResults()).allSatisfy(engineResult -> {
@@ -113,7 +114,9 @@ class FraudScoringOrchestratorRealAdapterCompositionTest {
         EngineIntelligenceSummary twoEngineSummary = publicMapper.map(aggregationService.aggregate(withoutVelocity));
 
         assertThat(summary.engines()).extracting(engine -> engine.engineId())
-                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+                .containsExactly(
+                        "rules.primary", "ml.python.primary", "velocity.primary",
+                        "device.primary", "merchant.primary", "graph.primary");
         assertThat(summary.engines()).extracting(engine -> engine.status())
                 .containsExactly(
                         FraudEngineStatus.AVAILABLE,
@@ -127,7 +130,9 @@ class FraudScoringOrchestratorRealAdapterCompositionTest {
         assertThat(summary.diagnosticSignals()).extracting(signal -> signal.engineId())
                 .contains(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID);
         assertThat(twoEngineSummary.engines()).extracting(engine -> engine.engineId())
-                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+                .containsExactly(
+                        "rules.primary", "ml.python.primary", "velocity.primary",
+                        "device.primary", "merchant.primary", "graph.primary");
         assertThat(twoEngineSummary.engines()).extracting(engine -> engine.status())
                 .containsExactly(
                         FraudEngineStatus.AVAILABLE,

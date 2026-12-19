@@ -28,5 +28,6 @@
   "reasonCodeOwnershipFixture": "engine_reason_code_ownership_contract.json",
   "semanticMatrixFixture": "engine_intelligence_semantic_matrix.json",
   "invalidCaseCorpus": "invalid_semantic_cases.json",
-  "strictWireCaseCorpus": "engine_intelligence_strict_wire_cases.json"
+  "strictWireCaseCorpus": "engine_intelligence_strict_wire_cases.json",
+  "publicBoundaryCaseCorpus": "engine_intelligence_public_boundary_cases.json"
 }

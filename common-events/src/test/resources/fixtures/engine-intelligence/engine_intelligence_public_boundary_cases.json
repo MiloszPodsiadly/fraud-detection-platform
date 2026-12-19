@@ -1,0 +1,187 @@
+{
+  "purpose": "Negative public response mutations shared by the dedicated EI API and embedded transaction detail consumers.",
+  "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+  "expectedCaseCount": 18,
+  "cases": [
+    {
+      "caseId": "required-rules-not-applicable-clean-slot",
+      "operations": [
+        { "op": "set", "path": "engines/0/status", "value": "NOT_APPLICABLE" },
+        { "op": "set", "path": "engines/0/riskLevel", "value": null },
+        { "op": "set", "path": "engines/0/scoreBucket", "value": "UNAVAILABLE" },
+        { "op": "set", "path": "engines/0/reasonCodes", "value": [] }
+      ]
+    },
+    {
+      "caseId": "required-ml-not-applicable-clean-slot",
+      "operations": [
+        { "op": "set", "path": "engines/1/status", "value": "NOT_APPLICABLE" },
+        { "op": "set", "path": "engines/1/riskLevel", "value": null },
+        { "op": "set", "path": "engines/1/scoreBucket", "value": "UNAVAILABLE" },
+        { "op": "set", "path": "engines/1/reasonCodes", "value": [] },
+        { "op": "remove", "path": "engines/1/modelIdentity" }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-owned-reason",
+      "operations": [
+        { "op": "set", "path": "engines/2/reasonCodes", "value": ["VELOCITY_FEATURES_UNAVAILABLE"] }
+      ]
+    },
+    {
+      "caseId": "optional-merchant-not-applicable-with-owned-reason",
+      "operations": [
+        { "op": "set", "path": "engines/4/reasonCodes", "value": ["MERCHANT_SCORE_NOT_CALIBRATED"] }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-operational-signal",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": [
+            {
+              "engineId": "velocity.primary",
+              "engineType": "VELOCITY",
+              "engineStatus": "NOT_APPLICABLE",
+              "signalCategory": "OPERATIONAL_SIGNAL",
+              "riskLevel": null,
+              "scoreBucket": "UNAVAILABLE",
+              "reasonCode": "VELOCITY_FEATURES_UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-risk",
+      "operations": [
+        { "op": "set", "path": "engines/2/riskLevel", "value": "HIGH" }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-usable-score-bucket",
+      "operations": [
+        { "op": "set", "path": "engines/2/scoreBucket", "value": "HIGH" }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-model-identity",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/2/modelIdentity",
+          "value": {
+            "modelName": "synthetic-model",
+            "modelVersion": "synthetic-version",
+            "featureContractVersion": "synthetic-contract"
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-not-applicable-with-numeric-score",
+      "operations": [
+        { "op": "set", "path": "engines/2/score", "value": 0.91 }
+      ]
+    },
+    {
+      "caseId": "optional-not-applicable-with-contradictory-signal-status",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": [
+            {
+              "engineId": "velocity.primary",
+              "engineType": "VELOCITY",
+              "engineStatus": "UNAVAILABLE",
+              "signalCategory": "OPERATIONAL_SIGNAL",
+              "riskLevel": null,
+              "scoreBucket": "UNAVAILABLE",
+              "reasonCode": "VELOCITY_FEATURES_UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "public-engine-status-skipped",
+      "operations": [
+        { "op": "set", "path": "engines/2/status", "value": "SKIPPED" }
+      ]
+    },
+    {
+      "caseId": "public-engine-status-fallback-used",
+      "operations": [
+        { "op": "set", "path": "engines/2/status", "value": "FALLBACK_USED" },
+        { "op": "set", "path": "engines/2/reasonCodes", "value": ["VELOCITY_FEATURES_UNAVAILABLE"] }
+      ]
+    },
+    {
+      "caseId": "public-diagnostic-signal-status-skipped",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": [
+            {
+              "engineId": "velocity.primary",
+              "engineType": "VELOCITY",
+              "engineStatus": "SKIPPED",
+              "signalCategory": "OPERATIONAL_SIGNAL",
+              "riskLevel": null,
+              "scoreBucket": "UNAVAILABLE",
+              "reasonCode": "VELOCITY_FEATURES_UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "public-diagnostic-signal-status-fallback-used",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": [
+            {
+              "engineId": "velocity.primary",
+              "engineType": "VELOCITY",
+              "engineStatus": "FALLBACK_USED",
+              "signalCategory": "OPERATIONAL_SIGNAL",
+              "riskLevel": null,
+              "scoreBucket": "UNAVAILABLE",
+              "reasonCode": "VELOCITY_FEATURES_UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "response-status-contradicts-healthy-optional-slots",
+      "operations": [
+        { "op": "set", "path": "status", "value": "DEGRADED" }
+      ]
+    },
+    {
+      "caseId": "missing-canonical-engine-slot",
+      "operations": [
+        { "op": "remove", "path": "engines/5" }
+      ]
+    },
+    {
+      "caseId": "duplicate-canonical-engine-slot",
+      "operations": [
+        { "op": "copy", "path": "engines/1", "from": "engines/0" }
+      ]
+    },
+    {
+      "caseId": "noncanonical-engine-order",
+      "operations": [
+        { "op": "swap", "path": "engines/2", "with": "engines/3" }
+      ]
+    }
+  ]
+}

@@ -1088,7 +1088,7 @@ function normalizeEngineResults(values: unknown) {
   const source: EngineResult[] = [];
   const entries: unknown[] = values;
   for (const value of entries) {
-    if (!engineIntelligenceContract.isEngineShape(value)) {
+    if (!engineIntelligenceContract.isPublicEngineShape(value)) {
       return null;
     }
     const reasonCodes = normalizeReasonCodes(value.reasonCodes);
@@ -1121,7 +1121,7 @@ function normalizeDiagnosticSignals(values: unknown) {
   const source: EngineDiagnosticSignal[] = [];
   const entries: unknown[] = values;
   for (const value of entries) {
-    if (!engineIntelligenceContract.isDiagnosticSignalShape(value)) {
+    if (!engineIntelligenceContract.isPublicDiagnosticSignalShape(value)) {
       return null;
     }
     const reasonCode = safeRenderableString(value.reasonCode);

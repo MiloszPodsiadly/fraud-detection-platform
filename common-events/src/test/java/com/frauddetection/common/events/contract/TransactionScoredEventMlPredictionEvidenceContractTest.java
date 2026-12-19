@@ -18,13 +18,18 @@ import com.frauddetection.common.events.kafka.JacksonKafkaDeserializer;
 import org.apache.kafka.common.errors.SerializationException;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -244,6 +249,58 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
     }
 
     @Test
+    void kafkaIngressRejectsMlPredictionEvidenceWithMismatchedSourceIdentity() throws Exception {
+        ObjectNode json = eventWithSummary();
+        json.set("mlPredictionEvidence", objectMapper.valueToTree(evidence(
+                0.8123d,
+                RiskLevel.HIGH,
+                new MlModelIdentity(
+                        "python-logistic-fraud-model",
+                        "other-version",
+                        MODEL_IDENTITY.featureContractVersion()
+                )
+        )));
+
+        assertThatThrownBy(() -> kafkaDeserializer.deserialize(
+                "transactions.scored",
+                json.toString().getBytes(StandardCharsets.UTF_8)
+        ))
+                .isInstanceOf(SerializationException.class)
+                .hasRootCauseMessage("ML_PREDICTION_EVIDENCE_SOURCE_ENGINE_INCONSISTENT");
+    }
+
+    @Test
+    void kafkaIngressRejectsCleanSkippedRequiredRulesAndMlSlots() throws Exception {
+        JsonNode corpus = objectMapper.readTree(Files.readString(Path.of(
+                "src/test/resources/fixtures/engine-intelligence/engine_intelligence_strict_wire_cases.json"
+        )));
+        Set<String> requiredSkippedCaseIds = Set.of(
+                "required-rules-skipped-clean-slot",
+                "required-ml-skipped-clean-slot"
+        );
+        Set<String> exercisedCaseIds = new HashSet<>();
+        for (JsonNode wireCase : corpus.get("cases")) {
+            String caseId = wireCase.path("caseId").asText();
+            if (!requiredSkippedCaseIds.contains(caseId)) {
+                continue;
+            }
+            ObjectNode json = eventJson();
+            json.put("mlPredictionEvidenceOmissionReason", MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE.name());
+            json.set("engineIntelligence", strictWireMutation(wireCase));
+
+            assertThatThrownBy(() -> kafkaDeserializer.deserialize(
+                    "transactions.scored",
+                    json.toString().getBytes(StandardCharsets.UTF_8)
+            ))
+                    .as(caseId)
+                    .isInstanceOf(SerializationException.class)
+                    .hasRootCauseMessage("ENGINE_INTELLIGENCE_REQUIRED_ENGINE_SKIPPED");
+            exercisedCaseIds.add(caseId);
+        }
+        assertThat(exercisedCaseIds).containsExactlyInAnyOrderElementsOf(requiredSkippedCaseIds);
+    }
+
+    @Test
     void partialEvidenceWithoutArtifactDigestFailsKafkaDeserialization() throws Exception {
         ObjectNode json = eventWithSummary();
         ObjectNode evidence = objectMapper.valueToTree(evidence(0.8123d, RiskLevel.HIGH, MODEL_IDENTITY));
@@ -298,6 +355,27 @@ class TransactionScoredEventMlPredictionEvidenceContractTest {
                 MlPredictionEvidenceOmissionReason.DIAGNOSTIC_EMISSION_DISABLED,
                 null
         )));
+    }
+
+    private ObjectNode strictWireMutation(JsonNode wireCase) throws Exception {
+        Path fixturePath = Path.of(
+                "src/test/resources/fixtures/engine-intelligence",
+                wireCase.path("baseFixture").asText()
+        );
+        ObjectNode summary = (ObjectNode) objectMapper.readTree(Files.readString(fixturePath));
+        for (JsonNode operation : wireCase.path("operations")) {
+            String[] path = operation.path("path").asText().split("/");
+            ObjectNode engine = (ObjectNode) summary.path(path[0]).get(Integer.parseInt(path[1]));
+            String field = path[2];
+            if ("set".equals(operation.path("op").asText())) {
+                engine.set(field, operation.path("value").deepCopy());
+            } else if ("remove".equals(operation.path("op").asText())) {
+                engine.remove(field);
+            } else {
+                throw new IllegalArgumentException("Unsupported required-slot strict wire operation");
+            }
+        }
+        return summary;
     }
 
     private EngineIntelligenceSummary summary() {

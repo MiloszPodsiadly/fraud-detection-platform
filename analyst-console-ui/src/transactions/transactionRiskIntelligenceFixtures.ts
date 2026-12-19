@@ -69,10 +69,10 @@ export function degradedDetail(overrides = {}) {
           reasonCodes: ["ORCHESTRATOR_ENGINE_TIMEOUT"]
         },
         mlEngine(),
-        skippedEngine("velocity.primary", "VELOCITY"),
-        skippedEngine("device.primary", "DEVICE_RISK"),
-        skippedEngine("merchant.primary", "MERCHANT_RISK"),
-        skippedEngine("graph.primary", "GRAPH_RISK")
+        notApplicableEngine("velocity.primary", "VELOCITY"),
+        notApplicableEngine("device.primary", "DEVICE_RISK"),
+        notApplicableEngine("merchant.primary", "MERCHANT_RISK"),
+        notApplicableEngine("graph.primary", "GRAPH_RISK")
       ],
       diagnosticSignals: [{
         engineId: "rules.primary",
@@ -388,9 +388,9 @@ function availableEngineIntelligence(overrides = {}) {
       riskMismatchStatus: "MATERIAL_RISK_MISMATCH",
       scoreDeltaBucket: "LARGE"
     },
-    engines: [rulesEngine(), mlEngine(), skippedEngine("velocity.primary", "VELOCITY"),
-      skippedEngine("device.primary", "DEVICE_RISK"), skippedEngine("merchant.primary", "MERCHANT_RISK"),
-      skippedEngine("graph.primary", "GRAPH_RISK")],
+    engines: [rulesEngine(), mlEngine(), notApplicableEngine("velocity.primary", "VELOCITY"),
+      notApplicableEngine("device.primary", "DEVICE_RISK"), notApplicableEngine("merchant.primary", "MERCHANT_RISK"),
+      notApplicableEngine("graph.primary", "GRAPH_RISK")],
     diagnosticSignals: [{
       engineId: "rules.primary",
       engineType: "RULES",
@@ -405,7 +405,7 @@ function availableEngineIntelligence(overrides = {}) {
   };
 }
 
-function skippedEngine(engineId: string, engineType: string) {
+function notApplicableEngine(engineId: string, engineType: string) {
   return {
     engineId,
     engineType,

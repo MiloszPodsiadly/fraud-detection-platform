@@ -16,11 +16,17 @@ import {
   isEngineIntelligenceResponseShape,
   isWithinEngineIntelligenceSerializedByteLimit,
   isEngineShape,
+  isPublicDiagnosticSignalShape,
+  isPublicEngineShape,
   hasRequiredRulesMlEngineSet,
   isModelIdentityShape,
   isWarningShape,
   safeString
 } from "./engineIntelligenceContractValidation.js";
+import {
+  publicEngineIntelligenceMutation,
+  readSharedEngineIntelligenceFixture
+} from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 
 describe("engineIntelligenceContractValidation", () => {
   it("measures the serialized payload limit in UTF-8 bytes", () => {
@@ -104,6 +110,57 @@ describe("engineIntelligenceContractValidation", () => {
 
   it("accepts the shared canonical six-engine golden fixture", () => {
     expect(isValidEngineIntelligence(sharedFixture("engine_intelligence_canonical_six_engine_golden.json"))).toBe(true);
+  });
+
+  it("keeps shared SKIPPED and public NOT_APPLICABLE vocabularies at their own boundaries", () => {
+    const shared = sharedFixture("engine_intelligence_canonical_six_engine_golden.json");
+    const publicResponse = apiResponseFromSharedFixture(shared);
+    const sharedVelocity = shared.engines[2];
+    const publicVelocity = publicResponse.engines[2];
+    const requiredRulesSkipped = {
+      ...shared.engines[0],
+      status: "SKIPPED",
+      riskLevel: null,
+      scoreBucket: "UNAVAILABLE",
+      reasonCodes: []
+    };
+
+    expect(isEngineShape(sharedVelocity)).toBe(true);
+    expect(isPublicEngineShape(publicVelocity)).toBe(true);
+    expect(isEngineShape(publicVelocity)).toBe(false);
+    expect(isPublicEngineShape(sharedVelocity)).toBe(false);
+    expect(isEngineShape(requiredRulesSkipped)).toBe(false);
+    expect(isPublicEngineShape({ ...publicVelocity, status: "FALLBACK_USED" })).toBe(false);
+    expect(isPublicEngineShape({ ...publicVelocity, reasonCodes: ["VELOCITY_FEATURES_UNAVAILABLE"] })).toBe(false);
+
+    const internalFallbackSignal = {
+      engineId: "velocity.primary",
+      engineType: "VELOCITY",
+      engineStatus: "FALLBACK_USED",
+      signalCategory: "OPERATIONAL_SIGNAL",
+      riskLevel: null,
+      scoreBucket: "UNAVAILABLE",
+      reasonCode: "VELOCITY_FEATURES_UNAVAILABLE"
+    };
+    expect(isDiagnosticSignalShape(internalFallbackSignal)).toBe(true);
+    expect(isPublicDiagnosticSignalShape(internalFallbackSignal)).toBe(false);
+  });
+
+  it("rejects every shared public boundary mutation through the response shape validator", () => {
+    const corpus = readSharedEngineIntelligenceFixture<{
+      expectedCaseCount: number;
+      cases: Array<{ caseId: string; operations: readonly import("../test-utils/engineIntelligenceBoundaryFixtures.js").SharedMutationOperation[] }>;
+    }>("engine_intelligence_public_boundary_cases.json");
+    expect(corpus.cases).toHaveLength(corpus.expectedCaseCount);
+
+    let rejected = 0;
+    for (const mutationCase of corpus.cases) {
+      const response = publicEngineIntelligenceMutation(mutationCase);
+      expect(isEngineIntelligenceResponseShape(response), mutationCase.caseId).toBe(false);
+      rejected++;
+    }
+    expect(rejected).toBe(corpus.expectedCaseCount);
+    expect(rejected).toBeGreaterThan(0);
   });
 
   it.each(sharedSemanticMatrixCases())("accepts shared semantic matrix case $caseId", (semanticCase) => {
@@ -244,6 +301,7 @@ describe("engineIntelligenceContractValidation", () => {
       for (const engineId of ENGINE_ORDER.slice(0, 4)) {
         const value = canonicalSixEngineResponse();
         const sourceEngine = engine(value, engineId);
+        Object.assign(sourceEngine, engineWithReasonCode(engineId, reasonCode));
         sourceEngine.reasonCodes = [reasonCode];
         value.diagnosticSignals = [diagnosticSignal(sourceEngine, reasonCode)];
 
@@ -451,7 +509,7 @@ function apiResponseFromSharedFixture(summary) {
     if (engine.status === "SKIPPED") engine.status = "NOT_APPLICABLE";
   }
   for (const engine of response.engines) {
-    if (engine.status === "NOT_APPLICABLE" && engine.engineId !== "device.primary") engine.reasonCodes = [];
+    if (engine.status === "NOT_APPLICABLE") engine.reasonCodes = [];
   }
   response.status = deriveEngineIntelligenceResponseStatus(response.engines, response.warnings);
   return response;
@@ -583,7 +641,22 @@ function diagnosticSignal(sourceEngine, reasonCode) {
 
 function engineWithReasonCode(engineId, reasonCode) {
   const value = canonicalSixEngineResponse();
-  const sourceEngine = engine(value, engineId);
+  const sourceEngine = structuredClone(engine(value, engineId));
+  if (engineId === "device.primary") {
+    sourceEngine.status = "DEGRADED";
+    sourceEngine.riskLevel = null;
+    sourceEngine.scoreBucket = "UNAVAILABLE";
+    delete sourceEngine.modelIdentity;
+  } else {
+    sourceEngine.status = "AVAILABLE";
+    sourceEngine.riskLevel = "HIGH";
+    sourceEngine.scoreBucket = "HIGH";
+    if (engineId === "ml.python.primary") {
+      sourceEngine.modelIdentity = canonicalModelIdentity();
+    } else {
+      delete sourceEngine.modelIdentity;
+    }
+  }
   sourceEngine.reasonCodes = [reasonCode];
   return sourceEngine;
 }

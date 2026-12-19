@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import {
+  publicEngineIntelligenceMutation,
+  publicEngineIntelligenceFixture,
+  readSharedEngineIntelligenceFixture,
+  type SharedMutationCase
+} from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { validateTransactionRiskIntelligenceDetail } from "./transactionRiskIntelligenceValidation.js";
@@ -187,6 +193,25 @@ describe("transactionRiskIntelligenceValidation", () => {
     expect(result.detail.engineIntelligence.engines.map((engine) => engine.engineId)).toEqual([
       "rules.primary", "ml.python.primary", "velocity.primary", "device.primary", "merchant.primary", "graph.primary"
     ]);
+  });
+
+  it("rejects every shared public boundary mutation in embedded transaction detail", () => {
+    const corpus = readSharedEngineIntelligenceFixture<{
+      expectedCaseCount: number;
+      cases: SharedMutationCase[];
+    }>("engine_intelligence_public_boundary_cases.json");
+    expect(corpus.cases).toHaveLength(corpus.expectedCaseCount);
+
+    let rejected = 0;
+    for (const mutationCase of corpus.cases) {
+      const result = validateTransactionRiskIntelligenceDetail(detail({
+        engineIntelligence: publicEngineIntelligenceMutation(mutationCase)
+      }));
+      expect(result.valid, mutationCase.caseId).toBe(false);
+      rejected++;
+    }
+    expect(rejected).toBe(corpus.expectedCaseCount);
+    expect(rejected).toBeGreaterThan(0);
   });
 
   it("accepts Device Risk as a bounded operational diagnostic in its canonical slot", () => {
@@ -876,21 +901,15 @@ function mlEngine(overrides = {}) {
 }
 
 function goldenEngineIntelligence() {
-  return JSON.parse(readFileSync(resolve(
-    process.cwd(),
-    "../common-events/src/test/resources/fixtures/engine-intelligence/engine_intelligence_canonical_six_engine_golden.json"
-  ), "utf8"));
+  return publicEngineIntelligenceFixture("engine_intelligence_canonical_six_engine_golden.json");
 }
 
 function candidateDiagnosticEngineIntelligence() {
-  return JSON.parse(readFileSync(resolve(
-    process.cwd(),
-    "../common-events/src/test/resources/fixtures/engine-intelligence/engine_intelligence_candidate_diagnostics_golden.json"
-  ), "utf8"));
+  return publicEngineIntelligenceFixture("engine_intelligence_candidate_diagnostics_golden.json");
 }
 
 function notEvaluatedEngine(engineId, engineType) {
-  return { engineId, engineType, status: "SKIPPED", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: [] };
+  return { engineId, engineType, status: "NOT_APPLICABLE", riskLevel: null, scoreBucket: "UNAVAILABLE", reasonCodes: [] };
 }
 
 function sharedInvalidEngineIntelligenceCases() {

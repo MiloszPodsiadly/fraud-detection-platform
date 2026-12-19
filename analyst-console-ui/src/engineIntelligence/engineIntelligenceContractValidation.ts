@@ -29,14 +29,27 @@ export const RISK_MISMATCH_STATUSES = new Set([
 export const SCORE_DELTA_BUCKETS = new Set(["NONE", "SMALL", "MEDIUM", "LARGE", "UNAVAILABLE"]);
 export const ENGINE_TYPES = new Set(["RULES", "ML_MODEL", "VELOCITY", "DEVICE_RISK", "MERCHANT_RISK", "GRAPH_RISK"]);
 export const ENGINE_STATUSES = new Set([
-  "AVAILABLE", "UNAVAILABLE", "TIMEOUT", "DEGRADED", "FALLBACK_USED", "SKIPPED", "NOT_APPLICABLE"
+  "AVAILABLE", "UNAVAILABLE", "TIMEOUT", "DEGRADED", "FALLBACK_USED", "SKIPPED"
+]);
+export const PUBLIC_ENGINE_STATUSES = new Set([
+  "AVAILABLE", "UNAVAILABLE", "TIMEOUT", "DEGRADED", "NOT_APPLICABLE"
 ]);
 export const RISK_LEVELS = new Set(["LOW", "MEDIUM", "HIGH", "CRITICAL"]);
 export const SCORE_BUCKETS = new Set(["NONE", "LOW", "MEDIUM", "HIGH", "VERY_HIGH", "UNAVAILABLE"]);
 export const SIGNAL_CATEGORIES = new Set(["FRAUD_SIGNAL", "OPERATIONAL_SIGNAL", "DIAGNOSTIC_SIGNAL"]);
 export const RESPONSE_STATUSES = new Set(["AVAILABLE", "ABSENT", "UNAVAILABLE", "DEGRADED"]);
-const ENGINE_RESULT_REQUIRED_KEYS = Object.freeze(["engineId", "engineType", "status", "scoreBucket", "reasonCodes"]);
-const ENGINE_RESULT_ALLOWED_KEYS = Object.freeze([...ENGINE_RESULT_REQUIRED_KEYS, "riskLevel", "modelIdentity"]);
+const ENGINE_RESULT_REQUIRED_KEYS = Object.freeze(["engineId", "engineType", "status", "riskLevel", "scoreBucket", "reasonCodes"]);
+const ENGINE_RESULT_ALLOWED_KEYS = Object.freeze([...ENGINE_RESULT_REQUIRED_KEYS, "modelIdentity"]);
+const DIAGNOSTIC_SIGNAL_REQUIRED_KEYS = Object.freeze([
+  "engineId", "engineType", "engineStatus", "signalCategory", "riskLevel", "scoreBucket", "reasonCode"
+]);
+const INTERNAL_DIAGNOSTIC_SIGNAL_STATUSES = new Set([
+  "AVAILABLE", "UNAVAILABLE", "TIMEOUT", "DEGRADED", "FALLBACK_USED"
+]);
+const PUBLIC_DIAGNOSTIC_SIGNAL_STATUSES = new Set([
+  "AVAILABLE", "UNAVAILABLE", "TIMEOUT", "DEGRADED"
+]);
+const REQUIRED_ENGINE_IDS = new Set(["rules.primary", "ml.python.primary"]);
 const MODEL_IDENTITY_KEYS = Object.freeze(["modelName", "modelVersion", "featureContractVersion"]);
 const ML_MODEL_IDENTITY_PART_PATTERN = /^[A-Za-z0-9._-]+$/;
 
@@ -238,11 +251,11 @@ export function isEngineIntelligenceResponseShape(value: unknown): boolean {
     && isComparisonShape(value.comparison)
     && isBoundedArray(value.engines, MAX_ENGINE_INTELLIGENCE_ENGINES)
     && value.engines.length === MAX_ENGINE_INTELLIGENCE_ENGINES
-    && value.engines.every((engine) => isEngineShape(engine))
+    && value.engines.every((engine) => isPublicEngineShape(engine))
     && hasRequiredRulesMlEngineSet(value.engines)
     && isComparisonCoherent(value.comparison, value.engines)
     && isBoundedArray(value.diagnosticSignals, MAX_ENGINE_INTELLIGENCE_DIAGNOSTIC_SIGNALS)
-    && value.diagnosticSignals.every((signal) => isDiagnosticSignalShape(signal))
+    && value.diagnosticSignals.every((signal) => isPublicDiagnosticSignalShape(signal))
     && areDiagnosticSignalsCoherent(value.diagnosticSignals, value.engines)
     && isBoundedArray(value.warnings, MAX_ENGINE_INTELLIGENCE_WARNINGS)
     && value.warnings.every((warning) => isWarningShape(warning))
@@ -251,6 +264,19 @@ export function isEngineIntelligenceResponseShape(value: unknown): boolean {
 
 /** @param {unknown} engine @returns {engine is import("./engineIntelligenceContractTypes.js").EngineResult} */
 export function isEngineShape(engine: unknown): engine is EngineResult {
+  return isEngineShapeForStatuses(engine, ENGINE_STATUSES, "SKIPPED");
+}
+
+/** Validates the engine status vocabulary emitted by both public EI endpoints. */
+export function isPublicEngineShape(engine: unknown): engine is EngineResult {
+  return isEngineShapeForStatuses(engine, PUBLIC_ENGINE_STATUSES, "NOT_APPLICABLE");
+}
+
+function isEngineShapeForStatuses(
+  engine: unknown,
+  allowedStatuses: ReadonlySet<string>,
+  notEvaluatedStatus: "SKIPPED" | "NOT_APPLICABLE"
+): engine is EngineResult {
   if (!isPlainObject(engine)
       || !hasRequiredKeys(engine, ENGINE_RESULT_REQUIRED_KEYS)
       || !hasOnlyKnownKeys(engine, ENGINE_RESULT_ALLOWED_KEYS)
@@ -263,15 +289,31 @@ export function isEngineShape(engine: unknown): engine is EngineResult {
   return safeString(engineId, MAX_PUBLIC_STRING_LENGTH)
     && oneOf(engine.engineType, ENGINE_TYPES)
     && isExpectedEngineType(engineId, engine.engineType)
-    && oneOf(status, ENGINE_STATUSES)
+    && oneOf(status, allowedStatuses)
     && optionalOneOf(riskLevel, RISK_LEVELS)
     && oneOf(scoreBucket, SCORE_BUCKETS)
     && safeStringArray(reasonCodes, MAX_ENGINE_INTELLIGENCE_REASON_CODES, MAX_PUBLIC_STRING_LENGTH)
     && reasonCodes.every((reasonCode) => isAllowedReasonCode(engineId, reasonCode))
+    && (!REQUIRED_ENGINE_IDS.has(engineId) || status !== notEvaluatedStatus)
+    && (status !== notEvaluatedStatus || isEmptyNotEvaluatedEngine(
+      engine, riskLevel as string | null | undefined, scoreBucket, reasonCodes
+    ))
     && isEngineModelIdentityConsistent(engine as unknown as EngineResult)
     && isEngineResultOperationallyConsistent(status, scoreBucket, riskLevel as string | null | undefined)
     && isDeviceEngineOperationallyConsistent(engine as unknown as EngineResult)
     && isCandidateEngineOperationallyConsistent(engine);
+}
+
+function isEmptyNotEvaluatedEngine(
+  engine: Record<string, unknown>,
+  riskLevel: string | null | undefined,
+  scoreBucket: unknown,
+  reasonCodes: readonly string[]
+): boolean {
+  return scoreBucket === "UNAVAILABLE"
+    && (riskLevel === null || riskLevel === undefined)
+    && reasonCodes.length === 0
+    && !Object.prototype.hasOwnProperty.call(engine, "modelIdentity");
 }
 
 export function isModelIdentityShape(identity: unknown): boolean {
@@ -291,13 +333,25 @@ export function validateMlModelIdentityPart(value: unknown, maxLength: number): 
 
 /** @param {unknown} signal @returns {signal is import("./engineIntelligenceContractTypes.js").EngineDiagnosticSignal} */
 export function isDiagnosticSignalShape(signal: unknown): signal is EngineDiagnosticSignal {
+  return isDiagnosticSignalShapeForStatuses(signal, INTERNAL_DIAGNOSTIC_SIGNAL_STATUSES);
+}
+
+/** Validates the public endpoint's signal status vocabulary. Not-evaluated engines emit no signal. */
+export function isPublicDiagnosticSignalShape(signal: unknown): signal is EngineDiagnosticSignal {
+  return isDiagnosticSignalShapeForStatuses(signal, PUBLIC_DIAGNOSTIC_SIGNAL_STATUSES);
+}
+
+function isDiagnosticSignalShapeForStatuses(
+  signal: unknown,
+  allowedStatuses: ReadonlySet<string>
+): signal is EngineDiagnosticSignal {
   return isPlainObject(signal)
-    && hasRequiredKeys(signal, ["engineId", "engineType", "engineStatus", "signalCategory", "scoreBucket", "reasonCode"])
+    && hasRequiredKeys(signal, DIAGNOSTIC_SIGNAL_REQUIRED_KEYS)
     && hasOnlyKnownKeys(signal, ["engineId", "engineType", "engineStatus", "signalCategory", "riskLevel", "scoreBucket", "reasonCode"])
     && safeString(signal.engineId, MAX_PUBLIC_STRING_LENGTH)
     && oneOf(signal.engineType, ENGINE_TYPES)
     && isExpectedEngineType(signal.engineId, signal.engineType)
-    && oneOf(signal.engineStatus, ENGINE_STATUSES)
+    && oneOf(signal.engineStatus, allowedStatuses)
     && oneOf(signal.signalCategory, SIGNAL_CATEGORIES)
     && optionalOneOf(signal.riskLevel, RISK_LEVELS)
     && oneOf(signal.scoreBucket, SCORE_BUCKETS)
@@ -382,6 +436,9 @@ export function areDiagnosticSignalsCoherent(
   return signals.every((signal) => {
     const engine = byEngineId.get(signal.engineId);
     if (!engine || signal.engineType !== engine.engineType || signal.engineStatus !== engine.status) {
+      return false;
+    }
+    if (engine.status === "SKIPPED" || engine.status === "NOT_APPLICABLE") {
       return false;
     }
     if (isUncalibratedCandidateEngine(engine.engineId)) {
@@ -553,7 +610,7 @@ function isUncalibratedCandidateEngine(engineId: unknown): boolean {
 }
 
 function isOptionalDiagnosticAvailable(engine: EngineResult | undefined): boolean {
-  return !engine || engine.status === "AVAILABLE" || engine.status === "NOT_APPLICABLE" || engine.status === "SKIPPED";
+  return !engine || engine.status === "AVAILABLE" || engine.status === "NOT_APPLICABLE";
 }
 
 function isDeviceEngineOperationallyConsistent(engine: EngineResult): boolean {

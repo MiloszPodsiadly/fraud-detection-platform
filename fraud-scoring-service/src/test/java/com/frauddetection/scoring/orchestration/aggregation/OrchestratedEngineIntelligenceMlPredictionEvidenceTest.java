@@ -4,19 +4,36 @@ import com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissio
 import com.frauddetection.common.events.intelligence.MlModelIdentity;
 
 import com.frauddetection.common.events.engine.FraudEngineConfidence;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineResult;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
+import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.events.recommendation.AnalystRecommendationStatus;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.scoring.orchestration.FraudScoringOrchestrationResult;
 import com.frauddetection.scoring.orchestration.FraudScoringOrchestrationStatus;
 import com.frauddetection.scoring.orchestration.FraudScoringOrchestrator;
+import com.frauddetection.common.testsupport.fixture.TransactionFixtures;
+import com.frauddetection.scoring.config.ScoringMode;
+import com.frauddetection.scoring.config.ScoringProperties;
+import com.frauddetection.scoring.domain.FraudScoreResult;
+import com.frauddetection.scoring.domain.FraudScoringRequest;
+import com.frauddetection.scoring.mapper.TransactionScoredEventMapper;
+import com.frauddetection.scoring.messaging.TransactionScoredEventPublisher;
+import com.frauddetection.scoring.observability.ScoringMetrics;
+import com.frauddetection.scoring.service.AnalystRecommendationService;
+import com.frauddetection.scoring.service.FraudScoringEngine;
+import com.frauddetection.scoring.service.TransactionFraudScoringService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.List;
+import java.util.Map;
 
 import static com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEmissionTestSupport.pipeline;
 import static com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEmissionTestSupport.request;
@@ -109,7 +126,7 @@ class OrchestratedEngineIntelligenceMlPredictionEvidenceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = FraudEngineStatus.class, names = "AVAILABLE", mode = EnumSource.Mode.EXCLUDE)
+    @EnumSource(value = FraudEngineStatus.class, names = {"AVAILABLE", "SKIPPED"}, mode = EnumSource.Mode.EXCLUDE)
     void nonAvailableMlKeepsPublicSummaryWithoutManufacturingPredictionEvidence(FraudEngineStatus status) {
         FraudScoringOrchestrator orchestrator = mock(FraudScoringOrchestrator.class);
         when(orchestrator.evaluate(any())).thenReturn(AggregationTestSupport.orchestration(
@@ -129,14 +146,91 @@ class OrchestratedEngineIntelligenceMlPredictionEvidenceTest {
                 new PublicEngineIntelligenceMapper()
         )).emitIfEnabled(request()).enrichment().orElseThrow();
 
-        assertThat(enrichment.engineIntelligenceSummary()).isNotNull();
+        assertThat(enrichment.engineIntelligenceSummary().engines())
+                .hasSize(FraudEngineIdentityContract.MAX_ENGINE_INTELLIGENCE_ENGINES)
+                .extracting(engine -> engine.engineId())
+                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
+        assertThat(enrichment.engineIntelligenceSummary().engines())
+                .filteredOn(engine -> "ml.python.primary".equals(engine.engineId()))
+                .singleElement()
+                .satisfies(engine -> {
+                    assertThat(engine.status()).isEqualTo(status);
+                    assertThat(engine.riskLevel()).isNull();
+                    assertThat(engine.scoreBucket()).isEqualTo(
+                            com.frauddetection.common.events.intelligence.EngineIntelligenceScoreBucket.UNAVAILABLE
+                    );
+                    assertThat(engine.modelIdentity()).isNull();
+                });
         assertThat(enrichment.mlPredictionEvidence()).isEmpty();
         MlPredictionEvidenceOmissionReason expectedReason = switch (status) {
-            case UNAVAILABLE, TIMEOUT, SKIPPED -> MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE;
+            case UNAVAILABLE, TIMEOUT -> MlPredictionEvidenceOmissionReason.ML_ENGINE_UNAVAILABLE;
             case DEGRADED, FALLBACK_USED -> MlPredictionEvidenceOmissionReason.PREDICTION_NOT_ACCEPTED;
-            case AVAILABLE -> throw new IllegalArgumentException("AVAILABLE is excluded by the parameter source");
+            case AVAILABLE, SKIPPED -> throw new IllegalArgumentException(
+                    "AVAILABLE and SKIPPED are covered by separate test paths"
+            );
         };
         assertThat(enrichment.mlPredictionEvidenceOmissionReason()).contains(expectedReason);
+    }
+
+    @Test
+    void registeredSkippedMlOmitsDiagnosticsAndPublishesOneUnchangedScoredEvent() {
+        FraudScoringOrchestrator orchestrator = mock(FraudScoringOrchestrator.class);
+        when(orchestrator.evaluate(any())).thenReturn(AggregationTestSupport.orchestration(
+                AggregationTestSupport.available("rules.primary", 0.2d, RiskLevel.LOW, "HIGH_VELOCITY"),
+                AggregationTestSupport.unavailable(
+                        "ml.python.primary",
+                        FraudEngineStatus.SKIPPED,
+                        "ENGINE_NOT_EVALUATED"
+                )
+        ));
+
+        var input = TransactionFixtures.enrichedTransaction().build();
+        var request = FraudScoringRequest.from(input);
+        FraudScoreResult expectedScore = new FraudScoreResult(
+                0.91d,
+                RiskLevel.CRITICAL,
+                "RULE_BASED",
+                "rule-based-engine",
+                "v1",
+                "2026-05-31.feature-contract.v1",
+                AggregationTestSupport.GENERATED_AT,
+                List.of("HIGH_VELOCITY"),
+                Map.of("finalScore", 0.91d),
+                Map.of("transactionAmount", 100.0d),
+                Map.of("explanationType", "WEIGHTED_REASON_CODES"),
+                true
+        );
+        FraudScoringEngine scoringEngine = mock(FraudScoringEngine.class);
+        when(scoringEngine.score(request)).thenReturn(expectedScore);
+        TransactionScoredEventPublisher publisher = mock(TransactionScoredEventPublisher.class);
+        var scoringService = new TransactionFraudScoringService(
+                scoringEngine,
+                new TransactionScoredEventMapper(),
+                publisher,
+                new ScoringProperties(0.75d, 0.90d, ScoringMode.RULE_BASED),
+                new ScoringMetrics(new SimpleMeterRegistry()),
+                service(true, pipeline(
+                        orchestrator,
+                        new FraudEngineAggregationService(FraudEngineAggregationPolicy.defaultInternalPolicy()),
+                        new PublicEngineIntelligenceMapper()
+                )),
+                new AnalystRecommendationService()
+        );
+
+        scoringService.score(input);
+
+        ArgumentCaptor<TransactionScoredEvent> eventCaptor = ArgumentCaptor.forClass(TransactionScoredEvent.class);
+        verify(publisher, times(1)).publish(eventCaptor.capture());
+        verify(scoringEngine, times(1)).score(request);
+        verify(orchestrator, times(1)).evaluate(any());
+        TransactionScoredEvent event = eventCaptor.getValue();
+        assertThat(event.engineIntelligence()).isNull();
+        assertThat(event.mlPredictionEvidence()).isNull();
+        assertThat(event.mlPredictionEvidenceOmissionReason())
+                .isEqualTo(MlPredictionEvidenceOmissionReason.DIAGNOSTIC_ENRICHMENT_UNAVAILABLE);
+        assertThat(event.analystRecommendation().status()).isEqualTo(AnalystRecommendationStatus.UNAVAILABLE);
+        assertThat(event.fraudScore()).isEqualTo(expectedScore.fraudScore());
+        assertThat(event.riskLevel()).isEqualTo(expectedScore.riskLevel());
     }
 
     @Test

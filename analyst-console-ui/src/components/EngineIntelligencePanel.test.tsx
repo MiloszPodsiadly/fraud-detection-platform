@@ -2,6 +2,13 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createAlertsApiClient } from "../api/alertsApi.js";
+import { createDemoAuthProvider } from "../auth/authProvider.js";
+import {
+  publicEngineIntelligenceApiPayload,
+  readSharedEngineIntelligenceFixture,
+  type SharedMutationCase
+} from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 import { EngineIntelligencePanel } from "./EngineIntelligencePanel.jsx";
 
 describe("EngineIntelligencePanel", () => {
@@ -36,6 +43,28 @@ describe("EngineIntelligencePanel", () => {
 
     expect(await screen.findByText("Engine intelligence is temporarily unavailable.")).toBeInTheDocument();
     expect(screen.queryByText(/raw failure|token|stacktrace|secret/i)).not.toBeInTheDocument();
+  });
+
+  it("renders an unavailable state without engine or model details for an invalid dedicated API response", async () => {
+    const corpus = readSharedEngineIntelligenceFixture<{
+      cases: SharedMutationCase[];
+    }>("engine_intelligence_public_boundary_cases.json");
+    const mutationCase = corpus.cases.find((candidate) => candidate.caseId === "public-engine-status-skipped");
+    expect(mutationCase).toBeDefined();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(
+      publicEngineIntelligenceApiPayload(mutationCase as SharedMutationCase, "txn-1")
+    ), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    }));
+    const apiClient = createAlertsApiClient({ session: null, authProvider: createDemoAuthProvider() });
+
+    render(<EngineIntelligencePanel transactionId="txn-1" getEngineIntelligence={apiClient.getEngineIntelligence} />);
+
+    expect(await screen.findByText("Engine intelligence is temporarily unavailable.")).toBeInTheDocument();
+    const panel = screen.getByTestId("engine-intelligence-panel");
+    expect(panel).not.toHaveTextContent(/velocity\.primary|python-logistic-fraud-model|synthetic-version|NOT_APPLICABLE/);
+    expect(within(panel).queryByRole("article")).not.toBeInTheDocument();
   });
 
   it("rendersUnauthorizedAndNotFoundStates", async () => {

@@ -5598,13 +5598,36 @@ components:
               properties:
                 status:
                   type: string
-                  enum: [UNAVAILABLE, TIMEOUT, DEGRADED, NOT_APPLICABLE]
+                  enum: [UNAVAILABLE, TIMEOUT, DEGRADED]
                 riskLevel:
                   nullable: true
                   enum: [null]
                 scoreBucket:
                   type: string
                   enum: [UNAVAILABLE]
+            - allOf:
+                - oneOf:
+                    - $ref: "#/components/schemas/VelocityEngineIdentity"
+                    - $ref: "#/components/schemas/DeviceEngineIdentity"
+                    - $ref: "#/components/schemas/MerchantEngineIdentity"
+                    - $ref: "#/components/schemas/GraphEngineIdentity"
+                - type: object
+                  additionalProperties: true
+                  required: [status, riskLevel, scoreBucket, reasonCodes]
+                  properties:
+                    status:
+                      type: string
+                      enum: [NOT_APPLICABLE]
+                    riskLevel:
+                      nullable: true
+                      enum: [null]
+                    scoreBucket:
+                      type: string
+                      enum: [UNAVAILABLE]
+                    reasonCodes:
+                      maxItems: 0
+                  not:
+                    required: [modelIdentity]
         - oneOf:
             - type: object
               required: [engineId, engineType, status, modelIdentity]
@@ -5632,7 +5655,7 @@ components:
                           properties:
                             status:
                               type: string
-                              enum: [UNAVAILABLE, TIMEOUT, DEGRADED, NOT_APPLICABLE]
+                              enum: [UNAVAILABLE, TIMEOUT, DEGRADED]
                             riskLevel:
                               type: string
                               nullable: true
@@ -5641,13 +5664,21 @@ components:
                               type: string
                               enum: [UNAVAILABLE]
                     - allOf:
+                        - $ref: "#/components/schemas/DeviceEngineIdentity"
+                        - type: object
+                          required: [status]
+                          properties:
+                            status:
+                              type: string
+                              enum: [NOT_APPLICABLE]
+                    - allOf:
                         - $ref: "#/components/schemas/MlEngineIdentity"
                         - type: object
                           required: [status]
                           properties:
                             status:
                               type: string
-                              enum: [UNAVAILABLE, TIMEOUT, DEGRADED, NOT_APPLICABLE]
+                              enum: [UNAVAILABLE, TIMEOUT, DEGRADED]
                     - $ref: "#/components/schemas/MerchantEngineIdentity"
                     - $ref: "#/components/schemas/GraphEngineIdentity"
         - oneOf:
@@ -5869,7 +5900,7 @@ components:
               properties:
                 engineStatus:
                   type: string
-                  enum: [AVAILABLE, UNAVAILABLE, TIMEOUT, DEGRADED, NOT_APPLICABLE]
+                  enum: [AVAILABLE, UNAVAILABLE, TIMEOUT, DEGRADED]
                 signalCategory:
                   type: string
                   enum: [OPERATIONAL_SIGNAL]
@@ -5975,7 +6006,7 @@ components:
           enum: [RULES, ML_MODEL, VELOCITY, DEVICE_RISK, MERCHANT_RISK, GRAPH_RISK]
         engineStatus:
           type: string
-          enum: [AVAILABLE, UNAVAILABLE, TIMEOUT, DEGRADED, NOT_APPLICABLE]
+          enum: [AVAILABLE, UNAVAILABLE, TIMEOUT, DEGRADED]
         signalCategory:
           type: string
           enum: [FRAUD_SIGNAL, OPERATIONAL_SIGNAL, DIAGNOSTIC_SIGNAL]

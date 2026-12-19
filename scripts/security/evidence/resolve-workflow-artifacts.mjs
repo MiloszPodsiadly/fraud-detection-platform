@@ -38,6 +38,14 @@ export function artifactSelectorOutputLines(selectedArtifacts, manifestSha256) {
 
 const RETRY_OPTION_NAMES = new Set(['sleep', 'random', 'now', 'onRetry', 'fetchImpl', 'timeoutMs', 'totalBudgetMs']);
 const METADATA_PAGE_SIZE = 30;
+const MAX_INVENTORY_SNAPSHOT_PASSES = 3;
+
+class PaginationCountChangedError extends Error {
+  constructor(key, page, expectedCount, actualCount) {
+    super(`GitHub Actions ${key} total_count changed during pagination at page ${page} (expected ${expectedCount}, observed ${actualCount}).`);
+    this.name = 'PaginationCountChangedError';
+  }
+}
 
 function safeRetryOptions(options = {}) {
   return Object.fromEntries(Object.entries(options).filter(([key]) => RETRY_OPTION_NAMES.has(key)));
@@ -55,6 +63,18 @@ async function getJson(url, { token, retryOptions = {}, operation }) {
   try { value = JSON.parse(body); } catch { throw new Error('GitHub Actions metadata response was not valid JSON.'); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('GitHub Actions metadata response must be an object.');
   return value;
+}
+
+function cachedMetadataRequest({ token, retryOptions }) {
+  const cache = new Map();
+  return {
+    getJson: (url, operation) => {
+      if (!cache.has(url)) {
+        cache.set(url, getJson(url, { token, retryOptions: safeRetryOptions(retryOptions), operation }));
+      }
+      return cache.get(url);
+    },
+  };
 }
 
 function metadataOperation({ kind, runId, workflowAttempt, page, pageSize }) {
@@ -78,7 +98,9 @@ async function listAll(url, key, options, { kind, runId, workflowAttempt } = {})
       throw new Error(`GitHub Actions metadata has invalid ${key} pagination.`);
     }
     if (response[key].length > METADATA_PAGE_SIZE) throw new Error(`GitHub Actions ${key} page ${page} exceeded page size ${METADATA_PAGE_SIZE}.`);
-    if (expectedCount !== null && response.total_count !== expectedCount) throw new Error(`GitHub Actions ${key} changed during pagination.`);
+    if (expectedCount !== null && response.total_count !== expectedCount) {
+      throw new PaginationCountChangedError(key, page, expectedCount, response.total_count);
+    }
     expectedCount = response.total_count;
     const expectedPageLength = Math.min(METADATA_PAGE_SIZE, expectedCount - values.length);
     if (response[key].length !== expectedPageLength) {
@@ -97,15 +119,38 @@ async function listAll(url, key, options, { kind, runId, workflowAttempt } = {})
   return values;
 }
 
+async function listAllWithSnapshotRestart(url, key, createFreshRequest, metadata, { onInventoryRetry } = {}) {
+  let lastCountChange;
+  for (let pass = 1; pass <= MAX_INVENTORY_SNAPSHOT_PASSES; pass += 1) {
+    try {
+      // Each pass gets a new page cache and starts again at page 1. Partial IDs
+      // and pages from a moving snapshot are never mixed with the next pass.
+      return await listAll(url, key, createFreshRequest(), metadata);
+    } catch (error) {
+      if (!(error instanceof PaginationCountChangedError)) throw error;
+      lastCountChange = error;
+      if (pass === MAX_INVENTORY_SNAPSHOT_PASSES) {
+        throw new Error(
+          `GitHub Actions ${key} inventory remained unstable after ${MAX_INVENTORY_SNAPSHOT_PASSES} complete scans; ${error.message}`,
+          { cause: error },
+        );
+      }
+      onInventoryRetry?.({
+        inventory: key,
+        completedPass: pass,
+        nextPass: pass + 1,
+        maxPasses: MAX_INVENTORY_SNAPSHOT_PASSES,
+        error,
+      });
+    }
+  }
+  throw new Error(`GitHub Actions ${key} inventory could not be read: ${lastCountChange?.message ?? 'unknown pagination failure'}.`);
+}
+
 export async function fetchRunMetadata({ apiUrl, identity, token }, options = {}) {
   const root = `${apiUrl.replace(/\/$/, '')}/repos/${identity.repository}/actions/runs/${identity.runId}`;
-  const cache = new Map();
-  const request = {
-    getJson: (url, operation) => {
-      if (!cache.has(url)) cache.set(url, getJson(url, { token, retryOptions: safeRetryOptions(options), operation }));
-      return cache.get(url);
-    },
-  };
+  const createRequest = () => cachedMetadataRequest({ token, retryOptions: options });
+  const request = createRequest();
   const run = await request.getJson(root, metadataOperation({ kind: 'workflow run identity', runId: identity.runId }));
   const authenticatedWorkflowRun = validateAuthenticatedWorkflowRun(run, identity);
   if (!Number.isSafeInteger(run.workflow_id) || run.workflow_id <= 0 || typeof run.name !== 'string' || run.name.length === 0
@@ -175,14 +220,14 @@ export async function fetchRunMetadata({ apiUrl, identity, token }, options = {}
       conclusion: metadata.conclusion ?? null,
     });
   }
-  const artifacts = await listAll(`${root}/artifacts`, 'artifacts', request, {
+  const artifacts = await listAllWithSnapshotRestart(`${root}/artifacts`, 'artifacts', createRequest, {
     kind: 'artifact metadata', runId: identity.runId,
-  });
+  }, options);
   const jobsByAttempt = [];
   for (let attempt = 1; attempt <= identity.aggregationAttempt; attempt += 1) {
-    const jobs = await listAll(`${root}/attempts/${attempt}/jobs`, 'jobs', request, {
+    const jobs = await listAllWithSnapshotRestart(`${root}/attempts/${attempt}/jobs`, 'jobs', createRequest, {
       kind: 'job metadata', runId: identity.runId, workflowAttempt: attempt,
-    });
+    }, options);
     jobsByAttempt.push({ attempt, jobs });
   }
   return { run, authenticatedWorkflowRun, workflowAttempts: attempts, mergeCommitParents, artifacts, jobsByAttempt };
@@ -219,6 +264,8 @@ async function main() {
     token: process.env.GITHUB_TOKEN,
   }, { onRetry: ({ operation, status, attempt, waitMs, remainingMs }) => {
     console.warn(`${operation} status=${status ?? 'transport'} retry=${attempt} waitMs=${waitMs} remainingMs=${remainingMs}.`);
+  }, onInventoryRetry: ({ inventory, completedPass, nextPass, maxPasses, error }) => {
+    console.warn(`${error.message} Restarting the complete ${inventory} inventory from page 1 (scan ${nextPass}/${maxPasses} after ${completedPass} failed scan).`);
   } });
   const manifest = {
     schemaVersion: 2,

@@ -97,6 +97,7 @@ class ProducerEngineIntelligenceKafkaTransportTest {
         corpus.path("canonicalSummaryCases").forEach(cases::add);
         assertThat(cases).hasSize(2);
 
+        int exercisedCases = 0;
         for (JsonNode fixtureCase : cases) {
             Path fixturePath = corpusPath.getParent().resolve(fixtureCase.path("fixture").asString());
             EngineIntelligenceSummary summary = objectMapper.readValue(
@@ -132,7 +133,9 @@ class ProducerEngineIntelligenceKafkaTransportTest {
             assertThat(decoded.riskLevel()).isEqualTo(event.riskLevel());
             assertThat(decoded.alertRecommended()).isEqualTo(event.alertRecommended());
             assertThat(decoded.reasonCodes()).isEqualTo(event.reasonCodes());
+            exercisedCases++;
         }
+        assertThat(exercisedCases).isEqualTo(cases.size()).isPositive();
     }
 
     private void assertCanonicalScoringFieldsRemain(TransactionScoredEvent baseline, TransactionScoredEvent observed) {

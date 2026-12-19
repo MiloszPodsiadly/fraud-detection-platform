@@ -86,6 +86,9 @@ public final class EngineIntelligenceEngineResult {
             if (!reasonCodes.isEmpty() || modelIdentity != null) {
                 throw new IllegalArgumentException("ENGINE_INTELLIGENCE_SKIPPED_ENGINE_HAS_OBSERVATIONS");
             }
+            if (FraudEngineIdentityContract.isRequiredRuntimeEngineId(engineId)) {
+                throw new IllegalArgumentException("ENGINE_INTELLIGENCE_REQUIRED_ENGINE_SKIPPED");
+            }
             return;
         }
         if (isUncalibratedCandidate(engineId)) {

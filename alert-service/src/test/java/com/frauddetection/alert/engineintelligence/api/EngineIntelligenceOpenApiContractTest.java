@@ -157,6 +157,14 @@ class EngineIntelligenceOpenApiContractTest {
     @Test
     void openApiScoredTransactionEngineIntelligenceHasExplicitAbsenceAndDegradationStatuses() throws Exception {
         String schema = publicEngineIntelligenceSchema();
+        String engineSchema = schema.substring(
+                schema.indexOf("EngineIntelligenceEngineResponse:"),
+                schema.indexOf("EngineIntelligenceDiagnosticSignalResponse:")
+        );
+        String signalSchema = schema.substring(
+                schema.indexOf("EngineIntelligenceDiagnosticSignalResponse:"),
+                schema.indexOf("EngineIntelligenceWarningResponse:")
+        );
 
         assertThat(schema).contains(
                 "EngineIntelligenceResponse:",
@@ -180,6 +188,12 @@ class EngineIntelligenceOpenApiContractTest {
                 "EngineIntelligenceWarningResponse:"
         ).contains("16,384 serialized bytes", "DEVICE_RISK",
                 "MERCHANT_RISK", "GRAPH_RISK", "merchant.primary", "graph.primary");
+        assertThat(engineSchema)
+                .contains("enum: [UNAVAILABLE, TIMEOUT, DEGRADED]", "enum: [NOT_APPLICABLE]", "maxItems: 0")
+                .doesNotContain("enum: [UNAVAILABLE, TIMEOUT, DEGRADED, NOT_APPLICABLE]");
+        assertThat(signalSchema)
+                .contains("enum: [AVAILABLE, UNAVAILABLE, TIMEOUT, DEGRADED]")
+                .doesNotContain("NOT_APPLICABLE", "FALLBACK_USED", "SKIPPED");
         assertThat(schema).doesNotContain("contractVersion", "ContractVersion 2", "ContractVersion 3");
     }
 

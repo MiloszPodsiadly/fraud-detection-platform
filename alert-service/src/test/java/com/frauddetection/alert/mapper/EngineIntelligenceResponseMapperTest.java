@@ -209,31 +209,23 @@ class EngineIntelligenceResponseMapperTest {
     }
 
     @Test
-    void requiredRulesSkippedMapsToNotApplicableAndDegradesTopLevelStatus() {
-        EngineIntelligenceResponse skipped = mapper.toResponse(readModel(
+    void requiredRulesSkippedIsRejectedBeforePublicResponseMapping() {
+        assertThatThrownBy(() -> readModel(
                 FraudEngineStatus.SKIPPED,
                 FraudEngineStatus.AVAILABLE,
                 EngineIntelligenceAgreementStatus.REQUIRED_ENGINE_NOT_COMPARABLE,
                 List.of()
-        ));
-
-        assertThat(skipped.status()).isEqualTo(EngineIntelligenceResponseStatus.DEGRADED);
-        assertThat(skipped.engines()).extracting("status")
-                .contains(EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE);
+        )).hasMessage("ENGINE_INTELLIGENCE_REQUIRED_ENGINE_SKIPPED");
     }
 
     @Test
-    void requiredMlSkippedDegradesTopLevelStatus() {
-        EngineIntelligenceResponse skipped = mapper.toResponse(readModel(
+    void requiredMlSkippedIsRejectedBeforePublicResponseMapping() {
+        assertThatThrownBy(() -> readModel(
                 FraudEngineStatus.AVAILABLE,
                 FraudEngineStatus.SKIPPED,
                 EngineIntelligenceAgreementStatus.PARTIAL,
                 List.of()
-        ));
-
-        assertThat(skipped.status()).isEqualTo(EngineIntelligenceResponseStatus.DEGRADED);
-        assertThat(skipped.engines()).extracting("status")
-                .contains(EngineIntelligenceEngineStatusResponse.NOT_APPLICABLE);
+        )).hasMessage("ENGINE_INTELLIGENCE_REQUIRED_ENGINE_SKIPPED");
     }
 
     @Test
@@ -322,7 +314,7 @@ class EngineIntelligenceResponseMapperTest {
                 .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary",
                         "merchant.primary", "graph.primary");
         assertThat(response.diagnosticSignals()).extracting("engineId")
-                .containsExactly("velocity.primary", "velocity.primary", "rules.primary", "ml.python.primary");
+                .isEmpty();
         assertThat(response.warnings()).isEmpty();
     }
 

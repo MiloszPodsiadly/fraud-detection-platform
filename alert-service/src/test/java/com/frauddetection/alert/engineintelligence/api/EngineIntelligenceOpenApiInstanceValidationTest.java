@@ -150,6 +150,34 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
     }
 
     @Test
+    void openApiAndEmbeddedDetailRejectEverySharedPublicBoundaryMutation() throws Exception {
+        Map<String, Object> corpus = objectMapper.readValue(
+                sharedEngineIntelligenceFixturePath("engine_intelligence_public_boundary_cases.json").toFile(),
+                new TypeReference<>() { }
+        );
+        List<Map<String, Object>> cases = list(corpus.get("cases"));
+        int expectedCaseCount = ((Number) corpus.get("expectedCaseCount")).intValue();
+        String baseFixture = corpus.get("baseFixture").toString();
+        assertThat(cases).hasSize(expectedCaseCount).isNotEmpty();
+
+        int rejectedPublicResponses = 0;
+        int rejectedEmbeddedDetails = 0;
+        for (Map<String, Object> mutationCase : cases) {
+            String caseId = mutationCase.get("caseId").toString();
+            Map<String, Object> response = publicBoundaryResponseCase(mutationCase, baseFixture);
+            assertThat(validate("EngineIntelligenceResponse", response)).as(caseId).isNotEmpty();
+            rejectedPublicResponses++;
+
+            Map<String, Object> detail = toMap(scoredTransactionDetail(canonicalResponse()));
+            detail.put("engineIntelligence", response);
+            assertThat(validate("ScoredTransactionDetailResponse", detail)).as(caseId).isNotEmpty();
+            rejectedEmbeddedDetails++;
+        }
+        assertThat(rejectedPublicResponses).isEqualTo(expectedCaseCount).isPositive();
+        assertThat(rejectedEmbeddedDetails).isEqualTo(expectedCaseCount).isPositive();
+    }
+
+    @Test
     void instanceValidationAcceptsOneCanonicalReadModelAndRejectsLegacyFields() {
         assertValid("EngineIntelligenceReadModel", canonicalReadModel());
         assertInvalid("EngineIntelligenceReadModel", mutate(canonicalReadModel(), instance -> instance.put("contractVersion", 2)));
@@ -354,6 +382,92 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
                 java.util.stream.Collectors.toMap(engine -> engine.get("engineId").toString(), engine -> engine,
                         (first, ignored) -> first, LinkedHashMap::new)), list(response.get("warnings"))));
         return response;
+    }
+
+    private Map<String, Object> publicBoundaryResponseCase(Map<String, Object> mutationCase, String baseFixture) throws Exception {
+        Map<String, Object> response = objectMapper.readValue(
+                sharedEngineIntelligenceFixturePath(baseFixture).toFile(), new TypeReference<>() { });
+        for (Map<String, Object> engine : engines(response)) {
+            if ("SKIPPED".equals(engine.get("status"))) {
+                engine.put("status", "NOT_APPLICABLE");
+            }
+        }
+        Map<String, Map<String, Object>> enginesById = engines(response).stream().collect(
+                java.util.stream.Collectors.toMap(engine -> engine.get("engineId").toString(), engine -> engine,
+                        (first, ignored) -> first, LinkedHashMap::new));
+        response.put("status", deriveResponseStatus(enginesById, list(response.get("warnings"))));
+        for (Object operation : list(mutationCase.get("operations"))) {
+            applyPublicBoundaryMutation(response, map(operation));
+        }
+        return response;
+    }
+
+    private void applyPublicBoundaryMutation(Map<String, Object> root, Map<String, Object> operation) {
+        String kind = operation.get("op").toString();
+        String path = operation.get("path").toString();
+        switch (kind) {
+            case "set" -> writePath(root, path, operation.get("value"));
+            case "remove" -> removePath(root, path);
+            case "copy" -> writePath(root, path, readPath(root, operation.get("from").toString()));
+            case "swap" -> {
+                String otherPath = operation.get("with").toString();
+                Object value = readPath(root, path);
+                Object other = readPath(root, otherPath);
+                writePath(root, path, other);
+                writePath(root, otherPath, value);
+            }
+            default -> throw new IllegalArgumentException("Unsupported public boundary mutation");
+        }
+    }
+
+    private Object readPath(Object root, String path) {
+        Object current = root;
+        for (String segment : path.split("/")) {
+            if (current instanceof List<?> values) {
+                current = values.get(Integer.parseInt(segment));
+            } else if (current instanceof Map<?, ?> values) {
+                current = values.get(segment);
+            } else {
+                throw new IllegalArgumentException("Invalid public boundary mutation path");
+            }
+        }
+        return current;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void writePath(Map<String, Object> root, String path, Object value) {
+        String[] segments = path.split("/");
+        if (segments.length == 1) {
+            root.put(segments[0], value);
+            return;
+        }
+        Object parent = readPath(root, String.join("/", java.util.Arrays.copyOf(segments, segments.length - 1)));
+        String key = segments[segments.length - 1];
+        if (parent instanceof List<?> values) {
+            ((List<Object>) values).set(Integer.parseInt(key), value);
+        } else if (parent instanceof Map<?, ?> values) {
+            ((Map<String, Object>) values).put(key, value);
+        } else {
+            throw new IllegalArgumentException("Invalid public boundary mutation target");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void removePath(Map<String, Object> root, String path) {
+        String[] segments = path.split("/");
+        if (segments.length == 1) {
+            root.remove(segments[0]);
+            return;
+        }
+        Object parent = readPath(root, String.join("/", java.util.Arrays.copyOf(segments, segments.length - 1)));
+        String key = segments[segments.length - 1];
+        if (parent instanceof List<?> values) {
+            ((List<Object>) values).remove(Integer.parseInt(key));
+        } else if (parent instanceof Map<?, ?> values) {
+            ((Map<String, Object>) values).remove(key);
+        } else {
+            throw new IllegalArgumentException("Invalid public boundary mutation target");
+        }
     }
 
     private String apiCandidateStatus(String status) {
@@ -792,6 +906,7 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
             }
             previousOrder = currentOrder;
             boolean available = "AVAILABLE".equals(engine.get("status"));
+            boolean notEvaluated = "NOT_APPLICABLE".equals(engine.get("status"));
             boolean riskPresent = engine.get("riskLevel") != null;
             boolean usableBucket = List.of("LOW", "MEDIUM", "HIGH", "VERY_HIGH").contains(engine.get("scoreBucket"));
             if (available && (!riskPresent || !usableBucket)) {
@@ -799,6 +914,13 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
             }
             if (!available && (riskPresent || !"UNAVAILABLE".equals(engine.get("scoreBucket")))) {
                 errors.add("non-available engine must not expose risk");
+            }
+            if (notEvaluated && List.of("rules.primary", "ml.python.primary").contains(engineId)) {
+                errors.add("required Rules and ML engines must not be not-applicable");
+            }
+            if (notEvaluated && (!list(engine.get("reasonCodes")).isEmpty()
+                    || engine.get("modelIdentity") != null)) {
+                errors.add("not-applicable engine must be an empty optional slot");
             }
             if (("merchant.primary".equals(engineId) || "graph.primary".equals(engineId))
                     && (available || riskPresent || !"UNAVAILABLE".equals(engine.get("scoreBucket"))
@@ -838,6 +960,10 @@ class EngineIntelligenceOpenApiInstanceValidationTest {
             }
             if (!signal.get("engineType").equals(engine.get("engineType")) || !signal.get("engineStatus").equals(engine.get("status"))) {
                 errors.add("diagnostic signal must match engine identity and status");
+            }
+            if ("NOT_APPLICABLE".equals(engine.get("status"))
+                    || "NOT_APPLICABLE".equals(signal.get("engineStatus"))) {
+                errors.add("not-applicable engines must not expose diagnostic signals");
             }
             boolean fraudSignal = "FRAUD_SIGNAL".equals(signal.get("signalCategory"));
             boolean candidateSignal = "merchant.primary".equals(signal.get("engineId"))

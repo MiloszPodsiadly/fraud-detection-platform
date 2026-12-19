@@ -54,6 +54,28 @@ class EngineIntelligenceEngineResultTest {
     }
 
     @Test
+    void rejectsCleanSkippedRequiredRulesAndMlEngineResults() {
+        assertThatThrownBy(() -> new EngineIntelligenceEngineResult(
+                "rules.primary",
+                FraudEngineType.RULES,
+                FraudEngineStatus.SKIPPED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of()
+        )).hasMessage("ENGINE_INTELLIGENCE_REQUIRED_ENGINE_SKIPPED");
+
+        assertThatThrownBy(() -> new EngineIntelligenceEngineResult(
+                "ml.python.primary",
+                FraudEngineType.ML_MODEL,
+                FraudEngineStatus.SKIPPED,
+                null,
+                EngineIntelligenceScoreBucket.UNAVAILABLE,
+                List.of(),
+                null
+        )).hasMessage("ENGINE_INTELLIGENCE_REQUIRED_ENGINE_SKIPPED");
+    }
+
+    @Test
     void acceptsBoundedMissingInferenceTimestampReasonForDegradedMlEngine() {
         EngineIntelligenceEngineResult engine = new EngineIntelligenceEngineResult(
                 "ml.python.primary",

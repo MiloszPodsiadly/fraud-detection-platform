@@ -136,6 +136,25 @@ class EngineIntelligenceSummaryTest {
     }
 
     @Test
+    void strictDecoderRejectsCleanSkippedRequiredRulesAndMlSlots() throws Exception {
+        String canonical = EngineIntelligenceTestSupport.objectMapper()
+                .writeValueAsString(EngineIntelligenceTestSupport.summary());
+        for (int engineIndex : List.of(0, 1)) {
+            ObjectNode summary = (ObjectNode) EngineIntelligenceTestSupport.objectMapper().readTree(canonical);
+            ObjectNode engine = (ObjectNode) summary.path("engines").get(engineIndex);
+            engine.put("status", FraudEngineStatus.SKIPPED.name());
+            engine.putNull("riskLevel");
+            engine.put("scoreBucket", EngineIntelligenceScoreBucket.UNAVAILABLE.name());
+            engine.putArray("reasonCodes");
+            engine.remove("modelIdentity");
+
+            assertThatThrownBy(() -> EngineIntelligenceTestSupport.objectMapper()
+                    .readValue(summary.toString(), EngineIntelligenceSummary.class))
+                    .hasRootCauseMessage("ENGINE_INTELLIGENCE_REQUIRED_ENGINE_SKIPPED");
+        }
+    }
+
+    @Test
     void acceptsOnlyTruthfulUncalibratedCandidateDiagnostics() throws Exception {
         var engines = new ArrayList<>(EngineIntelligenceTestSupport.summary().engines());
         engines.set(4, new EngineIntelligenceEngineResult("merchant.primary", FraudEngineType.MERCHANT_RISK,

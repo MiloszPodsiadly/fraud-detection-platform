@@ -81,6 +81,44 @@ class EngineIntelligenceReadModelMapperTest {
     }
 
     @Test
+    void requiredRulesAndMlSkippedInStoredProjectionFailClosedOnPublicReadPath() {
+        EngineIntelligenceProjection valid = fullProjection();
+        for (String requiredEngineId : List.of("rules.primary", "ml.python.primary")) {
+            EngineIntelligenceProjection corrupted = new EngineIntelligenceProjection(
+                    valid.getTransactionId(),
+                    valid.scoringOccurrenceOwnership(),
+                    valid.getGeneratedAt(),
+                    valid.getComparisonType(),
+                    valid.getComparedEngineIds(),
+                    valid.getComparisonStatus(),
+                    valid.getRiskMismatchStatus(),
+                    valid.getScoreDeltaBucket(),
+                    valid.getEngines().stream().map(engine -> requiredEngineId.equals(engine.engineId())
+                            ? new EngineIntelligenceEngineProjection(
+                                    engine.engineId(),
+                                    engine.engineType(),
+                                    FraudEngineStatus.SKIPPED,
+                                    null,
+                                    EngineIntelligenceScoreBucket.UNAVAILABLE,
+                                    List.of(),
+                                    null
+                            )
+                            : engine).toList(),
+                    valid.getDiagnosticSignals(),
+                    valid.getWarnings(),
+                    valid.getCreatedAt(),
+                    valid.getUpdatedAt()
+            );
+
+            assertThatThrownBy(() -> new EngineIntelligenceResponseMapper()
+                    .toResponse(mapper.map(corrupted)))
+                    .as("required engine %s", requiredEngineId)
+                    .isInstanceOf(EngineIntelligenceProjectionReadUnavailableException.class)
+                    .hasMessage("Engine intelligence projection is temporarily unavailable.");
+        }
+    }
+
+    @Test
     void mapsComparisonAsAgreementStatusRiskMismatchAndScoreDelta() {
         var comparison = mapper.map(fullProjection()).comparison();
 

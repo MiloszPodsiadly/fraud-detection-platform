@@ -1,7 +1,14 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AUTHORITIES, normalizeSession } from "../auth/session.js";
+import { createAlertsApiClient } from "../api/alertsApi.js";
+import { createDemoAuthProvider } from "../auth/authProvider.js";
 import { availableDetail } from "../transactions/transactionRiskIntelligenceFixtures.js";
+import {
+  publicEngineIntelligenceMutation,
+  readSharedEngineIntelligenceFixture,
+  type SharedMutationCase
+} from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 import { WorkspaceRuntimeProvider } from "../workspace/WorkspaceRuntimeProvider.jsx";
 import { TransactionRiskIntelligencePanel } from "./TransactionRiskIntelligencePanel.jsx";
 
@@ -26,6 +33,33 @@ describe("TransactionRiskIntelligencePanel API integration", () => {
     expect(screen.queryByRole("region", { name: "Engine Intelligence Status" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Analyst Feedback" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Record feedback" })).not.toBeInTheDocument();
+  });
+
+  it("renders the embedded detail error without engine or model details for an internal status", async () => {
+    const corpus = readSharedEngineIntelligenceFixture<{
+      cases: SharedMutationCase[];
+    }>("engine_intelligence_public_boundary_cases.json");
+    const mutationCase = corpus.cases.find((candidate) => candidate.caseId === "public-engine-status-skipped");
+    expect(mutationCase).toBeDefined();
+    const response = availableDetail({
+      engineIntelligence: publicEngineIntelligenceMutation(mutationCase as SharedMutationCase)
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(response), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    }));
+    const apiClient = createAlertsApiClient({ session: null, authProvider: createDemoAuthProvider() });
+
+    render(<TransactionRiskIntelligencePanel transactionId={response.transactionId} apiClient={apiClient} />);
+
+    expect(await screen.findByText(
+      "The transaction risk intelligence response is malformed or missing required safety fields."
+    )).toBeInTheDocument();
+    expect(screen.queryByText("velocity.primary")).not.toBeInTheDocument();
+    expect(screen.queryByText("python-logistic-fraud-model")).not.toBeInTheDocument();
+    expect(screen.queryByText("2026-06-18")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Transaction Summary" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Engine Intelligence Status" })).not.toBeInTheDocument();
   });
 
   it("redacts owner A's uncertain feedback before owner B loads the same transaction", async () => {

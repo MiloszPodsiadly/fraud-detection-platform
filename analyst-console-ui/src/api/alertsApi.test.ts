@@ -12,6 +12,11 @@ import {
 import { normalizeSession } from "../auth/session.js";
 import { createBffAuthProvider, createDemoAuthProvider, createOidcAuthProvider } from "../auth/authProvider.js";
 import { createInMemoryOidcSessionSource } from "../auth/oidcSessionSource.js";
+import {
+  publicEngineIntelligenceApiPayload,
+  readSharedEngineIntelligenceFixture,
+  type SharedMutationCase
+} from "../test-utils/engineIntelligenceBoundaryFixtures.js";
 
 const TIMESTAMP_CASES = JSON.parse(readFileSync(
   resolve("..", "contract-fixtures", "governance", "canonical-utc-timestamp-cases.json"),
@@ -2135,6 +2140,25 @@ describe("alertsApi auth headers", () => {
         }
       }
     }
+  });
+
+  it("rejects every shared public boundary mutation through the dedicated EI API normalizer", async () => {
+    const corpus = readSharedEngineIntelligenceFixture<{
+      expectedCaseCount: number;
+      cases: SharedMutationCase[];
+    }>("engine_intelligence_public_boundary_cases.json");
+    expect(corpus.cases).toHaveLength(corpus.expectedCaseCount);
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+
+    let rejected = 0;
+    for (const mutationCase of corpus.cases) {
+      fetchMock.mockResolvedValueOnce(jsonResponse(publicEngineIntelligenceApiPayload(mutationCase)));
+      await expect(apiClient.getEngineIntelligence("txn-public-boundary"), mutationCase.caseId)
+        .resolves.toMatchObject({ state: "unavailable", available: false });
+      rejected++;
+    }
+    expect(rejected).toBe(corpus.expectedCaseCount);
+    expect(rejected).toBeGreaterThan(0);
   });
 
   it.each([

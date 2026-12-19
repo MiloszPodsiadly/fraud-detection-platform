@@ -145,7 +145,15 @@ class PublicEngineIntelligenceMapperTest {
 
     @Test
     void disabledOptionalEnginesHaveOnlyNotEvaluatedSemantics() {
-        EngineIntelligenceSummary summary = map(0.8d, RiskLevel.HIGH, 0.7d, RiskLevel.HIGH);
+        FraudEngineAggregationResult aggregation = service.aggregate(AggregationTestSupport.orchestration(
+                AggregationTestSupport.available("rules.primary", 0.8d, RiskLevel.HIGH, "HIGH_VELOCITY"),
+                AggregationTestSupport.available("ml.python.primary", 0.7d, RiskLevel.HIGH, "MODEL_HIGH_RISK")
+        ));
+        EngineIntelligenceSummary summary = mapper.map(aggregation);
+
+        assertThat(aggregation.registeredEngineIds()).containsExactly("rules.primary", "ml.python.primary");
+        assertThat(aggregation.normalizedEngineResults()).extracting(NormalizedFraudEngineResult::engineId)
+                .containsExactly("rules.primary", "ml.python.primary");
 
         assertThat(summary.engines()).extracting(EngineIntelligenceEngineResult::status)
                 .containsExactly(
@@ -165,6 +173,35 @@ class PublicEngineIntelligenceMapperTest {
         assertThat(summary.diagnosticSignals()).extracting(signal -> signal.engineId())
                 .contains("rules.primary", "ml.python.primary")
                 .doesNotContain("velocity.primary", "device.primary", "merchant.primary", "graph.primary");
+    }
+
+    @Test
+    void registeredRulesSkippedFailsClosedAtThePublicMapper() {
+        FraudEngineAggregationResult aggregation = service.aggregate(AggregationTestSupport.orchestration(
+                AggregationTestSupport.unavailable("rules.primary", FraudEngineStatus.SKIPPED, "ENGINE_NOT_EVALUATED"),
+                AggregationTestSupport.available("ml.python.primary", 0.7d, RiskLevel.HIGH, "MODEL_HIGH_RISK")
+        ));
+
+        assertThatThrownBy(() -> mapper.map(aggregation))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("ENGINE_INTELLIGENCE_REGISTERED_ENGINE_SKIPPED");
+    }
+
+    @Test
+    void registeredOptionalSkippedFailsClosedAtThePublicMapper() {
+        FraudEngineAggregationResult aggregation = service.aggregate(AggregationTestSupport.orchestration(
+                AggregationTestSupport.available("rules.primary", 0.8d, RiskLevel.HIGH, "HIGH_VELOCITY"),
+                AggregationTestSupport.available("ml.python.primary", 0.7d, RiskLevel.HIGH, "MODEL_HIGH_RISK"),
+                AggregationTestSupport.unavailable(
+                        "velocity.primary",
+                        FraudEngineStatus.SKIPPED,
+                        "ENGINE_NOT_EVALUATED"
+                )
+        ));
+
+        assertThatThrownBy(() -> mapper.map(aggregation))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("ENGINE_INTELLIGENCE_REGISTERED_ENGINE_SKIPPED");
     }
 
     @Test

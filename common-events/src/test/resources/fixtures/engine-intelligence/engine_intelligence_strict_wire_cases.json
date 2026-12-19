@@ -1,6 +1,112 @@
 {
   "cases": [
     {
+      "caseId": "required-rules-skipped-clean-slot",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/0/status", "value": "SKIPPED" },
+        { "op": "set", "path": "engines/0/riskLevel", "value": null },
+        { "op": "set", "path": "engines/0/scoreBucket", "value": "UNAVAILABLE" },
+        { "op": "set", "path": "engines/0/reasonCodes", "value": [] },
+        { "op": "remove", "path": "engines/0/modelIdentity" }
+      ]
+    },
+    {
+      "caseId": "required-ml-skipped-clean-slot",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/1/status", "value": "SKIPPED" },
+        { "op": "set", "path": "engines/1/riskLevel", "value": null },
+        { "op": "set", "path": "engines/1/scoreBucket", "value": "UNAVAILABLE" },
+        { "op": "set", "path": "engines/1/reasonCodes", "value": [] },
+        { "op": "remove", "path": "engines/1/modelIdentity" }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-skipped-with-owned-reason",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/2/reasonCodes", "value": ["VELOCITY_FEATURES_UNAVAILABLE"] }
+      ]
+    },
+    {
+      "caseId": "optional-merchant-skipped-with-owned-reason",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/4/reasonCodes", "value": ["MERCHANT_SCORE_NOT_CALIBRATED"] }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-skipped-with-risk",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/2/riskLevel", "value": "HIGH" }
+      ]
+    },
+    {
+      "caseId": "optional-velocity-skipped-with-usable-score-bucket",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/2/scoreBucket", "value": "HIGH" }
+      ]
+    },
+    {
+      "caseId": "optional-merchant-skipped-with-model-identity",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "engines/4/modelIdentity",
+          "value": {
+            "modelName": "synthetic-model",
+            "modelVersion": "synthetic-version",
+            "featureContractVersion": "synthetic-contract"
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "optional-skipped-with-operational-signal",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        {
+          "op": "set",
+          "path": "diagnosticSignals",
+          "value": [
+            {
+              "engineId": "velocity.primary",
+              "engineType": "VELOCITY",
+              "engineStatus": "SKIPPED",
+              "signalCategory": "OPERATIONAL_SIGNAL",
+              "riskLevel": null,
+              "scoreBucket": "UNAVAILABLE",
+              "reasonCode": "VELOCITY_FEATURES_UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "contradictory-optional-diagnostic-signal-status",
+      "baseFixture": "engine_intelligence_candidate_diagnostics_golden.json",
+      "operations": [
+        { "op": "set", "path": "engines/5/status", "value": "DEGRADED" },
+        {
+          "op": "set",
+          "path": "engines/5/reasonCodes",
+          "value": ["GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED", "GRAPH_SIGNAL_NOT_CALIBRATED"]
+        },
+        { "op": "set", "path": "diagnosticSignals/1/reasonCode", "value": "GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED" }
+      ]
+    },
+    {
+      "caseId": "missing-canonical-engine-slot",
+      "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
+      "operations": [
+        { "op": "remove", "path": "engines/5" }
+      ]
+    },
+    {
       "caseId": "unsupported-v1",
       "baseFixture": "engine_intelligence_canonical_six_engine_golden.json",
       "operations": [

@@ -31,7 +31,8 @@ class EngineIntelligenceContractCorpusTest {
             "reasonCodeOwnershipFixture",
             "semanticMatrixFixture",
             "invalidCaseCorpus",
-            "strictWireCaseCorpus"
+            "strictWireCaseCorpus",
+            "publicBoundaryCaseCorpus"
     );
     private final ObjectMapper mapper = EngineIntelligenceTestSupport.objectMapper();
 
@@ -75,6 +76,22 @@ class EngineIntelligenceContractCorpusTest {
     @Test
     void strictWireMutationCasesAreRejectedByTheCommonContract() throws Exception {
         JsonNode corpus = readFixture("engine_intelligence_strict_wire_cases.json");
+        Set<String> requiredSkippedCaseIds = Set.of(
+                "required-rules-skipped-clean-slot",
+                "required-ml-skipped-clean-slot"
+        );
+        Set<String> skippedOptionalMutationCaseIds = Set.of(
+                "optional-velocity-skipped-with-owned-reason",
+                "optional-merchant-skipped-with-owned-reason",
+                "optional-velocity-skipped-with-risk",
+                "optional-velocity-skipped-with-usable-score-bucket",
+                "optional-merchant-skipped-with-model-identity",
+                "optional-skipped-with-operational-signal",
+                "contradictory-optional-diagnostic-signal-status",
+                "missing-canonical-engine-slot"
+        );
+        Set<String> exercisedCaseIds = new HashSet<>();
+        int rejectedCases = 0;
 
         for (JsonNode testCase : corpus.get("cases")) {
             String caseId = testCase.get("caseId").textValue();
@@ -91,7 +108,40 @@ class EngineIntelligenceContractCorpusTest {
                 rejection = exception;
             }
             assertThat(rejection).as("strict wire case %s", caseId).isNotNull();
+            rejectedCases++;
+            if (requiredSkippedCaseIds.contains(caseId) || skippedOptionalMutationCaseIds.contains(caseId)) {
+                exercisedCaseIds.add(caseId);
+            }
         }
+        assertThat(rejectedCases).isEqualTo(corpus.get("cases").size()).isPositive();
+        Set<String> expectedCases = new HashSet<>(requiredSkippedCaseIds);
+        expectedCases.addAll(skippedOptionalMutationCaseIds);
+        assertThat(exercisedCaseIds).containsExactlyInAnyOrderElementsOf(expectedCases);
+    }
+
+    @Test
+    void publicBoundaryMutationCorpusHasExplicitNonzeroCasesForAllConsumers() throws Exception {
+        JsonNode corpus = readValidatedCorpus();
+        JsonNode publicCases = readFixture(corpus.get("publicBoundaryCaseCorpus").textValue());
+        JsonNode cases = publicCases.get("cases");
+        assertThat(cases).isNotNull();
+        assertThat(cases.isArray()).isTrue();
+        assertThat(cases.size()).isEqualTo(publicCases.get("expectedCaseCount").intValue());
+        assertThat(publicCases.path("baseFixture").asText())
+                .isEqualTo("engine_intelligence_canonical_six_engine_golden.json");
+
+        Set<String> caseIds = new HashSet<>();
+        int exercisedCases = 0;
+        for (JsonNode testCase : cases) {
+            String caseId = testCase.path("caseId").asText();
+            assertThat(caseId).matches("[a-z0-9]+(?:-[a-z0-9]+)*");
+            assertThat(caseIds.add(caseId)).as("duplicate public boundary case %s", caseId).isTrue();
+            assertThat(testCase.path("operations").isArray()).isTrue();
+            assertThat(testCase.path("operations").size()).isPositive();
+            exercisedCases++;
+        }
+        assertThat(exercisedCases).isEqualTo(publicCases.get("expectedCaseCount").intValue());
+        assertThat(exercisedCases).isPositive();
     }
 
     private EngineIntelligenceSummary readSummary(String relativePath) throws IOException {
@@ -141,6 +191,9 @@ class EngineIntelligenceContractCorpusTest {
             assertFixtureExists(fixture);
             assertThat(fixturePaths.add(fixture)).as("duplicate corpus fixture %s", fixture).isTrue();
         }
+        String publicBoundaryCases = corpus.path("publicBoundaryCaseCorpus").asText();
+        assertFixtureExists(publicBoundaryCases);
+        assertThat(fixturePaths.add(publicBoundaryCases)).isTrue();
         return corpus;
     }
 
