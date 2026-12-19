@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
-FROM registry.access.redhat.com/ubi9/python-312-minimal@sha256:d6795af8644957417c1eb09834e0f89cd8d5f2031f81415c73d87002401c878a
+FROM registry.access.redhat.com/ubi9/python-312-minimal@sha256:fab851daa6db1c0738838023d517d1bdc74f3e80976f757d0f100b3e07297264
 
 USER 0
 ENV PYTHONDONTWRITEBYTECODE=1
