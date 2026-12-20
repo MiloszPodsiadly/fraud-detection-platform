@@ -233,6 +233,7 @@ public final class GraphDeviceMongoVerticalTestFacade {
             MongoGraphProjectionStore postChangeWriter = new MongoGraphProjectionStore(replayWriterClient, databaseName,
                     GraphProjectionSchema.WRITER, postChangeAdmission, admissionClock);
             List<String> postChangeReplayStates = new ArrayList<>(persisted.size());
+            GraphEvidenceAdmission.AdmittedRelation rootReadAdmission = null;
             boolean replayPreservedEvidence = true;
             for (int index = 0; index < persisted.size(); index++) {
                 GraphStoredEdge original = persisted.get(index);
@@ -241,6 +242,7 @@ public final class GraphDeviceMongoVerticalTestFacade {
                 if (reauthorized.state() != GraphAdmissionState.ADMITTED) {
                     throw new AssertionError("POST_CHANGE_OWNER_REAUTHORIZATION_FAILED:" + reauthorized.reason());
                 }
+                if (index == persisted.size() - 1) { rootReadAdmission = reauthorized.relation(); }
                 GraphAppendOutcome replay = postChangeWriter.appendVerified(reauthorized.relation());
                 postChangeReplayStates.add(replay.state().name());
                 replayPreservedEvidence &= replay.state() == GraphAppendState.EXISTING
@@ -258,14 +260,19 @@ public final class GraphDeviceMongoVerticalTestFacade {
                     expectedOwnerPassReferences(persisted));
             GraphRelationAuthority restartedAuthority = authority(() -> boundedReadOwner, revalidationGrant, deviceReadGrant,
                     requestingPrincipal, ownerScope, ownerRevalidations, ownerProbe);
-            GraphEvidenceRef evidence = persisted.getFirst().edge().evidence();
-            Instant grantExpiresAt = persisted.stream().map(row -> row.edge().evidence().expiresAt())
-                    .min(Instant::compareTo).orElseThrow();
-            GraphPrivateReadGrant graphGrant = GraphPrivateReadGrant.testOnly(requestingPrincipal,
-                    evidence.scope(), 1, grantExpiresAt);
-            GraphPrivateReadGrantVerifier graphGrantVerifier = (grant, principal, scope, now) ->
-                    grant.matches(principal, scope, now)
-                            ? GraphPolicyDecision.AUTHORIZED : GraphPolicyDecision.DENIED;
+            if (rootReadAdmission == null) { throw new AssertionError("ROOT_READ_ADMISSION_MISSING"); }
+            GraphEvidenceRef evidence = persisted.getLast().edge().evidence();
+            GraphPrivateReadGrant graphGrant = postChangeAdmission.issuePrivateReadGrant(rootReadAdmission);
+            GraphPolicyAuthorizer readPolicy = (principal, purpose, scope, deadline, now) -> {
+                if (!requestingPrincipal.equals(principal) || !GraphPrivateReadGrant.PURPOSE.equals(purpose)
+                        || deadline == null || !deadline.isAfter(now)) {
+                    return GraphPolicyDecision.DENIED;
+                }
+                return evidence.scope().equals(scope)
+                        ? GraphPolicyDecision.AUTHORIZED : GraphPolicyDecision.DENIED;
+            };
+            GraphPrivateReadGrantVerifier graphGrantVerifier = new GraphOwnerPrivateReadGrantVerifier(
+                    postChangeAdmission, readPolicy, readLimits);
             AtomicReference<Instant> readClockNow = new AtomicReference<>(readAt);
             Clock readClock = new MutableTestClock(readClockNow);
             GraphProjectionReader restartedReader = new GraphProjectionReader(restartedReaderStore, restartedAuthority,

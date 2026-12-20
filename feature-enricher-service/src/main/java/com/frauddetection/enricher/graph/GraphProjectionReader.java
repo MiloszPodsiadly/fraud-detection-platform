@@ -58,7 +58,8 @@ final class GraphProjectionReader {
         long started = nanoTime.getAsLong();
         Instant now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         if (grant == null || exactScope == null || typedRoot == null || requestingPrincipal == null
-                || !grant.matches(requestingPrincipal, exactScope, now)) {
+                || !grant.matches(requestingPrincipal, exactScope, now)
+                || !grant.matchesOccurrence(typedRoot)) {
             return GraphReadOutcome.denied(GraphReadReason.GRANT_DENIED);
         }
         if (!exactScope.equals(typedRoot.scope())) {
@@ -69,6 +70,9 @@ final class GraphProjectionReader {
                 || requestedPageSize < 1
                 || requestedPageSize > limits.maxPageSize()) {
             return GraphReadOutcome.unavailable(GraphReadReason.LIMIT_EXCEEDED);
+        }
+        if (!grant.allowsWindow(fromInclusive, untilExclusive)) {
+            return GraphReadOutcome.unavailable(GraphReadReason.COVERAGE_UNAVAILABLE);
         }
         GraphPolicyDecision grantState = verifyGrant(grant, requestingPrincipal, exactScope, now);
         if (grantState != GraphPolicyDecision.AUTHORIZED) { return grantOutcome(grantState); }
@@ -102,6 +106,10 @@ final class GraphProjectionReader {
         }
         if (stored.isEmpty()) {
             return GraphReadOutcome.unavailable(GraphReadReason.COVERAGE_UNAVAILABLE);
+        }
+        if (grant.ownerAdmitted() && (stored.size() != 1
+                || !stored.getFirst().edge().evidence().equals(grant.ownerAdmission().edge().evidence()))) {
+            return GraphReadOutcome.denied(GraphReadReason.REFERENCE_INVALID);
         }
 
         String datasetHash;
@@ -225,6 +233,10 @@ final class GraphProjectionReader {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     GraphReadReason.REFERENCE_INVALID);
         }
+        if (grant != null && !grant.allowsWindow(query.fromInclusive(), query.untilExclusive())) {
+            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
+                    GraphReadReason.COVERAGE_UNAVAILABLE);
+        }
         GraphQueryLimits effectiveLimits = intersectLimits(limits, query.serverLimits());
         return readAuthorizedOccurrenceDeviceWitnesses(requestingPrincipal, grant,
                 query.resolvedRoot().scope(), query.resolvedRoot(), query.fromInclusive(),
@@ -243,6 +255,7 @@ final class GraphProjectionReader {
         Instant diagnosticReadAt = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         if (grant == null || exactScope == null || typedRoot == null || requestingPrincipal == null
                 || !grant.matches(requestingPrincipal, exactScope, diagnosticReadAt)
+                || !grant.matchesOccurrence(typedRoot)
                 || !exactScope.equals(typedRoot.scope())) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.DENIED, GraphReadReason.GRANT_DENIED);
         }
@@ -287,6 +300,11 @@ final class GraphProjectionReader {
         if (rootRows.isEmpty()) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     GraphReadReason.COVERAGE_UNAVAILABLE);
+        }
+        if (grant.ownerAdmitted() && (rootRows.size() != 1
+                || !rootRows.getFirst().edge().evidence().equals(grant.ownerAdmission().edge().evidence()))) {
+            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.DENIED,
+                    GraphReadReason.REFERENCE_INVALID);
         }
 
         GraphNodeRef rootNode = GraphNodeRef.occurrence(typedRoot);
@@ -344,6 +362,10 @@ final class GraphProjectionReader {
         if (fromInclusive.isBefore(Instant.EPOCH)) { fromInclusive = Instant.EPOCH; }
         if (requestedFromInclusive != null && requestedFromInclusive.isAfter(fromInclusive)) {
             fromInclusive = requestedFromInclusive;
+        }
+        if (!grant.allowsWindow(fromInclusive, typedRoot.eventTime())) {
+            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
+                    GraphReadReason.COVERAGE_UNAVAILABLE);
         }
         List<GraphStoredEdge> deviceRows;
         int deviceLimit = remainingEdges + 1;
