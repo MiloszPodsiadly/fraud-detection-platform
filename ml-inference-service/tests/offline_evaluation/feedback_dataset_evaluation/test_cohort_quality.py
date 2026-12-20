@@ -1,0 +1,1334 @@
+"""Synthetic-only tests for bounded admitted cohort quality metrics."""
+
+from dataclasses import replace
+from copy import copy
+from datetime import datetime, timedelta, timezone
+import math
+import unittest
+
+from offline_evaluation.feedback_dataset_evaluation.assurance_model import (
+    CoverageAssessment,
+    CoverageCompleteness,
+    CoverageFreshness,
+    EvidenceObservation,
+    EvidenceOwner,
+    EvidenceState,
+    EvidenceSubject,
+    EvidenceTimeBasis,
+    ExecutionObservation,
+    AssuranceReason,
+    GateAssessment,
+    GateOutcome,
+    RetentionPolicyState,
+    ReasonCode,
+    canonical_engine_identities,
+)
+from offline_evaluation.feedback_dataset_evaluation.artifact_integrity import sha256_hex
+from offline_evaluation.feedback_dataset_evaluation.cohort_builder import (
+    CohortBuilder,
+    CohortLabelObservation,
+    CohortLabelState,
+    CohortOwnerContext,
+    CohortPurpose,
+    CohortRequest,
+    CohortStatus,
+    EngineEvidenceBinding,
+    ModelIdentity,
+)
+from offline_evaluation.feedback_dataset_evaluation.cohort_comparison import (
+    ComparisonEvidenceKind,
+    build_cohort_comparison_assessment,
+)
+from offline_evaluation.feedback_dataset_evaluation.cohort_quality import (
+    CohortMetricError,
+    ConfusionMatrix,
+    EngineOutputSemantics,
+    MetricDenominatorBasis,
+    QualityMetricKind,
+    QualityMetricReason,
+    QualityMetricResult,
+    QualityMetricState,
+    build_cohort_quality_assessment,
+)
+from offline_evaluation.feedback_dataset_evaluation.assurance_report import (
+    AssuranceProvenance,
+    AssuranceReportError,
+    build_private_assurance_assessment,
+    build_synthetic_assurance_fixture,
+    evaluate_synthetic_algorithm_check,
+    format_private_assurance_text,
+    serialize_private_assurance_assessment,
+)
+from offline_evaluation.feedback_dataset_evaluation.dataset_reader import read_feedback_dataset_jsonl
+from offline_evaluation.feedback_dataset_evaluation.evidence_eligibility import EvidenceUse
+from offline_evaluation.json_contract import dumps_strict_json, loads_strict_json
+from offline_evaluation.feedback_dataset_evaluation.engine_quality_gates import (
+    CriterionDirection,
+    EngineQualityGateError,
+    GateFreshness,
+    SyntheticCriterionApplicability,
+    SyntheticMetricCriterion,
+    SyntheticMetricEvidence,
+    _aggregate_gates,
+    assess_engine_quality_gates,
+    compare_synthetic_metric_criterion,
+    validate_gate_assessment_freshness,
+)
+
+try:
+    from feedback_dataset_fixtures import jsonl, jsonl_file, record
+except ModuleNotFoundError:
+    from offline_evaluation.feedback_dataset_evaluation.feedback_dataset_fixtures import jsonl, jsonl_file, record
+
+
+UTC = timezone.utc
+FEEDBACK_FROM = datetime(2026, 6, 1, tzinfo=UTC)
+FEEDBACK_TO = datetime(2026, 6, 9, 23, 59, 59, tzinfo=UTC)
+EVENT_AT = datetime(2026, 6, 3, 11, 58, tzinfo=UTC)
+DECISION_AT = datetime(2026, 6, 3, 11, 59, tzinfo=UTC)
+PUBLISHED_AT = datetime(2026, 6, 3, 12, 1, tzinfo=UTC)
+EVIDENCE_CUTOFF = datetime(2026, 6, 15, tzinfo=UTC)
+LABEL_AS_OF = datetime(2026, 6, 15, tzinfo=UTC)
+MATURITY_CUTOFF = datetime(2026, 6, 10, tzinfo=UTC)
+EVALUATION_AS_OF = datetime(2026, 6, 16, tzinfo=UTC)
+SCOPE = "a" * 64
+POPULATION = "b" * 64
+INCLUSION_POLICY = "c" * 64
+LABEL_POLICY = "d" * 64
+LABEL_MATURITY_POLICY = "e" * 64
+SOURCE_BINDING = "f" * 64
+EVIDENCE_IDENTITY = "1" * 64
+EPOCH = "2" * 64
+SOURCE_KEY = "3" * 64
+LABEL_AUTHORITY = "4" * 64
+MODEL_NAME = "quality-fixture-model"
+MODEL_VERSION = "model-1"
+FEATURE_VERSION = "features-1"
+MODEL_ARTIFACT = "5" * 64
+ENGINES = canonical_engine_identities()
+RULES_ENGINE = ENGINES[0]
+ML_ENGINE = ENGINES[1]
+GRAPH_ENGINE = ENGINES[5]
+
+
+def commitment(value: int) -> str:
+    return f"{value:064x}"
+
+
+def build_dataset(rows, *, truncated=False):
+    overrides = {"truncated": True, "rawRowsRead": len(rows) + 1} if truncated else None
+    payload = jsonl(*rows, metadata_overrides=overrides)
+    with jsonl_file(payload) as path:
+        return read_feedback_dataset_jsonl(path)
+
+
+def cohort_request(dataset, purpose=CohortPurpose.ENGINE_EVALUATION):
+    return CohortRequest(
+        scope_commitment=SCOPE,
+        population_definition_commitment=POPULATION,
+        snapshot_commitment=dataset.source_sha256,
+        inclusion_policy_commitment=INCLUSION_POLICY,
+        feedback_from_inclusive=FEEDBACK_FROM,
+        feedback_to_inclusive=FEEDBACK_TO,
+        event_from_inclusive=EVENT_AT,
+        event_to_inclusive=EVENT_AT,
+        decision_from_inclusive=DECISION_AT,
+        decision_to_inclusive=DECISION_AT,
+        label_as_of=LABEL_AS_OF,
+        evidence_cutoff=EVIDENCE_CUTOFF,
+        evaluation_as_of=EVALUATION_AS_OF,
+        purpose=purpose,
+        label_policy_commitment=LABEL_POLICY if purpose == CohortPurpose.ENGINE_EVALUATION else None,
+        label_maturity_cutoff=MATURITY_CUTOFF if purpose == CohortPurpose.ENGINE_EVALUATION else None,
+        label_maturity_policy_commitment=LABEL_MATURITY_POLICY if purpose == CohortPurpose.ENGINE_EVALUATION else None,
+    )
+
+
+def ml_row(index, actual_positive, predicted_positive):
+    return record(
+        evaluationRecordId=f"eval_{index:032x}",
+        transactionReference=f"txnref_{index:032x}",
+        feedbackLabel="CONFIRMED_FRAUD" if actual_positive else "CONFIRMED_LEGITIMATE",
+        evaluationLabel="POSITIVE_FRAUD" if actual_positive else "NEGATIVE_LEGITIMATE",
+        mlModelName=MODEL_NAME,
+        mlModelVersion=MODEL_VERSION,
+        mlFeatureContractVersion=FEATURE_VERSION,
+        mlModelArtifactSha256=MODEL_ARTIFACT,
+        mlPredictionScore=0.9 if predicted_positive else 0.1,
+        mlPredictionRiskLevel="HIGH" if predicted_positive else "LOW",
+    )
+
+
+def exact_binding(row, occurrence, *, engine=ML_ENGINE, execution=None):
+    time_basis = (
+        EvidenceTimeBasis.RETROSPECTIVE
+        if engine == GRAPH_ENGINE
+        else EvidenceTimeBasis.SCORING_TIME
+    )
+    effective_at = DECISION_AT + (timedelta(hours=1) if time_basis == EvidenceTimeBasis.RETROSPECTIVE else timedelta(0))
+    observed_at = effective_at
+    committed_at = effective_at + timedelta(minutes=1)
+    owner = EvidenceOwner.FEATURE_ENRICHER_SERVICE if engine == GRAPH_ENGINE else EvidenceOwner.FRAUD_SCORING_SERVICE
+    subject = EvidenceSubject(
+        engine=engine,
+        owner=owner,
+        occurrence_commitment=occurrence,
+        scope_commitment=SCOPE,
+        time_basis=time_basis,
+        source_binding_commitment=SOURCE_BINDING,
+        evidence_identity_commitment=EVIDENCE_IDENTITY,
+        coverage_population_commitment=POPULATION,
+        source_epoch_commitment=EPOCH,
+        source_key_commitment=SOURCE_KEY,
+        effective_at=effective_at,
+        observed_at=observed_at,
+        committed_at=committed_at,
+    )
+    observation = EvidenceObservation(subject, EvidenceState.PRESENT)
+    coverage = CoverageAssessment(
+        engine=engine,
+        scope_commitment=SCOPE,
+        population_commitment=POPULATION,
+        source_epoch_commitment=EPOCH,
+        source_key_commitment=SOURCE_KEY,
+        cutoff=EVIDENCE_CUTOFF,
+        row_count=1,
+        completeness=CoverageCompleteness.COMPLETE,
+        freshness=CoverageFreshness.FRESH,
+        occurrence_commitment=occurrence,
+        retention_policy_state=RetentionPolicyState.APPROVED,
+        retention_policy_commitment="6" * 64,
+    )
+    model_identity = (
+        ModelIdentity(
+            row["mlModelName"],
+            row["mlModelVersion"],
+            row["mlFeatureContractVersion"],
+            row["mlModelArtifactSha256"],
+        )
+        if engine == ML_ENGINE
+        else None
+    )
+    return EngineEvidenceBinding(
+        engine=engine,
+        owner=owner,
+        observation=observation,
+        coverage=coverage,
+        source_binding_commitment=SOURCE_BINDING,
+        evidence_identity_commitment=EVIDENCE_IDENTITY,
+        use=(EvidenceUse.RETROSPECTIVE_DIAGNOSTIC if engine == GRAPH_ENGINE else EvidenceUse.SCORING_TIME_COMPARISON),
+        model_identity=model_identity,
+        execution=execution,
+    )
+
+
+def owner_context(row, occurrence, *, binding=None, actual_positive=True, graph_label=False):
+    label = None
+    if not graph_label:
+        label = CohortLabelObservation(
+            state=(CohortLabelState.CONFIRMED_FRAUD if actual_positive else CohortLabelState.CONFIRMED_LEGITIMATE),
+            owner=EvidenceOwner.ALERT_SERVICE,
+            scope_commitment=SCOPE,
+            occurrence_commitment=occurrence,
+            label_commitment=commitment(20 if actual_positive else 21),
+            authority_commitment=LABEL_AUTHORITY,
+            policy_commitment=LABEL_POLICY,
+            available_at=datetime(2026, 6, 4, tzinfo=UTC),
+            committed_at=datetime(2026, 6, 4, 0, 1, tzinfo=UTC),
+        )
+    return CohortOwnerContext(
+        evaluation_record_id=row["evaluationRecordId"],
+        scope_commitment=SCOPE,
+        occurrence_commitment=occurrence,
+        source_binding_commitment=SOURCE_BINDING,
+        occurrence_published_at=PUBLISHED_AT,
+        label=label,
+        engine_evidence=() if binding is None else (binding,),
+    )
+
+
+def build_quality_case(outcomes, *, executions=None, purpose=CohortPurpose.ENGINE_EVALUATION, truncated=False):
+    executions = executions or [None] * len(outcomes)
+    rows = []
+    contexts = []
+    for index, (actual_positive, predicted_positive) in enumerate(outcomes, start=1):
+        row = (
+            record(
+                evaluationRecordId=f"eval_{index:032x}",
+                transactionReference=f"txnref_{index:032x}",
+                feedbackLabel="CONFIRMED_FRAUD" if actual_positive else "CONFIRMED_LEGITIMATE",
+                evaluationLabel="POSITIVE_FRAUD" if actual_positive else "NEGATIVE_LEGITIMATE",
+            )
+            if predicted_positive is None
+            else ml_row(index, actual_positive, predicted_positive)
+        )
+        rows.append(row)
+    dataset = build_dataset(rows, truncated=truncated)
+    for index, (row, (actual_positive, predicted_positive), execution) in enumerate(
+        zip(rows, outcomes, executions),
+        start=1,
+    ):
+        occurrence = commitment(1000 + index)
+        binding = (
+            exact_binding(row, occurrence, execution=execution)
+            if predicted_positive is not None
+            else None
+        )
+        contexts.append(owner_context(row, occurrence, binding=binding, actual_positive=actual_positive))
+    result = CohortBuilder.build(dataset, cohort_request(dataset, purpose), tuple(contexts))
+    return dataset, result
+
+
+def metric(engine_summary, kind):
+    return next(item for item in engine_summary.metrics if item.kind == kind)
+
+
+class CohortQualityMetricsTest(unittest.TestCase):
+    def testKnownConfusionMatrixUsesExactMatureLabelsAndKeepsFprSampleConditional(self):
+        outcomes = [(True, True)] * 8 + [(True, False)] * 2 + [(False, True)] * 2 + [(False, False)] * 18
+        dataset, cohort = build_quality_case(
+            outcomes,
+            executions=[ExecutionObservation.EXECUTED] * len(outcomes),
+        )
+
+        assessment = build_cohort_quality_assessment(cohort)
+
+        self.assertEqual(dataset.source_sha256, assessment.dataset_snapshot_commitment)
+        self.assertEqual(CohortStatus.ELIGIBLE_SAMPLE, assessment.cohort_status)
+        self.assertTrue(assessment.feedback_selection_biased)
+        self.assertEqual(30, assessment.label_coverage.numerator)
+        self.assertEqual(30, assessment.label_coverage.denominator)
+        self.assertEqual(1.0, assessment.label_coverage.value)
+        self.assertEqual(QualityMetricState.UNAVAILABLE, assessment.feedback_coverage.state)
+        self.assertEqual(QualityMetricReason.UNKNOWN_POPULATION_DENOMINATOR, assessment.feedback_coverage.reason)
+        self.assertEqual(tuple(item.engine for item in assessment.engines), ENGINES)
+        model = assessment.engines[ML_ENGINE.canonical_order]
+        self.assertEqual(EngineOutputSemantics.EXACT_ML_PREDICTION, model.output_semantics)
+        self.assertEqual((8, 2, 18, 2), (
+            model.confusion_matrix.true_positive,
+            model.confusion_matrix.false_positive,
+            model.confusion_matrix.true_negative,
+            model.confusion_matrix.false_negative,
+        ))
+        self.assertEqual(30, model.evaluated_count)
+        self.assertEqual(RISK_POLICY, model.classification_policy)
+        self.assertEqual(0.8, metric(model, QualityMetricKind.PRECISION).value)
+        self.assertEqual(0.8, metric(model, QualityMetricKind.RECALL).value)
+        sample_fpr = metric(model, QualityMetricKind.SAMPLE_CONDITIONAL_FALSE_POSITIVE_RATE)
+        self.assertEqual(2, sample_fpr.numerator)
+        self.assertEqual(20, sample_fpr.denominator)
+        self.assertEqual(MetricDenominatorBasis.SCORED_LABEL_ELIGIBLE_COHORT, sample_fpr.denominator_basis)
+        self.assertEqual(0.1, sample_fpr.value)
+        self.assertEqual(30, model.actual_executed_count)
+        self.assertEqual(
+            QualityMetricState.UNAVAILABLE,
+            metric(model, QualityMetricKind.POPULATION_FALSE_POSITIVE_RATE).state,
+        )
+        self.assertEqual(
+            QualityMetricReason.SCORE_IS_RANKING_ONLY,
+            metric(model, QualityMetricKind.CALIBRATION_ERROR).reason,
+        )
+        self.assertEqual(QualityMetricState.INSUFFICIENT_EVIDENCE, model.sample_adequacy.state)
+        self.assertEqual(
+            QualityMetricReason.NO_APPROVED_SAMPLE_ADEQUACY_POLICY,
+            model.sample_adequacy.reason,
+        )
+        self.assertEqual(1.0, metric(model, QualityMetricKind.EXECUTION_COVERAGE).value)
+        self.assertEqual(
+            QualityMetricReason.EXACT_CLASSIFIER_OUTPUT_UNAVAILABLE,
+            metric(assessment.engines[RULES_ENGINE.canonical_order], QualityMetricKind.PRECISION).reason,
+        )
+        velocity = assessment.engines[2]
+        self.assertEqual(QualityMetricState.NOT_APPLICABLE, metric(velocity, QualityMetricKind.PRECISION).state)
+        self.assertEqual(
+            QualityMetricState.UNAVAILABLE,
+            metric(velocity, QualityMetricKind.DIAGNOSTIC_SIGNAL_COUNT).state,
+        )
+        self.assertTrue(
+            all(
+                summary.sample_adequacy.state == QualityMetricState.INSUFFICIENT_EVIDENCE
+                for summary in assessment.engines
+            )
+        )
+
+    def testZeroPredictedPositivesAndNoEligibleNegativesHaveUndefinedRates(self):
+        _, cohort = build_quality_case([(True, False), (True, False)])
+
+        assessment = build_cohort_quality_assessment(cohort)
+
+        model = assessment.engines[ML_ENGINE.canonical_order]
+        precision = metric(model, QualityMetricKind.PRECISION)
+        recall = metric(model, QualityMetricKind.RECALL)
+        fpr = metric(model, QualityMetricKind.SAMPLE_CONDITIONAL_FALSE_POSITIVE_RATE)
+        self.assertEqual(QualityMetricState.UNAVAILABLE, precision.state)
+        self.assertEqual(QualityMetricReason.NO_PREDICTED_POSITIVES, precision.reason)
+        self.assertIsNone(precision.value)
+        self.assertEqual((0, 2), (recall.numerator, recall.denominator))
+        self.assertEqual(0.0, recall.value)
+        self.assertEqual(QualityMetricState.UNAVAILABLE, fpr.state)
+        self.assertEqual(QualityMetricReason.NO_ACTUAL_NEGATIVES, fpr.reason)
+        self.assertIsNone(fpr.value)
+
+    def testMissingPredictionDoesNotBecomeAConfusionMatrixNegativeAndExecutionNeedsEvidence(self):
+        outcomes = [(True, True), (False, False), (True, None)]
+        executions = [
+            ExecutionObservation.EXECUTED,
+            ExecutionObservation.NOT_REGISTERED,
+            None,
+        ]
+        _, cohort = build_quality_case(outcomes, executions=executions)
+
+        assessment = build_cohort_quality_assessment(cohort)
+
+        model = assessment.engines[ML_ENGINE.canonical_order]
+        self.assertEqual(3, model.mature_label_count)
+        self.assertEqual(2, model.complete_admitted_evidence_count)
+        self.assertEqual(2, model.evaluated_count)
+        self.assertEqual((1, 0, 1, 0), (
+            model.confusion_matrix.true_positive,
+            model.confusion_matrix.false_positive,
+            model.confusion_matrix.true_negative,
+            model.confusion_matrix.false_negative,
+        ))
+        self.assertEqual(
+            ((ExecutionObservation.EXECUTED, 1), (ExecutionObservation.NOT_REGISTERED, 1)),
+            model.execution_counts,
+        )
+        self.assertEqual(1, model.execution_unknown_count)
+        self.assertEqual(
+            QualityMetricReason.EXECUTION_OBSERVATIONS_INCOMPLETE,
+            metric(model, QualityMetricKind.EXECUTION_COVERAGE).reason,
+        )
+        self.assertEqual(ReasonCode.EVIDENCE_ABSENT, model.exclusions[0].reason)
+        self.assertEqual(
+            QualityMetricReason.FALLBACK_EVENTS_UNOBSERVED,
+            metric(model, QualityMetricKind.FALLBACK_RATE).reason,
+        )
+        self.assertEqual(
+            QualityMetricReason.ABSTENTION_EVENTS_UNOBSERVED,
+            metric(model, QualityMetricKind.ABSTENTION_RATE).reason,
+        )
+
+    def testDifferentExactModelIdentitiesAreNotPooledIntoOneMetric(self):
+        first = ml_row(1, True, True)
+        second = ml_row(2, False, False)
+        second["mlModelVersion"] = "model-2"
+        dataset = build_dataset([first, second])
+        contexts = []
+        for index, row in enumerate((first, second), start=1):
+            occurrence = commitment(1500 + index)
+            contexts.append(owner_context(
+                row,
+                occurrence,
+                binding=exact_binding(row, occurrence),
+                actual_positive=index == 1,
+            ))
+        cohort = CohortBuilder.build(dataset, cohort_request(dataset), tuple(contexts))
+
+        assessment = build_cohort_quality_assessment(cohort)
+
+        model = assessment.engines[ML_ENGINE.canonical_order]
+        self.assertEqual(2, model.complete_admitted_evidence_count)
+        self.assertEqual(2, model.model_identity_group_count)
+        self.assertIsNone(model.model_identity)
+        self.assertIsNone(model.confusion_matrix)
+        self.assertEqual(0, model.evaluated_count)
+        self.assertEqual(
+            QualityMetricReason.MODEL_IDENTITIES_NOT_HOMOGENEOUS,
+            metric(model, QualityMetricKind.PRECISION).reason,
+        )
+        self.assertEqual(
+            QualityMetricReason.MODEL_IDENTITIES_NOT_HOMOGENEOUS,
+            metric(model, QualityMetricKind.EVALUATED_COVERAGE).reason,
+        )
+
+    def testRetrospectiveGraphMetricsStayLabelFreeAndClassifierMetricsAreNotApplicable(self):
+        row = record(
+            evaluationRecordId="eval_00000000000000000000000000000001",
+            transactionReference="txnref_00000000000000000000000000000001",
+        )
+        dataset = build_dataset([row])
+        occurrence = commitment(2001)
+        graph_binding = exact_binding(row, occurrence, engine=GRAPH_ENGINE, execution=ExecutionObservation.EXECUTED)
+        context = owner_context(row, occurrence, binding=graph_binding, graph_label=True)
+        cohort = CohortBuilder.build(
+            dataset,
+            cohort_request(dataset, CohortPurpose.RETROSPECTIVE_GRAPH_DIAGNOSTIC),
+            (context,),
+        )
+
+        assessment = build_cohort_quality_assessment(cohort)
+
+        self.assertEqual(QualityMetricState.NOT_APPLICABLE, assessment.label_coverage.state)
+        graph = assessment.engines[GRAPH_ENGINE.canonical_order]
+        self.assertEqual(EngineOutputSemantics.RETROSPECTIVE_DIAGNOSTIC, graph.output_semantics)
+        self.assertEqual(0, graph.mature_label_count)
+        self.assertEqual(QualityMetricState.NOT_APPLICABLE, metric(graph, QualityMetricKind.PRECISION).state)
+        self.assertEqual(1, graph.complete_admitted_evidence_count)
+        self.assertEqual(1, graph.execution_counts[0][1])
+
+    def testMetricContractsRejectImpossibleCountsAndNonFiniteValues(self):
+        with self.assertRaisesRegex(CohortMetricError, "QUALITY_METRIC_COUNTS_INVALID"):
+            QualityMetricResult(
+                QualityMetricKind.PRECISION,
+                QualityMetricState.APPLICABLE,
+                2,
+                1,
+                2.0,
+                None,
+                MetricDenominatorBasis.SCORED_LABEL_ELIGIBLE_COHORT,
+            )
+        with self.assertRaisesRegex(CohortMetricError, "APPLICABLE_QUALITY_METRIC_INVALID"):
+            QualityMetricResult(
+                QualityMetricKind.PRECISION,
+                QualityMetricState.APPLICABLE,
+                0,
+                1,
+                math.nan,
+                None,
+                MetricDenominatorBasis.SCORED_LABEL_ELIGIBLE_COHORT,
+            )
+        with self.assertRaisesRegex(CohortMetricError, "CONFUSION_MATRIX_TOTAL_INVALID"):
+            ConfusionMatrix(1000, 1, 0, 0)
+
+    def testNonFiniteExactModelScoreIsRejectedAtMetricBoundary(self):
+        row = ml_row(1, True, True)
+        dataset = build_dataset([row])
+        invalid_record = replace(dataset.records[0], ml_prediction_score=math.nan)
+        invalid_dataset = replace(dataset, records=(invalid_record,))
+        occurrence = commitment(3001)
+        binding = exact_binding(row, occurrence)
+        cohort = CohortBuilder.build(
+            invalid_dataset,
+            cohort_request(invalid_dataset),
+            (owner_context(row, occurrence, binding=binding),),
+        )
+
+        with self.assertRaisesRegex(CohortMetricError, "ML_EXACT_SCORE_INVALID"):
+            build_cohort_quality_assessment(cohort)
+
+    def testEmptyAndTruncatedCohortsKeepLimitationsAndNoAdequacyPass(self):
+        _, empty_cohort = build_quality_case([])
+        empty = build_cohort_quality_assessment(empty_cohort)
+        self.assertEqual(CohortStatus.INSUFFICIENT_EVIDENCE, empty.cohort_status)
+        self.assertEqual(QualityMetricState.UNAVAILABLE, empty.label_coverage.state)
+        self.assertIsNone(empty.engines[ML_ENGINE.canonical_order].confusion_matrix)
+        self.assertEqual(
+            QualityMetricState.INSUFFICIENT_EVIDENCE,
+            empty.engines[ML_ENGINE.canonical_order].sample_adequacy.state,
+        )
+
+        _, partial_cohort = build_quality_case([(True, True)], truncated=True)
+        partial = build_cohort_quality_assessment(partial_cohort)
+        self.assertEqual(CohortStatus.PARTIAL, partial.cohort_status)
+        self.assertTrue(partial.source_truncated)
+        self.assertIn("SOURCE_DATASET_TRUNCATED", partial.limitations)
+        self.assertEqual(
+            QualityMetricState.INSUFFICIENT_EVIDENCE,
+            partial.engines[ML_ENGINE.canonical_order].sample_adequacy.state,
+        )
+
+    def testLabelCoverageIsSeparateFromScoringWindowAndEngineEvidenceCoverage(self):
+        row = ml_row(1, True, True)
+        dataset = build_dataset([row])
+        occurrence = commitment(3101)
+        request = replace(
+            cohort_request(dataset),
+            event_from_inclusive=EVENT_AT + timedelta(minutes=1),
+            event_to_inclusive=EVENT_AT + timedelta(minutes=1),
+        )
+        cohort = CohortBuilder.build(
+            dataset,
+            request,
+            (owner_context(row, occurrence, binding=exact_binding(row, occurrence)),),
+        )
+
+        assessment = build_cohort_quality_assessment(cohort)
+
+        self.assertEqual(0, assessment.cohort_member_count)
+        self.assertEqual(1, assessment.mature_label_count)
+        self.assertEqual(1.0, assessment.label_coverage.value)
+        self.assertEqual(
+            QualityMetricState.UNAVAILABLE,
+            metric(assessment.engines[ML_ENGINE.canonical_order], QualityMetricKind.EVIDENCE_COVERAGE).state,
+        )
+
+
+def build_comparison_case(specifications, *, truncated=False):
+    rows = []
+    for index, specification in enumerate(specifications, start=1):
+        row = ml_row(index, specification["actual_positive"], specification["ml_positive"])
+        row["transactionReference"] = f"txnref_{specification.get('transaction_group', index):032x}"
+        row["rulesRiskLevel"] = "HIGH" if specification["rules_positive"] else "LOW"
+        row["mlPredictionScore"] = specification.get("score", 0.9 if specification["ml_positive"] else 0.1)
+        if "model_version" in specification:
+            row["mlModelVersion"] = specification["model_version"]
+            row["mlModelArtifactSha256"] = specification.get("model_artifact", "6" * 64)
+        rows.append(row)
+    dataset = build_dataset(rows, truncated=truncated)
+    contexts = []
+    for index, (row, specification) in enumerate(zip(rows, specifications), start=1):
+        occurrence = commitment(5000 + index)
+        bindings = []
+        if specification.get("rules_admitted", True):
+            bindings.append(exact_binding(row, occurrence, engine=RULES_ENGINE))
+        if specification.get("ml_admitted", True):
+            evidence_occurrence = specification.get("ml_occurrence", occurrence)
+            bindings.append(exact_binding(row, evidence_occurrence, engine=ML_ENGINE))
+        if specification.get("velocity_admitted", False):
+            bindings.append(exact_binding(
+                row,
+                occurrence,
+                engine=ENGINES[2],
+                execution=ExecutionObservation.EXECUTED,
+            ))
+        context = owner_context(row, occurrence, actual_positive=specification["actual_positive"])
+        contexts.append(replace(context, engine_evidence=tuple(bindings)))
+    return dataset, CohortBuilder.build(dataset, cohort_request(dataset), tuple(contexts))
+
+
+class CohortComparisonMetricsTest(unittest.TestCase):
+    def testPairedRulesAndMlMetricsUseExactIntersectionAndStableTopKBudgets(self):
+        specifications = [
+            {"actual_positive": True, "rules_positive": True, "ml_positive": True, "score": 0.8},
+            {"actual_positive": False, "rules_positive": False, "ml_positive": True, "score": 0.8},
+            {"actual_positive": False, "rules_positive": True, "ml_positive": True, "score": 0.9},
+            {"actual_positive": True, "rules_positive": False, "ml_positive": False, "score": 0.1},
+        ]
+        _, cohort = build_comparison_case(specifications)
+
+        assessment = build_cohort_comparison_assessment(cohort, top_k_values=(0, 2, 100))
+
+        self.assertEqual(RULES_ENGINE, assessment.baseline_engine)
+        self.assertEqual(ML_ENGINE, assessment.candidate_engine)
+        self.assertEqual(RISK_POLICY, assessment.classification_policy)
+        self.assertEqual(4, assessment.baseline_eligible_count)
+        self.assertEqual(4, assessment.candidate_eligible_count)
+        self.assertEqual(4, assessment.common_evidence_count)
+        self.assertEqual(4, assessment.common_labelled_count)
+        self.assertEqual(4, assessment.compared_count)
+        self.assertEqual(QualityMetricState.APPLICABLE, assessment.comparison_state)
+        self.assertEqual((1, 1, 1, 1), (
+            assessment.baseline_metrics.confusion_matrix.true_positive,
+            assessment.baseline_metrics.confusion_matrix.false_positive,
+            assessment.baseline_metrics.confusion_matrix.true_negative,
+            assessment.baseline_metrics.confusion_matrix.false_negative,
+        ))
+        self.assertEqual((1, 2, 0, 1), (
+            assessment.candidate_metrics.confusion_matrix.true_positive,
+            assessment.candidate_metrics.confusion_matrix.false_positive,
+            assessment.candidate_metrics.confusion_matrix.true_negative,
+            assessment.candidate_metrics.confusion_matrix.false_negative,
+        ))
+        self.assertEqual((1, 4), (
+            assessment.disagreement_metric.numerator,
+            assessment.disagreement_metric.denominator,
+        ))
+        self.assertEqual(0.25, assessment.disagreement_metric.value)
+        self.assertEqual(
+            MetricDenominatorBasis.PAIRED_LABELLED_ENGINE_INTERSECTION,
+            assessment.disagreement_metric.denominator_basis,
+        )
+        self.assertEqual((1, 2), (
+            assessment.false_positive_overlap_metric.numerator,
+            assessment.false_positive_overlap_metric.denominator,
+        ))
+        self.assertEqual(0.5, assessment.false_positive_overlap_metric.value)
+        self.assertEqual(
+            MetricDenominatorBasis.PAIRED_FALSE_POSITIVE_UNION,
+            assessment.false_positive_overlap_metric.denominator_basis,
+        )
+
+        zero_budget, tied_budget, excess_budget = assessment.alert_budgets
+        self.assertEqual(QualityMetricState.UNAVAILABLE, zero_budget.precision_at_k.state)
+        self.assertEqual(0.0, zero_budget.recall_at_k.value)
+        self.assertEqual((2, 4, 1), (
+            tied_budget.effective_k,
+            tied_budget.ranked_count,
+            tied_budget.positive_at_k,
+        ))
+        self.assertEqual((1, 2), (tied_budget.precision_at_k.numerator, tied_budget.precision_at_k.denominator))
+        self.assertEqual((1, 2), (tied_budget.recall_at_k.numerator, tied_budget.recall_at_k.denominator))
+        self.assertEqual(0.5, tied_budget.precision_at_k.value)
+        self.assertEqual(0.5, tied_budget.recall_at_k.value)
+        self.assertEqual(
+            MetricDenominatorBasis.DECLARED_ALERT_BUDGET_K,
+            tied_budget.precision_at_k.denominator_basis,
+        )
+        self.assertEqual(
+            MetricDenominatorBasis.ML_RANKABLE_LABELLED_COHORT,
+            tied_budget.recall_at_k.denominator_basis,
+        )
+        self.assertEqual((4, 2, 1.0), (
+            excess_budget.effective_k,
+            excess_budget.precision_at_k.numerator,
+            excess_budget.recall_at_k.value,
+        ))
+        self.assertEqual("HYPOTHETICAL_COHORT_RECORD_COUNT", tied_budget.budget_unit)
+        self.assertEqual(
+            QualityMetricReason.SCORE_IS_RANKING_ONLY,
+            assessment.calibration_metric.reason,
+        )
+        self.assertEqual(
+            assessment,
+            build_cohort_comparison_assessment(cohort, top_k_values=(0, 2, 100)),
+        )
+
+    def testEmptyBudgetAndNoPositiveLabelsHaveUndefinedRates(self):
+        _, empty_cohort = build_comparison_case([])
+        empty = build_cohort_comparison_assessment(empty_cohort, top_k_values=(0, 5))
+        self.assertIsNone(empty.alert_budgets[0].effective_k)
+        self.assertEqual(
+            QualityMetricReason.NO_COMPARABLE_CLASSIFIER_EVIDENCE,
+            empty.alert_budgets[0].precision_at_k.reason,
+        )
+
+        _, negatives_only = build_comparison_case([
+            {"actual_positive": False, "rules_positive": False, "ml_positive": False},
+        ])
+        no_positive_assessment = build_cohort_comparison_assessment(negatives_only, top_k_values=(1,))
+        budget = no_positive_assessment.alert_budgets[0]
+        self.assertEqual(0.0, budget.precision_at_k.value)
+        self.assertEqual(QualityMetricState.UNAVAILABLE, budget.recall_at_k.state)
+        self.assertEqual(QualityMetricReason.NO_ACTUAL_POSITIVES, budget.recall_at_k.reason)
+
+    def testSameTransactionWithDifferentScoredOccurrencesDoesNotCreatePair(self):
+        _, cohort = build_comparison_case([
+            {
+                "actual_positive": True,
+                "rules_positive": True,
+                "ml_positive": True,
+                "rules_admitted": True,
+                "ml_admitted": False,
+                "transaction_group": 77,
+            },
+            {
+                "actual_positive": False,
+                "rules_positive": False,
+                "ml_positive": False,
+                "rules_admitted": False,
+                "ml_admitted": True,
+                "transaction_group": 77,
+            },
+        ])
+
+        assessment = build_cohort_comparison_assessment(cohort)
+
+        self.assertEqual(1, assessment.baseline_eligible_count)
+        self.assertEqual(1, assessment.candidate_eligible_count)
+        self.assertEqual(0, assessment.common_evidence_count)
+        self.assertEqual(0, assessment.compared_count)
+        self.assertEqual(QualityMetricState.INSUFFICIENT_EVIDENCE, assessment.comparison_state)
+        self.assertEqual(
+            QualityMetricReason.NO_COMPARABLE_CLASSIFIER_EVIDENCE,
+            assessment.comparison_reason,
+        )
+
+    def testMixedModelIdentitiesAreNotPooledForComparisonOrRanking(self):
+        _, cohort = build_comparison_case([
+            {"actual_positive": True, "rules_positive": True, "ml_positive": True},
+            {
+                "actual_positive": False,
+                "rules_positive": False,
+                "ml_positive": False,
+                "model_version": "model-2",
+                "model_artifact": "7" * 64,
+            },
+        ])
+
+        assessment = build_cohort_comparison_assessment(cohort, top_k_values=(1,))
+
+        self.assertEqual(QualityMetricState.INSUFFICIENT_EVIDENCE, assessment.comparison_state)
+        self.assertEqual(
+            QualityMetricReason.MODEL_IDENTITIES_NOT_HOMOGENEOUS,
+            assessment.comparison_reason,
+        )
+        self.assertIsNone(assessment.baseline_metrics)
+        self.assertIsNone(assessment.candidate_metrics)
+        self.assertIsNone(assessment.alert_budgets[0].effective_k)
+        self.assertEqual(
+            QualityMetricReason.MODEL_IDENTITIES_NOT_HOMOGENEOUS,
+            assessment.alert_budgets[0].precision_at_k.reason,
+        )
+
+    def testUnsupportedDiagnosticSegmentWorkloadAndAmountMetricsStayUnavailable(self):
+        _, cohort = build_comparison_case([
+            {"actual_positive": True, "rules_positive": True, "ml_positive": True},
+            {"actual_positive": False, "rules_positive": False, "ml_positive": False},
+        ])
+
+        assessment = build_cohort_comparison_assessment(cohort, candidate_engine=ENGINES[2])
+        availability = {item.kind: item for item in assessment.evidence_availability}
+
+        self.assertEqual(QualityMetricState.NOT_APPLICABLE, assessment.comparison_state)
+        self.assertEqual((), assessment.alert_budgets)
+        self.assertEqual(
+            QualityMetricState.UNAVAILABLE,
+            availability[ComparisonEvidenceKind.DIAGNOSTIC_CONTRIBUTION].state,
+        )
+        self.assertEqual(
+            QualityMetricReason.EXECUTION_OBSERVATIONS_INCOMPLETE,
+            availability[ComparisonEvidenceKind.DIAGNOSTIC_CONTRIBUTION].reason,
+        )
+        self.assertEqual(0, availability[ComparisonEvidenceKind.DIAGNOSTIC_CONTRIBUTION].executed_count)
+        self.assertEqual(2, availability[ComparisonEvidenceKind.DIAGNOSTIC_CONTRIBUTION].execution_unknown_count)
+        self.assertEqual(
+            QualityMetricState.INSUFFICIENT_EVIDENCE,
+            availability[ComparisonEvidenceKind.SEGMENT_REFERENCE].state,
+        )
+        self.assertEqual(
+            QualityMetricState.UNAVAILABLE,
+            availability[ComparisonEvidenceKind.ANALYST_WORKLOAD].state,
+        )
+        self.assertEqual(
+            QualityMetricState.UNAVAILABLE,
+            availability[ComparisonEvidenceKind.ACTUAL_ALERT_VOLUME].state,
+        )
+        self.assertEqual(
+            QualityMetricReason.NO_ADMITTED_AMOUNT_CURRENCY_EVIDENCE,
+            availability[ComparisonEvidenceKind.FRAUD_AMOUNT_CAPTURE].reason,
+        )
+
+        _, admitted_diagnostic_cohort = build_comparison_case([
+            {"actual_positive": True, "rules_positive": True, "ml_positive": True, "velocity_admitted": True},
+            {"actual_positive": False, "rules_positive": False, "ml_positive": False},
+        ])
+        admitted_diagnostic = build_cohort_comparison_assessment(
+            admitted_diagnostic_cohort,
+            candidate_engine=ENGINES[2],
+        )
+        admitted_availability = {item.kind: item for item in admitted_diagnostic.evidence_availability}
+        self.assertEqual(1, admitted_availability[ComparisonEvidenceKind.DIAGNOSTIC_CONTRIBUTION].executed_count)
+        self.assertEqual(0, admitted_availability[ComparisonEvidenceKind.DIAGNOSTIC_CONTRIBUTION].observed_count)
+        self.assertEqual(
+            QualityMetricReason.NO_ADMITTED_DIAGNOSTIC_SIGNAL_VALUES,
+            admitted_availability[ComparisonEvidenceKind.DIAGNOSTIC_CONTRIBUTION].reason,
+        )
+
+    def testRetrospectiveGraphEvidenceCannotEnterScoringTimePairComparison(self):
+        row = record(
+            evaluationRecordId="eval_00000000000000000000000000000051",
+            transactionReference="txnref_00000000000000000000000000000051",
+        )
+        dataset = build_dataset([row])
+        occurrence = commitment(5051)
+        graph_binding = exact_binding(
+            row,
+            occurrence,
+            engine=GRAPH_ENGINE,
+            execution=ExecutionObservation.EXECUTED,
+        )
+        context = owner_context(row, occurrence, binding=graph_binding, graph_label=True)
+        graph_cohort = CohortBuilder.build(
+            dataset,
+            cohort_request(dataset, CohortPurpose.RETROSPECTIVE_GRAPH_DIAGNOSTIC),
+            (context,),
+        )
+
+        assessment = build_cohort_comparison_assessment(
+            graph_cohort,
+            baseline_engine=GRAPH_ENGINE,
+            candidate_engine=ML_ENGINE,
+        )
+
+        self.assertEqual(QualityMetricState.NOT_APPLICABLE, assessment.comparison_state)
+        self.assertIsNone(assessment.information_time_basis)
+        self.assertEqual(0, assessment.common_labelled_count)
+        self.assertEqual(
+            QualityMetricReason.NO_COMPARABLE_CLASSIFIER_EVIDENCE,
+            assessment.calibration_metric.reason,
+        )
+
+    def testTruncatedCohortAndTrainingSplitLeakageRemainExplicit(self):
+        _, partial = build_comparison_case(
+            [{"actual_positive": True, "rules_positive": True, "ml_positive": True}],
+            truncated=True,
+        )
+        partial_assessment = build_cohort_comparison_assessment(partial)
+        self.assertEqual(QualityMetricState.INSUFFICIENT_EVIDENCE, partial_assessment.comparison_state)
+        self.assertEqual(QualityMetricReason.COHORT_NOT_COMPLETE, partial_assessment.comparison_reason)
+        self.assertTrue(partial_assessment.source_truncated)
+
+        row = ml_row(9, True, True)
+        dataset = build_dataset([row])
+        base_request = cohort_request(dataset)
+        split_request = replace(
+            base_request,
+            training_population_commitment=commitment(9900),
+            training_cutoff=datetime(2026, 6, 2, tzinfo=UTC),
+            training_transaction_references=(row["transactionReference"],),
+        )
+        bindings = (
+            exact_binding(row, commitment(9901), engine=RULES_ENGINE),
+            exact_binding(row, commitment(9901), engine=ML_ENGINE),
+        )
+        context = replace(
+            owner_context(row, commitment(9901), actual_positive=True),
+            engine_evidence=bindings,
+        )
+        split_cohort = CohortBuilder.build(dataset, split_request, (context,))
+
+        split_assessment = build_cohort_comparison_assessment(split_cohort)
+
+        self.assertEqual(commitment(9900), split_assessment.training_population_commitment)
+        self.assertEqual(1, split_assessment.split_leakage_exclusion_count)
+        self.assertEqual(QualityMetricState.INSUFFICIENT_EVIDENCE, split_assessment.comparison_state)
+
+    def testInvalidScoresAndInvalidBudgetOrderAreRejected(self):
+        _, cohort = build_comparison_case([
+            {"actual_positive": True, "rules_positive": True, "ml_positive": True},
+        ])
+        member = cohort.members[0]
+        invalid_record = replace(member.record, ml_prediction_score=math.nan)
+        invalid_cohort = replace(cohort, members=(replace(member, record=invalid_record),))
+        with self.assertRaisesRegex(CohortMetricError, "ML_RANKING_SCORE_INVALID"):
+            build_cohort_comparison_assessment(invalid_cohort)
+        with self.assertRaisesRegex(CohortMetricError, "ALERT_BUDGET_ORDER_INVALID"):
+            build_cohort_comparison_assessment(cohort, top_k_values=(2, 1))
+
+
+RISK_POLICY = "RISK_HIGH_OR_CRITICAL_POSITIVE_V1"
+
+
+class EngineQualityGatesTest(unittest.TestCase):
+    def testRealAssessmentReportsFourDimensionsAndBlocksAllSixEngineSlots(self):
+        _, cohort = build_quality_case([(True, None)])
+        quality = build_cohort_quality_assessment(cohort)
+
+        assessment = assess_engine_quality_gates(quality)
+
+        self.assertEqual(ENGINES, tuple(item.engine for item in assessment.engines))
+        self.assertEqual(GateOutcome.BLOCKED, assessment.gate.outcome)
+        for result in assessment.engines:
+            self.assertEqual(4, len(result.dimensions))
+            self.assertEqual(GateOutcome.BLOCKED, result.gate.outcome)
+            self.assertEqual(2, len(result.dimensions[1].checks))
+            self.assertEqual(
+                GateOutcome.BLOCKED,
+                result.dimensions[1].checks[0].assessment.outcome,
+            )
+            self.assertEqual(
+                ReasonCode.QUALITY_GATE_POLICY_UNAVAILABLE,
+                result.dimensions[1].checks[0].assessment.reasons[0].code,
+            )
+
+    def testPopulationLimitationsRemainVisibleUnderPolicyBlock(self):
+        _, cohort = build_quality_case([(True, None)])
+        quality = build_cohort_quality_assessment(cohort)
+
+        assessment = assess_engine_quality_gates(quality)
+        data_dimension = assessment.engines[0].dimensions[1]
+
+        self.assertEqual(GateOutcome.BLOCKED, data_dimension.gate.outcome)
+        self.assertEqual(2, len(data_dimension.checks))
+        self.assertEqual(GateOutcome.BLOCKED, data_dimension.checks[0].assessment.outcome)
+        self.assertEqual(GateOutcome.INSUFFICIENT_EVIDENCE, data_dimension.checks[1].assessment.outcome)
+        self.assertEqual(
+            quality.engines[0].metrics + (quality.engines[0].sample_adequacy,),
+            assessment.engines[0].metrics,
+        )
+
+    def testPairedComparisonEvidenceIsBoundToTheSameSnapshotAndEngineModels(self):
+        _, cohort = build_comparison_case([
+            {"actual_positive": True, "rules_positive": True, "ml_positive": True},
+            {"actual_positive": False, "rules_positive": False, "ml_positive": True},
+        ])
+        quality = build_cohort_quality_assessment(cohort)
+        comparison = build_cohort_comparison_assessment(cohort, top_k_values=(1,))
+
+        assessment = assess_engine_quality_gates(quality, comparison)
+
+        self.assertEqual(comparison, assessment.context.comparison_assessment)
+        self.assertEqual(comparison.baseline_metrics.metrics, assessment.engines[0].comparison_metrics)
+        self.assertEqual(comparison.candidate_metrics.metrics, assessment.engines[1].comparison_metrics)
+        _, unrelated_cohort = build_quality_case([(True, None)])
+        with self.assertRaisesRegex(EngineQualityGateError, "COMPARISON_CONTEXT_MISMATCH"):
+            assess_engine_quality_gates(build_cohort_quality_assessment(unrelated_cohort), comparison)
+
+    def testSyntheticCriterionUsesRawValuesAndDeclaredBoundaryDirection(self):
+        evidence, criterion = synthetic_metric_case()
+
+        self.assertEqual(GateOutcome.PASS, compare_synthetic_metric_criterion(evidence, criterion).outcome)
+        below_threshold = replace(criterion, threshold=0.80000001)
+        self.assertEqual(GateOutcome.FAIL, compare_synthetic_metric_criterion(evidence, below_threshold).outcome)
+        at_most = replace(criterion, direction=CriterionDirection.AT_MOST, threshold=0.8)
+        self.assertEqual(GateOutcome.PASS, compare_synthetic_metric_criterion(evidence, at_most).outcome)
+
+    def testSyntheticCriterionRejectsIdentityAndDenominatorMismatches(self):
+        evidence, criterion = synthetic_metric_case()
+
+        with self.assertRaisesRegex(EngineQualityGateError, "CONTEXT_MISMATCH"):
+            compare_synthetic_metric_criterion(evidence, replace(criterion, policy_identity="9" * 64))
+        with self.assertRaisesRegex(EngineQualityGateError, "CONTEXT_MISMATCH"):
+            compare_synthetic_metric_criterion(evidence, replace(criterion, scope_commitment="8" * 64))
+        with self.assertRaisesRegex(EngineQualityGateError, "CONTEXT_MISMATCH"):
+            compare_synthetic_metric_criterion(evidence, replace(criterion, dataset_snapshot_commitment="9" * 64))
+        with self.assertRaisesRegex(EngineQualityGateError, "DENOMINATOR_MISMATCH"):
+            compare_synthetic_metric_criterion(
+                evidence,
+                replace(criterion, denominator_basis=MetricDenominatorBasis.PAIRED_LABELLED_ENGINE_INTERSECTION),
+            )
+
+    def testSyntheticCriterionBindsMetricCohortAndExactBudget(self):
+        metric = QualityMetricResult(
+            QualityMetricKind.PRECISION_AT_K,
+            QualityMetricState.APPLICABLE,
+            4,
+            5,
+            0.8,
+            None,
+            MetricDenominatorBasis.DECLARED_ALERT_BUDGET_K,
+        )
+        evidence, criterion = synthetic_metric_case(metric=metric, budget_k=5)
+        criterion = replace(criterion, minimum_denominator=5)
+
+        self.assertEqual(GateOutcome.PASS, compare_synthetic_metric_criterion(evidence, criterion).outcome)
+        with self.assertRaisesRegex(EngineQualityGateError, "CONTEXT_MISMATCH"):
+            compare_synthetic_metric_criterion(evidence, replace(criterion, budget_k=10))
+        with self.assertRaisesRegex(EngineQualityGateError, "CONTEXT_MISMATCH"):
+            compare_synthetic_metric_criterion(evidence, replace(criterion, metric_cohort_commitment="9" * 64))
+
+    def testWrongEngineMetricSemanticsAreRejected(self):
+        with self.assertRaisesRegex(EngineQualityGateError, "SEMANTICS_MISMATCH"):
+            synthetic_metric_case(engine=ENGINES[4], semantics=EngineOutputSemantics.EXACT_ML_PREDICTION)
+
+        evidence, criterion = synthetic_metric_case()
+        with self.assertRaisesRegex(EngineQualityGateError, "CONTEXT_MISMATCH"):
+            compare_synthetic_metric_criterion(
+                evidence,
+                replace(
+                    criterion,
+                    engine=ENGINES[0],
+                    output_semantics=EngineOutputSemantics.DECISION_CONTRIBUTOR,
+                    model_identity=None,
+                ),
+            )
+
+    def testUnavailableMetricAndInadequateDenominatorAreNotPositive(self):
+        unavailable = QualityMetricResult(
+            QualityMetricKind.PRECISION,
+            QualityMetricState.INSUFFICIENT_EVIDENCE,
+            None,
+            None,
+            None,
+            QualityMetricReason.NO_COMPARABLE_CLASSIFIER_EVIDENCE,
+            None,
+        )
+        evidence, criterion = synthetic_metric_case(metric=unavailable)
+        self.assertEqual(
+            GateOutcome.INSUFFICIENT_EVIDENCE,
+            compare_synthetic_metric_criterion(evidence, criterion).outcome,
+        )
+
+        small_metric = QualityMetricResult(
+            QualityMetricKind.PRECISION,
+            QualityMetricState.APPLICABLE,
+            1,
+            2,
+            0.5,
+            None,
+            MetricDenominatorBasis.SCORED_LABEL_ELIGIBLE_COHORT,
+        )
+        small_evidence, small_criterion = synthetic_metric_case(metric=small_metric)
+        self.assertEqual(
+            GateOutcome.INSUFFICIENT_EVIDENCE,
+            compare_synthetic_metric_criterion(small_evidence, small_criterion).outcome,
+        )
+
+    def testCalibrationCanBeNotApplicableOnlyForNonProbabilisticDiagnostic(self):
+        metric = QualityMetricResult(
+            QualityMetricKind.CALIBRATION_ERROR,
+            QualityMetricState.NOT_APPLICABLE,
+            None,
+            None,
+            None,
+            QualityMetricReason.METRIC_NOT_APPLICABLE,
+            None,
+        )
+        evidence, criterion = synthetic_metric_case(
+            metric=metric,
+            engine=ENGINES[4],
+            semantics=EngineOutputSemantics.BOUNDED_DIAGNOSTIC,
+            model_identity=None,
+            applicability=SyntheticCriterionApplicability.NON_PROBABILISTIC_CALIBRATION_NOT_APPLICABLE,
+        )
+        self.assertEqual(GateOutcome.NOT_APPLICABLE, compare_synthetic_metric_criterion(evidence, criterion).outcome)
+
+        mandatory_coverage = replace(metric, kind=QualityMetricKind.EVIDENCE_COVERAGE)
+        coverage_evidence, coverage_criterion = synthetic_metric_case(
+            metric=mandatory_coverage,
+            engine=ENGINES[4],
+            semantics=EngineOutputSemantics.BOUNDED_DIAGNOSTIC,
+            model_identity=None,
+        )
+        with self.assertRaisesRegex(EngineQualityGateError, "MARKED_NOT_APPLICABLE"):
+            compare_synthetic_metric_criterion(coverage_evidence, coverage_criterion)
+
+    def testInvalidNumericMetricIsRejectedByExistingMetricContract(self):
+        with self.assertRaisesRegex(CohortMetricError, "APPLICABLE_QUALITY_METRIC_INVALID"):
+            QualityMetricResult(
+                QualityMetricKind.PRECISION,
+                QualityMetricState.APPLICABLE,
+                1,
+                2,
+                math.nan,
+                None,
+                MetricDenominatorBasis.SCORED_LABEL_ELIGIBLE_COHORT,
+            )
+
+    def testAggregationPrecedenceAndEmptyInputNeverPass(self):
+        passed = GateAssessment(GateOutcome.PASS)
+        blocked = GateAssessment(
+            GateOutcome.BLOCKED,
+            (AssuranceReason(ReasonCode.QUALITY_GATE_POLICY_UNAVAILABLE),),
+        )
+        insufficient = GateAssessment(
+            GateOutcome.INSUFFICIENT_EVIDENCE,
+            (AssuranceReason(ReasonCode.INSUFFICIENT_SAMPLE),),
+        )
+        failed = GateAssessment(
+            GateOutcome.FAIL,
+            (AssuranceReason(ReasonCode.GATE_CRITERION_FAILED),),
+        )
+
+        self.assertEqual(GateOutcome.FAIL, _aggregate_gates((passed, passed, blocked, insufficient, failed)).outcome)
+        empty = _aggregate_gates(())
+        self.assertEqual(GateOutcome.BLOCKED, empty.outcome)
+        self.assertEqual(ReasonCode.QUALITY_GATE_POLICY_UNAVAILABLE, empty.reasons[0].code)
+
+    def testFreshnessUsesBoundContextAndOnlyAuthoritativeExpiry(self):
+        _, cohort = build_quality_case([(True, None)])
+        assessment = assess_engine_quality_gates(build_cohort_quality_assessment(cohort))
+        later = datetime(2030, 1, 1, tzinfo=UTC)
+
+        self.assertEqual(
+            GateFreshness.UNVERIFIED,
+            validate_gate_assessment_freshness(assessment, assessment.context, later),
+        )
+        changed = replace(assessment.context, dataset_snapshot_commitment="9" * 64)
+        self.assertEqual(GateFreshness.STALE, validate_gate_assessment_freshness(assessment, changed, later))
+        changed_authority = replace(assessment.context, owner_authority_identity="a" * 64)
+        self.assertEqual(
+            GateFreshness.STALE,
+            validate_gate_assessment_freshness(assessment, changed_authority, later),
+        )
+        changed_model_bindings = list(assessment.context.engine_models)
+        changed_model_bindings[ML_ENGINE.canonical_order] = replace(
+            changed_model_bindings[ML_ENGINE.canonical_order],
+            model_identity=ModelIdentity(MODEL_NAME, "model-2", FEATURE_VERSION, MODEL_ARTIFACT),
+            model_identity_group_count=1,
+        )
+        changed_model = replace(assessment.context, engine_models=tuple(changed_model_bindings))
+        self.assertEqual(GateFreshness.STALE, validate_gate_assessment_freshness(assessment, changed_model, later))
+
+        authorized = replace(
+            assessment.context,
+            gate_policy_identity="a" * 64,
+            evaluator_configuration_identity="b" * 64,
+            owner_authority_identity="c" * 64,
+        )
+        authorized_assessment = replace(assessment, context=authorized)
+        self.assertEqual(
+            GateFreshness.CURRENT,
+            validate_gate_assessment_freshness(authorized_assessment, authorized, later),
+        )
+        expiring = replace(authorized, authoritative_expires_at=datetime(2027, 1, 1, tzinfo=UTC))
+        expired_assessment = replace(assessment, context=expiring)
+        self.assertEqual(
+            GateFreshness.EXPIRED,
+            validate_gate_assessment_freshness(expired_assessment, expiring, later),
+        )
+
+
+class PrivateAssuranceReportTest(unittest.TestCase):
+    def testComposedFixtureKeepsAlgorithmResultsSeparateFromRealGateSummary(self):
+        _, cohort = build_comparison_case([
+            {"actual_positive": True, "rules_positive": True, "ml_positive": True},
+            {"actual_positive": False, "rules_positive": False, "ml_positive": True},
+        ])
+        quality = build_cohort_quality_assessment(cohort)
+        comparison = build_cohort_comparison_assessment(cohort, top_k_values=(1,))
+        gates = assess_engine_quality_gates(quality, comparison)
+        ml_summary = quality.engines[ML_ENGINE.canonical_order]
+        precision = metric(ml_summary, QualityMetricKind.PRECISION)
+        self.assertEqual(QualityMetricState.APPLICABLE, precision.state)
+
+        evidence, criterion = quality_bound_synthetic_case(quality, ml_summary, precision)
+        passing_check = evaluate_synthetic_algorithm_check(evidence, criterion)
+        failing_check = evaluate_synthetic_algorithm_check(
+            evidence,
+            replace(criterion, threshold=0.9),
+        )
+        diagnostic = quality.engines[ENGINES[4].canonical_order]
+        calibration = metric(diagnostic, QualityMetricKind.CALIBRATION_ERROR)
+        diagnostic_evidence, diagnostic_criterion = quality_bound_synthetic_case(
+            quality,
+            diagnostic,
+            calibration,
+            applicability=SyntheticCriterionApplicability.NON_PROBABILISTIC_CALIBRATION_NOT_APPLICABLE,
+        )
+        not_applicable_check = evaluate_synthetic_algorithm_check(diagnostic_evidence, diagnostic_criterion)
+        report = build_synthetic_assurance_fixture(
+            quality,
+            gates,
+            (passing_check, failing_check, not_applicable_check),
+        )
+
+        first = serialize_private_assurance_assessment(report)
+        second = serialize_private_assurance_assessment(report)
+        payload = loads_strict_json(first)
+        text = format_private_assurance_text(report)
+
+        self.assertEqual(first, second)
+        self.assertEqual(AssuranceProvenance.SYNTHETIC_ALGORITHM_FIXTURE.value,
+                         payload["assessmentContext"]["sourceClassification"])
+        self.assertEqual(GateOutcome.BLOCKED.value, payload["summary"]["measuredGateOutcome"])
+        self.assertEqual(6, len(payload["engines"]))
+        self.assertEqual(tuple(engine.engine_id for engine in ENGINES),
+                         tuple(engine["engineId"] for engine in payload["engines"]))
+        self.assertTrue(all(engine["gateOutcome"] == GateOutcome.BLOCKED.value for engine in payload["engines"]))
+        self.assertTrue(all(engine["runtimeRegistration"] == "NOT_ASSESSED" for engine in payload["engines"]))
+        feedback_metric = next(
+            item for item in payload["cohortMetrics"] if item["metric"] == QualityMetricKind.FEEDBACK_COVERAGE.value
+        )
+        self.assertEqual(QualityMetricState.UNAVAILABLE.value, feedback_metric["state"])
+        self.assertIsNone(feedback_metric["value"])
+        fixture_outcomes = {item["outcome"] for item in payload["syntheticAlgorithmFixtureChecks"]}
+        self.assertEqual(
+            {GateOutcome.PASS.value, GateOutcome.FAIL.value, GateOutcome.NOT_APPLICABLE.value},
+            fixture_outcomes,
+        )
+        self.assertIn("Measured gate outcome: BLOCKED (NON_AUTHORITATIVE)", text)
+        self.assertIn(f"Synthetic fixture {ML_ENGINE.engine_id} {QualityMetricKind.PRECISION.value}: PASS", text)
+        for engine in payload["engines"]:
+            self.assertIn(f"Engine {engine['engineId']}: {engine['gateOutcome']}", text)
+        for hidden_field in ("transactionReference", "evaluationRecordId", "modelTrainingLabel"):
+            self.assertNotIn(hidden_field, first)
+
+        body = dict(payload)
+        commitment = body.pop("assessmentCommitment")
+        self.assertEqual(64, len(commitment))
+        canonical_body = dumps_strict_json(body, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(commitment, sha256_hex(canonical_body))
+
+        malformed_check = copy(passing_check)
+        object.__setattr__(malformed_check, "value", math.nan)
+        malformed_report = replace(
+            report,
+            synthetic_algorithm_checks=(malformed_check, failing_check, not_applicable_check),
+        )
+        with self.assertRaises(ValueError):
+            serialize_private_assurance_assessment(malformed_report)
+
+    def testUnavailableSourceClassificationAndUnsafeFreeFormDataAreRejected(self):
+        _, cohort = build_quality_case([(True, None)])
+        quality = build_cohort_quality_assessment(cohort)
+        gates = assess_engine_quality_gates(quality)
+
+        report = build_private_assurance_assessment(quality, gates)
+
+        self.assertEqual(
+            AssuranceProvenance.UNAVAILABLE.value,
+            report.to_payload()["assessmentContext"]["sourceClassification"],
+        )
+        with self.assertRaisesRegex(AssuranceReportError, "PROVENANCE_UNVERIFIED"):
+            replace(report, provenance=AssuranceProvenance.AUTHORIZED_ADMITTED_EMPIRICAL)
+        unsafe_quality = replace(quality, limitations=("token=private-value",))
+        with self.assertRaisesRegex(AssuranceReportError, "LIMITATIONS_INVALID"):
+            build_private_assurance_assessment(unsafe_quality, gates)
+        oversized_quality = replace(quality, limitations=("x" * 10_000,))
+        with self.assertRaisesRegex(AssuranceReportError, "LIMITATIONS_INVALID"):
+            build_private_assurance_assessment(oversized_quality, gates)
+        invalid_engine = copy(gates.engines[0])
+        object.__setattr__(invalid_engine, "candidate_count", -1)
+        invalid_gates = replace(gates, engines=(invalid_engine, *gates.engines[1:]))
+        with self.assertRaisesRegex(AssuranceReportError, "ENGINE_EVIDENCE_MISMATCH"):
+            build_private_assurance_assessment(quality, invalid_gates)
+
+
+def synthetic_metric_case(
+    *,
+    metric=None,
+    engine=ML_ENGINE,
+    semantics=EngineOutputSemantics.EXACT_ML_PREDICTION,
+    model_identity=None,
+    budget_k=None,
+    applicability=SyntheticCriterionApplicability.REQUIRED,
+):
+    if engine == ML_ENGINE and model_identity is None:
+        model_identity = ModelIdentity(MODEL_NAME, MODEL_VERSION, FEATURE_VERSION, MODEL_ARTIFACT)
+    metric = metric or QualityMetricResult(
+        QualityMetricKind.PRECISION,
+        QualityMetricState.APPLICABLE,
+        8,
+        10,
+        0.8,
+        None,
+        MetricDenominatorBasis.SCORED_LABEL_ELIGIBLE_COHORT,
+    )
+    bindings = {
+        "dataset_snapshot_commitment": "7" * 64,
+        "scope_commitment": SCOPE,
+        "population_definition_commitment": POPULATION,
+        "metric_cohort_commitment": "8" * 64,
+        "budget_k": budget_k,
+        "as_of": EVALUATION_AS_OF,
+        "policy_identity": INCLUSION_POLICY,
+        "evaluator_configuration_identity": "6" * 64,
+        "model_identity": model_identity,
+    }
+    evidence = SyntheticMetricEvidence(engine, semantics, metric, **bindings)
+    criterion = SyntheticMetricCriterion(
+        engine=engine,
+        output_semantics=semantics,
+        applicability=applicability,
+        metric=metric.kind,
+        direction=CriterionDirection.AT_LEAST,
+        threshold=0.8,
+        minimum_denominator=10,
+        denominator_basis=metric.denominator_basis or MetricDenominatorBasis.SCORED_LABEL_ELIGIBLE_COHORT,
+        **bindings,
+    )
+    return evidence, criterion
+
+
+def quality_bound_synthetic_case(
+    quality,
+    summary,
+    metric_result,
+    *,
+    applicability=SyntheticCriterionApplicability.REQUIRED,
+):
+    engine = summary.engine
+    bindings = {
+        "engine": engine,
+        "dataset_snapshot_commitment": quality.dataset_snapshot_commitment,
+        "scope_commitment": quality.scope_commitment,
+        "population_definition_commitment": quality.population_definition_commitment,
+        "metric_cohort_commitment": quality.dataset_snapshot_commitment,
+        "budget_k": None,
+        "as_of": quality.request.evaluation_as_of,
+        "policy_identity": quality.request.inclusion_policy_commitment,
+        "evaluator_configuration_identity": "a" * 64,
+        "model_identity": summary.model_identity,
+    }
+    evidence = SyntheticMetricEvidence(
+        output_semantics=summary.output_semantics,
+        metric=metric_result,
+        **bindings,
+    )
+    criterion = SyntheticMetricCriterion(
+        output_semantics=summary.output_semantics,
+        applicability=applicability,
+        metric=metric_result.kind,
+        direction=CriterionDirection.AT_LEAST,
+        threshold=metric_result.value or 0.0,
+        minimum_denominator=1,
+        denominator_basis=metric_result.denominator_basis or MetricDenominatorBasis.SCORED_LABEL_ELIGIBLE_COHORT,
+        **bindings,
+    )
+    return evidence, criterion
+
+
+if __name__ == "__main__":
+    unittest.main()

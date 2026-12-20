@@ -1,0 +1,662 @@
+from datetime import datetime, timedelta, timezone
+import unittest
+
+from offline_evaluation.feedback_dataset_evaluation.assurance_model import (
+    AssuranceReason,
+    CoverageAssessment,
+    CoverageCompleteness,
+    CoverageFreshness,
+    EvidenceObservation,
+    EvidenceOwner,
+    EvidenceState,
+    ExecutionObservation,
+    EvidenceSubject,
+    EvidenceTimeBasis,
+    ReasonCode,
+    RetentionPolicyState,
+    canonical_engine_identities,
+)
+from offline_evaluation.feedback_dataset_evaluation.cohort_builder import (
+    CohortBuildError,
+    CohortBuilder,
+    CohortLabelObservation,
+    CohortLabelState,
+    CohortOwnerContext,
+    CohortPurpose,
+    CohortRequest,
+    CohortStatus,
+    EngineEvidenceBinding,
+    ModelIdentity,
+)
+from offline_evaluation.feedback_dataset_evaluation.dataset_reader import read_feedback_dataset_jsonl
+from offline_evaluation.feedback_dataset_evaluation.evidence_eligibility import EvidenceUse
+
+try:
+    from feedback_dataset_fixtures import jsonl, jsonl_file, record
+except ModuleNotFoundError:
+    from offline_evaluation.feedback_dataset_evaluation.feedback_dataset_fixtures import jsonl, jsonl_file, record
+
+
+UTC = timezone.utc
+FEEDBACK_FROM = datetime(2026, 6, 1, tzinfo=UTC)
+FEEDBACK_TO = datetime(2026, 6, 9, 23, 59, 59, tzinfo=UTC)
+EVENT_FROM = datetime(2026, 6, 3, 11, 58, tzinfo=UTC)
+EVENT_TO = datetime(2026, 6, 3, 11, 58, tzinfo=UTC)
+DECISION_FROM = datetime(2026, 6, 3, 0, 0, tzinfo=UTC)
+DECISION = datetime(2026, 6, 3, 11, 59, tzinfo=UTC)
+PUBLISHED = datetime(2026, 6, 3, 12, 1, tzinfo=UTC)
+EVIDENCE_CUTOFF = datetime(2026, 6, 15, 0, 0, tzinfo=UTC)
+LABEL_AS_OF = datetime(2026, 6, 15, 0, 0, tzinfo=UTC)
+MATURITY_CUTOFF = datetime(2026, 6, 10, 0, 0, tzinfo=UTC)
+EVALUATION_AS_OF = datetime(2026, 6, 16, 0, 0, tzinfo=UTC)
+SCOPE = "a" * 64
+POPULATION = "b" * 64
+POLICY = "c" * 64
+EPOCH = "d" * 64
+SOURCE_KEY = "e" * 64
+SOURCE_BINDING = "f" * 64
+EVIDENCE_IDENTITY = "1" * 64
+RETENTION_POLICY = "2" * 64
+LABEL_POLICY = "3" * 64
+LABEL_AUTHORITY = "4" * 64
+LABEL_COMMITMENT = "5" * 64
+LABEL_ELIGIBILITY_POLICY = "6" * 64
+ENGINES = canonical_engine_identities()
+ML_ENGINE = ENGINES[1]
+GRAPH_ENGINE = ENGINES[5]
+
+
+def commitment(value: int) -> str:
+    return f"{value:064x}"
+
+
+def build_dataset(*records: dict[str, object], truncated: bool = False):
+    metadata_overrides = {"truncated": truncated}
+    if truncated:
+        metadata_overrides["rawRowsRead"] = len(records) + 1
+    payload = jsonl(*records, metadata_overrides=metadata_overrides)
+    with jsonl_file(payload) as path:
+        return read_feedback_dataset_jsonl(path)
+
+
+def request_for(dataset, **overrides) -> CohortRequest:
+    values = {
+        "scope_commitment": SCOPE,
+        "population_definition_commitment": POPULATION,
+        "snapshot_commitment": dataset.source_sha256,
+        "inclusion_policy_commitment": POLICY,
+        "feedback_from_inclusive": FEEDBACK_FROM,
+        "feedback_to_inclusive": FEEDBACK_TO,
+        "event_from_inclusive": EVENT_FROM,
+        "event_to_inclusive": EVENT_TO,
+        "decision_from_inclusive": DECISION_FROM,
+        "decision_to_inclusive": DECISION,
+        "label_as_of": LABEL_AS_OF,
+        "evidence_cutoff": EVIDENCE_CUTOFF,
+        "evaluation_as_of": EVALUATION_AS_OF,
+        "purpose": CohortPurpose.ENGINE_EVALUATION,
+        "label_policy_commitment": LABEL_ELIGIBILITY_POLICY,
+        "label_maturity_cutoff": MATURITY_CUTOFF,
+        "label_maturity_policy_commitment": LABEL_POLICY,
+    }
+    values.update(overrides)
+    return CohortRequest(**values)
+
+
+def ml_record(**overrides):
+    identity = {
+        "mlModelName": "fraud-model",
+        "mlModelVersion": "model-12",
+        "mlFeatureContractVersion": "features-4",
+        "mlModelArtifactSha256": "a" * 64,
+    }
+    identity.update(overrides)
+    return record(**identity)
+
+
+def label_observation(
+        occurrence: str,
+        state: CohortLabelState = CohortLabelState.CONFIRMED_FRAUD,
+        available_at: datetime = datetime(2026, 6, 3, 12, 5, tzinfo=UTC),
+        label_value: str | None = None,
+) -> CohortLabelObservation:
+    label = label_value or (
+        LABEL_COMMITMENT if state == CohortLabelState.CONFIRMED_FRAUD else commitment(6)
+    )
+    return CohortLabelObservation(
+        state=state,
+        owner=EvidenceOwner.ALERT_SERVICE,
+        scope_commitment=SCOPE,
+        occurrence_commitment=occurrence,
+        label_commitment=label,
+        authority_commitment=LABEL_AUTHORITY,
+        policy_commitment=LABEL_ELIGIBILITY_POLICY,
+        available_at=available_at,
+        committed_at=available_at + timedelta(minutes=1),
+    )
+
+
+def engine_binding(
+        record_value,
+        occurrence: str,
+        engine=ML_ENGINE,
+        owner=EvidenceOwner.FRAUD_SCORING_SERVICE,
+        basis=EvidenceTimeBasis.SCORING_TIME,
+        use=EvidenceUse.SCORING_TIME_COMPARISON,
+        model_identity=None,
+        execution=None,
+        observed_offset=timedelta(0),
+        coverage_completeness=CoverageCompleteness.COMPLETE,
+) -> EngineEvidenceBinding:
+    event_time = datetime.fromisoformat(record_value["scoredAt"].replace("Z", "+00:00"))
+    if basis == EvidenceTimeBasis.RETROSPECTIVE:
+        effective_at = event_time + timedelta(hours=1)
+        observed_at = event_time + timedelta(hours=2)
+        committed_at = event_time + timedelta(hours=3)
+    else:
+        effective_at = event_time
+        observed_at = event_time
+        committed_at = event_time + timedelta(minutes=1)
+    subject = EvidenceSubject(
+        engine=engine,
+        owner=owner,
+        occurrence_commitment=occurrence,
+        scope_commitment=SCOPE,
+        time_basis=basis,
+        source_binding_commitment=SOURCE_BINDING,
+        evidence_identity_commitment=EVIDENCE_IDENTITY,
+        coverage_population_commitment=POPULATION,
+        source_epoch_commitment=EPOCH,
+        source_key_commitment=SOURCE_KEY,
+        effective_at=effective_at,
+        observed_at=observed_at + observed_offset,
+        committed_at=committed_at,
+    )
+    observation = EvidenceObservation(subject, EvidenceState.PRESENT)
+    coverage = CoverageAssessment(
+        engine=engine,
+        scope_commitment=SCOPE,
+        population_commitment=POPULATION,
+        source_epoch_commitment=EPOCH,
+        source_key_commitment=SOURCE_KEY,
+        cutoff=EVIDENCE_CUTOFF,
+        row_count=1,
+        completeness=coverage_completeness,
+        freshness=CoverageFreshness.FRESH,
+        occurrence_commitment=occurrence,
+        retention_policy_state=RetentionPolicyState.APPROVED,
+        retention_policy_commitment=RETENTION_POLICY,
+        reason=(
+            AssuranceReason(ReasonCode.COVERAGE_INCOMPLETE)
+            if coverage_completeness == CoverageCompleteness.INCOMPLETE
+            else None
+        ),
+    )
+    if model_identity is None and engine == ML_ENGINE:
+        model_identity = ModelIdentity(
+            record_value["mlModelName"],
+            record_value["mlModelVersion"],
+            record_value["mlFeatureContractVersion"],
+            record_value["mlModelArtifactSha256"],
+        )
+    return EngineEvidenceBinding(
+        engine=engine,
+        owner=owner,
+        observation=observation,
+        coverage=coverage,
+        source_binding_commitment=SOURCE_BINDING,
+        evidence_identity_commitment=EVIDENCE_IDENTITY,
+        use=use,
+        model_identity=model_identity,
+        execution=execution,
+    )
+
+
+def owner_context(record_payload, occurrence: str, *, state=None, bindings=(), label_available_at=None,
+                  scope=SCOPE, source_binding=SOURCE_BINDING):
+    status = state or (
+        CohortLabelState.CONFIRMED_LEGITIMATE
+        if record_payload["feedbackLabel"] == "CONFIRMED_LEGITIMATE"
+        else CohortLabelState.CONFIRMED_FRAUD
+    )
+    return CohortOwnerContext(
+        evaluation_record_id=record_payload["evaluationRecordId"],
+        scope_commitment=scope,
+        occurrence_commitment=occurrence,
+        source_binding_commitment=source_binding,
+        occurrence_published_at=PUBLISHED,
+        label=label_observation(
+            occurrence,
+            status,
+            available_at=label_available_at or datetime(2026, 6, 3, 12, 5, tzinfo=UTC),
+        ),
+        engine_evidence=tuple(bindings),
+    )
+
+
+class CohortBuilderTest(unittest.TestCase):
+    def testSelectsMatureFraudAndLegitimateExactOccurrencesWithCounts(self):
+        first = ml_record()
+        second = ml_record(
+            evaluationRecordId="eval_11111111111111111111111111111111",
+            transactionReference="txnref_11111111111111111111111111111111",
+            feedbackLabel="CONFIRMED_LEGITIMATE",
+            evaluationLabel="NEGATIVE_LEGITIMATE",
+            mlPredictionScore=0.2,
+            mlPredictionRiskLevel="LOW",
+        )
+        dataset = build_dataset(first, second)
+        first_occurrence = commitment(101)
+        second_occurrence = commitment(102)
+        admissions = (
+            owner_context(first, first_occurrence, bindings=(engine_binding(first, first_occurrence),)),
+            owner_context(second, second_occurrence, bindings=(engine_binding(second, second_occurrence),)),
+        )
+
+        result = CohortBuilder.build(dataset, request_for(dataset), admissions)
+
+        self.assertEqual(CohortStatus.ELIGIBLE_SAMPLE, result.status)
+        self.assertEqual([1, 0], [item.evaluation_label for item in result.members])
+        self.assertEqual(2, len(result.members))
+        self.assertEqual(2, result.engine_summaries[ML_ENGINE.canonical_order].candidate_count)
+        self.assertEqual(2, len(result.engine_summaries[ML_ENGINE.canonical_order].eligible_record_ids))
+        self.assertEqual(2, result.engine_summaries[ML_ENGINE.canonical_order].execution_unknown_count)
+        self.assertIsNone(result.population_denominator)
+        self.assertEqual(ReasonCode.COVERAGE_UNKNOWN, result.population_denominator_reason)
+        self.assertTrue(result.feedback_selection_biased)
+        self.assertGreater(admissions[0].label.available_at, DECISION)
+
+    def testUnresolvedUnverifiedRevokedMissingAndImmatureLabelsAreNeverNegative(self):
+        states = (
+            CohortLabelState.INCONCLUSIVE,
+            CohortLabelState.NEEDS_MORE_INFO,
+            CohortLabelState.UNRESOLVED,
+            CohortLabelState.MISSING,
+            CohortLabelState.UNVERIFIED,
+            CohortLabelState.REVOKED,
+        )
+        rows = [
+            record(
+                evaluationRecordId=f"eval_{index:032x}",
+                transactionReference=f"txnref_{index:032x}",
+            )
+            for index in range(1, len(states) + 2)
+        ]
+        dataset = build_dataset(*rows)
+        admissions = [
+            owner_context(rows[index], commitment(200 + index), state=state)
+            for index, state in enumerate(states)
+        ]
+        admissions.append(owner_context(
+            rows[-1],
+            commitment(206),
+            label_available_at=datetime(2026, 6, 11, tzinfo=UTC),
+        ))
+
+        result = CohortBuilder.build(dataset, request_for(dataset), tuple(admissions))
+
+        self.assertEqual(CohortStatus.INSUFFICIENT_EVIDENCE, result.status)
+        self.assertEqual((), result.members)
+        counts = {item.reason: item.count for item in result.primary_exclusions}
+        self.assertEqual(3, counts[ReasonCode.LABELS_UNRESOLVED])
+        self.assertEqual(2, counts[ReasonCode.LABELS_UNAVAILABLE])
+        self.assertEqual(1, counts[ReasonCode.LABELS_REVOKED])
+        self.assertEqual(1, counts[ReasonCode.LABELS_IMMATURE])
+        self.assertEqual(len(rows), sum(counts.values()))
+
+    def testMissingMaturityPolicyAndMissingOwnerContextRemainBlockedOrInsufficient(self):
+        row = record()
+        dataset = build_dataset(row)
+        unapproved_request = request_for(
+            dataset,
+            label_maturity_cutoff=None,
+            label_maturity_policy_commitment=None,
+        )
+        context = owner_context(row, commitment(300))
+        blocked = CohortBuilder.build(dataset, unapproved_request, (context,))
+        absent = CohortBuilder.build(dataset, request_for(dataset), ())
+
+        self.assertEqual(CohortStatus.BLOCKED, blocked.status)
+        self.assertEqual(ReasonCode.POLICY_UNAPPROVED, blocked.primary_exclusions[0].reason)
+        self.assertEqual(CohortStatus.INSUFFICIENT_EVIDENCE, absent.status)
+        self.assertEqual(ReasonCode.EVIDENCE_ABSENT, absent.primary_exclusions[0].reason)
+        missing_label_policy = CohortBuilder.build(
+            dataset,
+            request_for(dataset, label_policy_commitment=None),
+            (context,),
+        )
+        self.assertEqual(CohortStatus.BLOCKED, missing_label_policy.status)
+        self.assertEqual(ReasonCode.POLICY_UNAPPROVED, missing_label_policy.primary_exclusions[0].reason)
+
+    def testLabelKnownAfterDecisionIsAllowedOnlyWhenCommittedByAsOfAndMaturityCutoffs(self):
+        row = record()
+        dataset = build_dataset(row)
+        occurrence = commitment(310)
+        late_but_mature = owner_context(
+            row,
+            occurrence,
+            label_available_at=datetime(2026, 6, 4, 12, 5, tzinfo=UTC),
+        )
+
+        allowed = CohortBuilder.build(dataset, request_for(dataset), (late_but_mature,))
+
+        self.assertEqual(1, len(allowed.members))
+        self.assertGreater(late_but_mature.label.available_at, DECISION)
+        unavailable = owner_context(
+            row,
+            occurrence,
+            label_available_at=datetime(2026, 6, 15, 12, 0, tzinfo=UTC),
+        )
+        unavailable_result = CohortBuilder.build(dataset, request_for(dataset), (unavailable,))
+        self.assertEqual(ReasonCode.LABELS_UNAVAILABLE, unavailable_result.primary_exclusions[0].reason)
+        immature_commit = CohortOwnerContext(
+            evaluation_record_id=row["evaluationRecordId"],
+            scope_commitment=SCOPE,
+            occurrence_commitment=occurrence,
+            source_binding_commitment=SOURCE_BINDING,
+            occurrence_published_at=PUBLISHED,
+            label=CohortLabelObservation(
+                state=CohortLabelState.CONFIRMED_FRAUD,
+                owner=EvidenceOwner.ALERT_SERVICE,
+                scope_commitment=SCOPE,
+                occurrence_commitment=occurrence,
+                label_commitment=LABEL_COMMITMENT,
+                authority_commitment=LABEL_AUTHORITY,
+                policy_commitment=LABEL_ELIGIBILITY_POLICY,
+                available_at=datetime(2026, 6, 9, tzinfo=UTC),
+                committed_at=datetime(2026, 6, 11, tzinfo=UTC),
+            ),
+        )
+        immature_result = CohortBuilder.build(dataset, request_for(dataset), (immature_commit,))
+        self.assertEqual(ReasonCode.LABELS_IMMATURE, immature_result.primary_exclusions[0].reason)
+
+    def testExactOccurrenceDedupIsDeterministicAndConflictingRepeatIsRejected(self):
+        first = ml_record()
+        duplicate = ml_record(evaluationRecordId="eval_22222222222222222222222222222222")
+        dataset = build_dataset(first, duplicate)
+        occurrence = commitment(400)
+        admissions = (
+            owner_context(first, occurrence),
+            owner_context(duplicate, occurrence),
+        )
+
+        deduplicated = CohortBuilder.build(dataset, request_for(dataset), admissions)
+
+        self.assertEqual(1, len(deduplicated.members))
+        self.assertEqual(
+            min(first["evaluationRecordId"], duplicate["evaluationRecordId"]),
+            deduplicated.members[0].record.evaluation_record_id,
+        )
+        self.assertEqual(1, deduplicated.primary_exclusions[0].count)
+        self.assertEqual(ReasonCode.EVIDENCE_CONFLICTING, deduplicated.primary_exclusions[0].reason)
+
+        projection_changed = ml_record(
+            evaluationRecordId="eval_22222222222222222222222222222222",
+            fraudScore=0.1,
+            analystRecommendation="RECOMMEND_NO_ACTION",
+        )
+        projection_dataset = build_dataset(first, projection_changed)
+        projection_only_change = CohortBuilder.build(
+            projection_dataset,
+            request_for(projection_dataset),
+            admissions,
+        )
+        self.assertEqual(1, len(projection_only_change.members))
+        self.assertEqual(1, projection_only_change.primary_exclusions[0].count)
+
+        conflicting_record = ml_record(
+            evaluationRecordId="eval_22222222222222222222222222222222",
+            mlPredictionScore=0.2,
+        )
+        conflicting_dataset = build_dataset(first, conflicting_record)
+        conflicting = CohortBuilder.build(conflicting_dataset, request_for(conflicting_dataset), admissions)
+        self.assertEqual((), conflicting.members)
+        self.assertEqual(2, conflicting.primary_exclusions[0].count)
+        self.assertEqual(ReasonCode.EVIDENCE_CONFLICTING, conflicting.primary_exclusions[0].reason)
+
+    def testWrongScopeMissingOccurrenceAndRescoreDoNotJoinByTransactionReference(self):
+        first = record()
+        rescore = record(evaluationRecordId="eval_33333333333333333333333333333333")
+        dataset = build_dataset(first, rescore)
+        admissions = (
+            owner_context(first, commitment(500)),
+            owner_context(rescore, commitment(501)),
+        )
+
+        result = CohortBuilder.build(dataset, request_for(dataset), admissions)
+
+        self.assertEqual(2, len(result.members))
+        self.assertNotEqual(
+            result.members[0].occurrence_commitment,
+            result.members[1].occurrence_commitment,
+        )
+        self.assertEqual((), result.primary_exclusions)
+        self.assertEqual(
+            result.members[0].record.transaction_reference,
+            result.members[1].record.transaction_reference,
+        )
+        wrong_scope = CohortBuilder.build(
+            dataset,
+            request_for(dataset),
+            (owner_context(first, commitment(500), scope=commitment(999)), admissions[1]),
+        )
+        self.assertEqual(1, len(wrong_scope.members))
+        self.assertEqual(
+            {ReasonCode.EVIDENCE_INVALID: 1},
+            {item.reason: item.count for item in wrong_scope.primary_exclusions},
+        )
+        invalid = CohortOwnerContext(
+            evaluation_record_id=first["evaluationRecordId"],
+            scope_commitment=SCOPE,
+            occurrence_commitment=None,
+            source_binding_commitment=None,
+            occurrence_published_at=None,
+            label=label_observation(commitment(500)),
+        )
+        missing_occurrence = CohortBuilder.build(dataset, request_for(dataset), (invalid, admissions[1]))
+        self.assertEqual(1, {item.reason: item.count for item in missing_occurrence.primary_exclusions}[ReasonCode.EVIDENCE_INVALID])
+
+    def testPartialInputAndUnknownPopulationDenominatorStayExplicit(self):
+        row = record()
+        dataset = build_dataset(row, truncated=True)
+        admission = owner_context(row, commitment(600))
+
+        result = CohortBuilder.build(dataset, request_for(dataset), (admission,))
+
+        self.assertEqual(CohortStatus.PARTIAL, result.status)
+        self.assertEqual(1, len(result.members))
+        self.assertTrue(result.truncated)
+        self.assertIsNone(result.population_denominator)
+        self.assertEqual(ReasonCode.COVERAGE_UNKNOWN, result.population_denominator_reason)
+        self.assertEqual(1, result.candidates_read)
+
+    def testProjectionBucketsAndAnalystRecommendationCannotFillExactMlEvidence(self):
+        row = record(
+            fraudScore=0.99,
+            riskLevel="CRITICAL",
+            analystRecommendationStatus="AVAILABLE",
+            analystRecommendation="RECOMMEND_REVIEW",
+        )
+        dataset = build_dataset(row)
+        admission = owner_context(row, commitment(700))
+
+        result = CohortBuilder.build(dataset, request_for(dataset), (admission,))
+
+        self.assertEqual(1, len(result.members))
+        ml_summary = result.engine_summaries[ML_ENGINE.canonical_order]
+        self.assertEqual((), ml_summary.eligible_record_ids)
+        self.assertEqual(ReasonCode.EVIDENCE_ABSENT, ml_summary.exclusions[0].reason)
+        self.assertEqual(ReasonCode.EVIDENCE_ABSENT,
+                         result.engine_summaries[0].exclusions[0].reason)
+
+    def testDifferentExactModelIdentityCannotBePooledAndTruncationIsNotPopulationCoverage(self):
+        row = ml_record()
+        dataset = build_dataset(row)
+        occurrence = commitment(800)
+        wrong_model = ModelIdentity("fraud-model", "model-11", "features-4", "a" * 64)
+        binding = engine_binding(row, occurrence, model_identity=wrong_model)
+        admission = owner_context(row, occurrence, bindings=(binding,))
+
+        result = CohortBuilder.build(dataset, request_for(dataset), (admission,))
+
+        self.assertEqual(1, len(result.members))
+        self.assertEqual((), result.engine_summaries[ML_ENGINE.canonical_order].eligible_record_ids)
+        self.assertEqual(
+            ReasonCode.EVIDENCE_INVALID,
+            result.engine_summaries[ML_ENGINE.canonical_order].exclusions[0].reason,
+        )
+        self.assertIsNone(result.population_denominator)
+
+    def testPostDecisionPredictionEvidenceCannotEnterScoringTimeCohort(self):
+        row = ml_record()
+        dataset = build_dataset(row)
+        occurrence = commitment(810)
+        late_binding = engine_binding(row, occurrence, observed_offset=timedelta(minutes=1))
+        admission = owner_context(row, occurrence, bindings=(late_binding,))
+
+        result = CohortBuilder.build(dataset, request_for(dataset), (admission,))
+
+        ml_summary = result.engine_summaries[ML_ENGINE.canonical_order]
+        self.assertEqual((), ml_summary.eligible_record_ids)
+        self.assertEqual(ReasonCode.EVIDENCE_INVALID, ml_summary.exclusions[0].reason)
+
+    def testIncompleteEngineCoverageIsReportedSeparatelyFromCandidateEligibility(self):
+        row = ml_record()
+        dataset = build_dataset(row)
+        occurrence = commitment(820)
+        binding = engine_binding(row, occurrence, coverage_completeness=CoverageCompleteness.INCOMPLETE)
+        admission = owner_context(row, occurrence, bindings=(binding,))
+
+        result = CohortBuilder.build(dataset, request_for(dataset), (admission,))
+
+        self.assertEqual(1, len(result.members))
+        summary = result.engine_summaries[ML_ENGINE.canonical_order]
+        self.assertEqual(1, summary.candidate_count)
+        self.assertEqual((), summary.eligible_record_ids)
+        self.assertEqual(ReasonCode.COVERAGE_INCOMPLETE, summary.exclusions[0].reason)
+
+    def testExecutionCountRequiresExplicitExecutionObservation(self):
+        row = ml_record()
+        dataset = build_dataset(row)
+        occurrence = commitment(825)
+        binding = engine_binding(row, occurrence, execution=ExecutionObservation.EXECUTED)
+        admission = owner_context(row, occurrence, bindings=(binding,))
+
+        result = CohortBuilder.build(dataset, request_for(dataset), (admission,))
+
+        summary = result.engine_summaries[ML_ENGINE.canonical_order]
+        self.assertEqual(((ExecutionObservation.EXECUTED, 1),), tuple(
+            (item.state, item.count) for item in summary.execution_counts
+        ))
+        self.assertEqual(0, summary.execution_unknown_count)
+
+    def testZeroCandidateSampleDoesNotBecomeAZeroPopulationDenominator(self):
+        dataset = build_dataset()
+
+        result = CohortBuilder.build(dataset, request_for(dataset), ())
+
+        self.assertEqual(CohortStatus.INSUFFICIENT_EVIDENCE, result.status)
+        self.assertEqual(0, result.candidates_read)
+        self.assertEqual((), result.members)
+        self.assertIsNone(result.population_denominator)
+        self.assertEqual(ReasonCode.COVERAGE_UNKNOWN, result.population_denominator_reason)
+
+    def testRetrospectiveGraphEvidenceUsesASeparateLabelFreeDiagnosticCohort(self):
+        row = record()
+        duplicate_with_different_label = record(
+            evaluationRecordId="eval_ffffffffffffffffffffffffffffffff",
+            feedbackLabel="CONFIRMED_LEGITIMATE",
+            evaluationLabel="NEGATIVE_LEGITIMATE",
+        )
+        dataset = build_dataset(row, duplicate_with_different_label)
+        occurrence = commitment(900)
+        graph_binding = engine_binding(
+            row,
+            occurrence,
+            engine=GRAPH_ENGINE,
+            owner=EvidenceOwner.FEATURE_ENRICHER_SERVICE,
+            basis=EvidenceTimeBasis.RETROSPECTIVE,
+            use=EvidenceUse.RETROSPECTIVE_DIAGNOSTIC,
+        )
+        context = owner_context(row, occurrence, state=CohortLabelState.MISSING, bindings=(graph_binding,))
+        second_context = owner_context(
+            duplicate_with_different_label,
+            occurrence,
+            state=CohortLabelState.REVOKED,
+            bindings=(graph_binding,),
+        )
+        request = request_for(
+            dataset,
+            purpose=CohortPurpose.RETROSPECTIVE_GRAPH_DIAGNOSTIC,
+            label_maturity_cutoff=None,
+            label_maturity_policy_commitment=None,
+        )
+
+        result = CohortBuilder.build(dataset, request, (context, second_context))
+
+        self.assertEqual(CohortStatus.ELIGIBLE_SAMPLE, result.status)
+        self.assertEqual(1, len(result.members))
+        self.assertIsNone(result.members[0].evaluation_label)
+        self.assertEqual((row["evaluationRecordId"],),
+                         result.engine_summaries[GRAPH_ENGINE.canonical_order].eligible_record_ids)
+        self.assertEqual(1, result.primary_exclusions[0].count)
+        self.assertEqual(ReasonCode.EVIDENCE_CONFLICTING, result.primary_exclusions[0].reason)
+        self.assertEqual(1, result.engine_summaries[0].not_applicable_count)
+        self.assertEqual(1, result.engine_summaries[ML_ENGINE.canonical_order].not_applicable_count)
+
+    def testRequestRejectsUnboundedOrOverlappingTrainingSplit(self):
+        dataset = build_dataset(record())
+        with self.assertRaisesRegex(ValueError, "COHORT_RECORD_LIMIT_INVALID"):
+            request_for(dataset, max_records=1001)
+        with self.assertRaisesRegex(ValueError, "COHORT_TRAINING_AND_EVALUATION_WINDOWS_OVERLAP"):
+            request_for(
+                dataset,
+                training_population_commitment=commitment(1001),
+                training_cutoff=DECISION,
+                training_transaction_references=("txnref_11111111111111111111111111111111",),
+            )
+        with self.assertRaisesRegex(CohortBuildError, "COHORT_FEEDBACK_WINDOW_MISMATCH"):
+            CohortBuilder.build(
+                dataset,
+                request_for(dataset, feedback_from_inclusive=FEEDBACK_FROM + timedelta(hours=1)),
+            )
+        excluded_event = CohortBuilder.build(
+            dataset,
+            request_for(
+                dataset,
+                event_from_inclusive=EVENT_FROM + timedelta(minutes=1),
+                event_to_inclusive=EVENT_TO + timedelta(minutes=1),
+            ),
+            (owner_context(record(), commitment(1100)),),
+        )
+        self.assertEqual(ReasonCode.ASSESSMENT_INVALID, excluded_event.primary_exclusions[0].reason)
+        self.assertEqual(1, excluded_event.label_eligible_occurrence_count)
+
+    def testTrainingTransactionGroupsCannotOverlapEvaluationMembers(self):
+        row = record()
+        dataset = build_dataset(row)
+        request = request_for(
+            dataset,
+            training_population_commitment=commitment(1200),
+            training_cutoff=datetime(2026, 6, 2, tzinfo=UTC),
+            training_transaction_references=(row["transactionReference"],),
+        )
+
+        result = CohortBuilder.build(
+            dataset,
+            request,
+            (owner_context(row, commitment(1201)),),
+        )
+
+        self.assertEqual((), result.members)
+        self.assertEqual(ReasonCode.SPLIT_LEAKAGE, result.primary_exclusions[0].reason)
+        with self.assertRaisesRegex(ValueError, "COHORT_TRAINING_SPLIT_INCOMPLETE"):
+            request_for(
+                dataset,
+                training_population_commitment=commitment(1200),
+                training_cutoff=datetime(2026, 6, 2, tzinfo=UTC),
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
