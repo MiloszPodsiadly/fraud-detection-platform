@@ -21,10 +21,21 @@ from offline_evaluation.feedback_dataset_evaluation.dataset_schema import (
     validate_record_count,
     validate_record_line,
 )
-from offline_evaluation.feedback_dataset_evaluation.models import FeedbackDataset
+from offline_evaluation.feedback_dataset_evaluation.models import (
+    DatasetSourceOrigin,
+    FeedbackDataset,
+    _validated_dataset_read,
+    feedback_dataset_content_commitment,
+)
 
 
-def read_feedback_dataset_jsonl(path: str | Path) -> FeedbackDataset:
+def read_feedback_dataset_jsonl(
+    path: str | Path,
+    *,
+    source_origin: DatasetSourceOrigin = DatasetSourceOrigin.UNVERIFIED_EXTERNAL,
+) -> FeedbackDataset:
+    if not isinstance(source_origin, DatasetSourceOrigin):
+        raise FeedbackDatasetValidationError("feedback dataset source origin is invalid")
     source = Path(path)
     try:
         source_bytes = read_bounded_regular_file(
@@ -87,9 +98,15 @@ def read_feedback_dataset_jsonl(path: str | Path) -> FeedbackDataset:
     if metadata is None or metadata_lines != 1:
         raise FeedbackDatasetFormatError("metadata line is required")
     validate_record_count(metadata, dataset_record_lines)
+    typed_records = tuple(records)
+    source_sha256 = sha256_hex(source_bytes)
+    typed_content = feedback_dataset_content_commitment(metadata, typed_records, source_origin)
     return FeedbackDataset(
         metadata=metadata,
-        records=tuple(records),
-        source_sha256=sha256_hex(source_bytes),
+        records=typed_records,
+        source_sha256=source_sha256,
+        typed_content_commitment=typed_content,
+        source_origin=source_origin,
+        _reader_validation=_validated_dataset_read(source_sha256, typed_content, source_origin),
     )
 

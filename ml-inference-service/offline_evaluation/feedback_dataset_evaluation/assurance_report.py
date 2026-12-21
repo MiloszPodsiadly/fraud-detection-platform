@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import math
 
@@ -21,7 +21,7 @@ from offline_evaluation.feedback_dataset_evaluation.assurance_model import (
     MAX_ASSESSMENT_ENGINES,
     MAX_ASSESSMENT_REASONS,
 )
-from offline_evaluation.feedback_dataset_evaluation.cohort_builder import CohortStatus, ModelIdentity
+from offline_evaluation.feedback_dataset_evaluation.cohort_builder import CohortResult, CohortStatus, ModelIdentity
 from offline_evaluation.feedback_dataset_evaluation.cohort_quality import (
     CohortQualityAssessment,
     EngineQualitySummary,
@@ -31,7 +31,9 @@ from offline_evaluation.feedback_dataset_evaluation.cohort_quality import (
     _MAX_POPULATION_DENOMINATOR,
 )
 from offline_evaluation.feedback_dataset_evaluation.dataset_schema import MAX_DATASET_RECORDS
+from offline_evaluation.feedback_dataset_evaluation.models import DatasetSourceOrigin
 from offline_evaluation.feedback_dataset_evaluation.engine_quality_gates import (
+    GateAssessmentMode,
     EngineQualityGateAssessment,
     EngineQualityGateError,
     GateDimensionAssessment,
@@ -71,6 +73,8 @@ class SyntheticAlgorithmCheck:
     denominator: int | None
     value: float | None
     reasons: tuple[AssuranceReason, ...]
+    _evidence: SyntheticMetricEvidence = field(repr=False)
+    _criterion: SyntheticMetricCriterion = field(repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.engine, EngineIdentity) or not isinstance(self.metric, QualityMetricKind):
@@ -124,6 +128,32 @@ class SyntheticAlgorithmCheck:
             GateAssessment(self.outcome, reasons)
         except ValueError as exception:
             raise AssuranceReportError("SYNTHETIC_CHECK_REASON_OUTCOME_MISMATCH") from exception
+        if not isinstance(self._evidence, SyntheticMetricEvidence) or not isinstance(
+            self._criterion, SyntheticMetricCriterion
+        ):
+            raise AssuranceReportError("SYNTHETIC_CHECK_BINDING_INVALID")
+        try:
+            calculated = compare_synthetic_metric_criterion(self._evidence, self._criterion)
+        except EngineQualityGateError as exception:
+            raise AssuranceReportError("SYNTHETIC_CHECK_BINDING_INVALID") from exception
+        metric = self._evidence.metric
+        if (
+            self.engine != self._evidence.engine
+            or self.metric != metric.kind
+            or self.applicability != self._criterion.applicability
+            or self._criterion.engine != self.engine
+            or self._criterion.metric != self.metric
+            or self.outcome != calculated.outcome
+            or self.direction != self._criterion.direction.value
+            or self.threshold != float(self._criterion.threshold)
+            or self.minimum_denominator != self._criterion.minimum_denominator
+            or self.denominator_basis != self._criterion.denominator_basis.value
+            or self.numerator != metric.numerator
+            or self.denominator != metric.denominator
+            or self.value != metric.value
+            or reasons != calculated.reasons
+        ):
+            raise AssuranceReportError("SYNTHETIC_CHECK_RESULT_MISMATCH")
 
 
 @dataclass(frozen=True)
@@ -163,8 +193,12 @@ class PrivateAssuranceAssessment:
         object.__setattr__(self, "synthetic_algorithm_checks", checks)
         if checks and self.provenance != AssuranceProvenance.SYNTHETIC_ALGORITHM_FIXTURE:
             raise AssuranceReportError("ASSURANCE_FIXTURE_PROVENANCE_MISMATCH")
+        expected_provenance = _validated_source_provenance(self.quality)
+        if self.provenance != expected_provenance:
+            raise AssuranceReportError("ASSURANCE_SOURCE_PROVENANCE_MISMATCH")
         _validate_assessment_bindings(self.quality, self.gates)
         _validate_limitations(self.quality.limitations)
+        _validate_synthetic_algorithm_checks(self.quality, self.gates, checks)
         expected_freshness = validate_gate_assessment_freshness(
             self.gates,
             self.gates.context,
@@ -174,6 +208,7 @@ class PrivateAssuranceAssessment:
             raise AssuranceReportError("ASSURANCE_FRESHNESS_MISMATCH")
 
     def to_payload(self) -> dict[str, object]:
+        self.__post_init__()
         return _payload_with_commitment(self)
 
 
@@ -194,11 +229,7 @@ def build_private_assurance_assessment(
     if not isinstance(quality, CohortQualityAssessment) or not isinstance(gates, QualityGateAssessment):
         raise AssuranceReportError("ASSURANCE_INPUT_INVALID")
     freshness = validate_gate_assessment_freshness(gates, gates.context, quality.request.evaluation_as_of)
-    provenance = (
-        AssuranceProvenance.SYNTHETIC_ALGORITHM_FIXTURE
-        if quality.request.synthetic_fixture
-        else AssuranceProvenance.UNAVAILABLE
-    )
+    provenance = _validated_source_provenance(quality)
     return PrivateAssuranceAssessment(quality, gates, provenance, freshness)
 
 
@@ -210,6 +241,8 @@ def build_synthetic_assurance_fixture(
     """Mark synthetic comparator results separately from the real-data gate outcome."""
     if not isinstance(quality, CohortQualityAssessment) or not isinstance(gates, QualityGateAssessment):
         raise AssuranceReportError("ASSURANCE_INPUT_INVALID")
+    if _validated_source_provenance(quality) != AssuranceProvenance.SYNTHETIC_ALGORITHM_FIXTURE:
+        raise AssuranceReportError("SYNTHETIC_REPORT_REQUIRES_FIXTURE_SOURCE")
     fixture_checks = tuple(checks)
     if not fixture_checks:
         raise AssuranceReportError("SYNTHETIC_CHECK_INVENTORY_INVALID")
@@ -242,6 +275,8 @@ def evaluate_synthetic_algorithm_check(
         denominator=metric.denominator,
         value=metric.value,
         reasons=result.reasons,
+        _evidence=evidence,
+        _criterion=criterion,
     )
 
 
@@ -319,11 +354,139 @@ def _validate_assessment_bindings(quality: CohortQualityAssessment, gates: Quali
         ):
             raise AssuranceReportError("ASSURANCE_ENGINE_EVIDENCE_MISMATCH")
     try:
-        expected_gates = assess_engine_quality_gates(quality, context.comparison_assessment)
+        expected_gates = assess_engine_quality_gates(
+            quality,
+            context.comparison_assessment,
+            controlled_criteria=context.controlled_criteria,
+        )
     except EngineQualityGateError as exception:
         raise AssuranceReportError("ASSURANCE_GATE_RESULT_NOT_REPRODUCIBLE") from exception
     if gates != expected_gates:
         raise AssuranceReportError("ASSURANCE_GATE_RESULT_NOT_REPRODUCIBLE")
+
+
+def _validated_source_provenance(quality: CohortQualityAssessment) -> AssuranceProvenance:
+    if not isinstance(quality, CohortQualityAssessment):
+        raise AssuranceReportError("ASSURANCE_INPUT_INVALID")
+    source = quality._source_cohort
+    if not isinstance(source, CohortResult):
+        raise AssuranceReportError("ASSURANCE_SOURCE_COHORT_INVALID")
+    try:
+        source.__post_init__()
+        quality.__post_init__()
+    except ValueError as exception:
+        raise AssuranceReportError("ASSURANCE_SOURCE_COHORT_INVALID") from exception
+    return (
+        AssuranceProvenance.SYNTHETIC_ALGORITHM_FIXTURE
+        if source._source_dataset.source_origin == DatasetSourceOrigin.SYNTHETIC_FIXTURE
+        else AssuranceProvenance.UNAVAILABLE
+    )
+
+
+def _validate_synthetic_algorithm_checks(
+    quality: CohortQualityAssessment,
+    gates: QualityGateAssessment,
+    checks: tuple[SyntheticAlgorithmCheck, ...],
+) -> None:
+    if not checks:
+        return
+    if _validated_source_provenance(quality) != AssuranceProvenance.SYNTHETIC_ALGORITHM_FIXTURE:
+        raise AssuranceReportError("SYNTHETIC_CHECK_REQUIRES_FIXTURE_SOURCE")
+    summaries = {item.engine: item for item in quality.engines}
+    for check in checks:
+        try:
+            check.__post_init__()
+        except (AssuranceReportError, EngineQualityGateError) as exception:
+            raise AssuranceReportError("SYNTHETIC_CHECK_RESULT_MISMATCH") from exception
+        evidence = check._evidence
+        criterion = check._criterion
+        summary = summaries.get(check.engine)
+        if summary is None or (
+            evidence.dataset_snapshot_commitment != quality.dataset_snapshot_commitment
+            or evidence.scope_commitment != quality.scope_commitment
+            or evidence.population_definition_commitment != quality.population_definition_commitment
+            or evidence.as_of != quality.request.evaluation_as_of
+            or evidence.output_semantics != summary.output_semantics
+            or evidence.model_identity != summary.model_identity
+        ):
+            raise AssuranceReportError("SYNTHETIC_CHECK_SOURCE_MISMATCH")
+        if (
+            gates.context.assessment_mode == GateAssessmentMode.CONTROLLED_SYNTHETIC
+            and criterion not in gates.context.controlled_criteria
+        ):
+            raise AssuranceReportError("SYNTHETIC_CHECK_POLICY_MISMATCH")
+        metric_source = _synthetic_check_metric_source(quality, gates, check, summary)
+        if metric_source is None:
+            raise AssuranceReportError("SYNTHETIC_CHECK_SOURCE_MISMATCH")
+        source_metric, positive_support, negative_support = metric_source
+        if evidence.metric != source_metric:
+            raise AssuranceReportError("SYNTHETIC_CHECK_METRIC_MISMATCH")
+        if criterion.minimum_positive_support is not None and evidence.positive_support != positive_support:
+            raise AssuranceReportError("SYNTHETIC_CHECK_SUPPORT_MISMATCH")
+        if criterion.minimum_negative_support is not None and evidence.negative_support != negative_support:
+            raise AssuranceReportError("SYNTHETIC_CHECK_SUPPORT_MISMATCH")
+
+
+def _synthetic_check_metric_source(
+    quality: CohortQualityAssessment,
+    gates: QualityGateAssessment,
+    check: SyntheticAlgorithmCheck,
+    summary: EngineQualitySummary,
+) -> tuple[QualityMetricResult, int | None, int | None] | None:
+    evidence = check._evidence
+    if evidence.budget_k is None and evidence.metric_cohort_commitment == summary.eligible_subset_commitment:
+        metric = next((item for item in summary.metrics if item.kind == check.metric), None)
+        confusion = summary.confusion_matrix
+        return (
+            metric,
+            confusion.positive_support if confusion is not None else None,
+            confusion.negative_support if confusion is not None else None,
+        ) if metric is not None else None
+
+    comparison = gates.context.comparison_assessment
+    if comparison is None:
+        return None
+    if evidence.budget_k is not None:
+        if comparison.candidate_engine != check.engine:
+            return None
+        budget = next((
+            item for item in comparison.alert_budgets
+            if item.requested_k == evidence.budget_k
+            and item.ranked_cohort_commitment == evidence.metric_cohort_commitment
+        ), None)
+        if budget is None:
+            return None
+        metric = (
+            budget.precision_at_k
+            if check.metric == QualityMetricKind.PRECISION_AT_K
+            else budget.recall_at_k
+            if check.metric == QualityMetricKind.RECALL_AT_K
+            else None
+        )
+        return (
+            metric,
+            budget.positive_support,
+            budget.negative_support,
+        ) if metric is not None else None
+
+    if evidence.metric_cohort_commitment != comparison.cohort_identity_commitment:
+        return None
+    selected = (
+        comparison.baseline_metrics
+        if comparison.baseline_engine == check.engine
+        else comparison.candidate_metrics
+        if comparison.candidate_engine == check.engine
+        else None
+    )
+    if selected is None:
+        return None
+    metric = next((item for item in selected.metrics if item.kind == check.metric), None)
+    confusion = selected.confusion_matrix
+    return (
+        metric,
+        confusion.positive_support if confusion is not None else None,
+        confusion.negative_support if confusion is not None else None,
+    ) if metric is not None else None
 
 
 def _validate_limitations(limitations: tuple[str, ...]) -> None:
@@ -448,6 +611,22 @@ def _synthetic_check_payload(check: SyntheticAlgorithmCheck) -> dict[str, object
     }
 
 
+def _controlled_criterion_payload(criterion: SyntheticMetricCriterion) -> dict[str, object]:
+    return {
+        "engineId": criterion.engine.engine_id,
+        "metric": criterion.metric.value,
+        "applicability": criterion.applicability.value,
+        "direction": criterion.direction.value,
+        "threshold": float(criterion.threshold),
+        "minimumDenominator": criterion.minimum_denominator,
+        "denominatorBasis": criterion.denominator_basis.value,
+        "budgetK": criterion.budget_k,
+        "minimumPositiveSupport": criterion.minimum_positive_support,
+        "minimumNegativeSupport": criterion.minimum_negative_support,
+        "metricCohortCommitment": criterion.metric_cohort_commitment,
+    }
+
+
 def _outstanding_prerequisites(assessment: QualityGateAssessment) -> list[str]:
     return sorted({
         reason.code.value
@@ -489,6 +668,10 @@ def _assessment_payload_without_commitment(assessment: PrivateAssuranceAssessmen
             "gatePolicyIdentity": context.gate_policy_identity,
             "evaluatorConfigurationIdentity": context.evaluator_configuration_identity,
             "ownerAuthorityIdentity": context.owner_authority_identity,
+            "assessmentMode": context.assessment_mode.value,
+            "controlledGateCriteria": [
+                _controlled_criterion_payload(item) for item in context.controlled_criteria
+            ],
             "authoritativeExpiresAt": (
                 context.authoritative_expires_at.isoformat() if context.authoritative_expires_at is not None else None
             ),

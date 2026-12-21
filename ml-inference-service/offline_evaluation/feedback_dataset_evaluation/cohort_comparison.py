@@ -163,6 +163,16 @@ class AlertBudgetResult:
     precision_at_k: QualityMetricResult
     recall_at_k: QualityMetricResult
 
+    @property
+    def positive_support(self) -> int | None:
+        return self.actual_positive_count
+
+    @property
+    def negative_support(self) -> int | None:
+        if self.actual_positive_count is None:
+            return None
+        return self.ranked_count - self.actual_positive_count
+
     def __post_init__(self) -> None:
         if type(self.requested_k) is not int or not 0 <= self.requested_k <= MAX_DATASET_RECORDS:
             raise CohortMetricError("ALERT_BUDGET_K_INVALID")

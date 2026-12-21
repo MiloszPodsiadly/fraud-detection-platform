@@ -17,7 +17,7 @@ from offline_evaluation.feedback_dataset_evaluation.assurance_model import (
     ReasonCode,
     canonical_engine_identities,
 )
-from offline_evaluation.feedback_dataset_evaluation.cohort_builder import CohortPurpose, ModelIdentity
+from offline_evaluation.feedback_dataset_evaluation.cohort_builder import CohortPurpose, CohortStatus, ModelIdentity
 from offline_evaluation.feedback_dataset_evaluation.cohort_comparison import CohortComparisonAssessment
 from offline_evaluation.feedback_dataset_evaluation.classification_policy import RISK_CLASSIFICATION_POLICY
 from offline_evaluation.feedback_dataset_evaluation.cohort_quality import (
@@ -33,7 +33,6 @@ from offline_evaluation.feedback_dataset_evaluation.cohort_quality import (
     MAX_DATASET_RECORDS,
 )
 from offline_evaluation.feedback_dataset_evaluation.model_evaluation import ML_SCORE_RANKING_POLICY
-from offline_evaluation.feedback_dataset_evaluation.cohort_builder import CohortStatus
 
 
 _ENGINES = canonical_engine_identities()
@@ -106,6 +105,11 @@ class GateFreshness(str, Enum):
     UNVERIFIED = "UNVERIFIED"
 
 
+class GateAssessmentMode(str, Enum):
+    UNVERIFIED_DEFAULT = "UNVERIFIED_DEFAULT"
+    CONTROLLED_SYNTHETIC = "CONTROLLED_SYNTHETIC"
+
+
 class CriterionDirection(str, Enum):
     AT_LEAST = "AT_LEAST"
     GREATER_THAN = "GREATER_THAN"
@@ -156,6 +160,8 @@ class QualityGateContext:
     owner_authority_identity: str | None = None
     authoritative_expires_at: datetime | None = None
     comparison_assessment: CohortComparisonAssessment | None = None
+    assessment_mode: GateAssessmentMode = GateAssessmentMode.UNVERIFIED_DEFAULT
+    controlled_criteria: tuple[SyntheticMetricCriterion, ...] = ()
 
     def __post_init__(self) -> None:
         for field in (
@@ -205,6 +211,33 @@ class QualityGateContext:
                 self.evaluation_as_of,
                 self.cohort_identity_commitment,
             )
+        if not isinstance(self.assessment_mode, GateAssessmentMode):
+            raise EngineQualityGateError("GATE_ASSESSMENT_MODE_INVALID")
+        if not isinstance(self.controlled_criteria, (tuple, list)):
+            raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_INVALID")
+        criteria = tuple(self.controlled_criteria)
+        if len(criteria) > MAX_ASSESSMENT_ENGINES * 32:
+            raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_INVENTORY_INVALID")
+        if any(not isinstance(item, SyntheticMetricCriterion) for item in criteria):
+            raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_INVALID")
+        if len({(item.engine, item.metric, item.budget_k) for item in criteria}) != len(criteria):
+            raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_DUPLICATED")
+        criteria = tuple(sorted(criteria, key=_controlled_criterion_order_key))
+        object.__setattr__(self, "controlled_criteria", criteria)
+        if self.assessment_mode == GateAssessmentMode.CONTROLLED_SYNTHETIC:
+            if not criteria or self.owner_authority_identity is not None:
+                raise EngineQualityGateError("GATE_CONTROLLED_CONTEXT_INVALID")
+            policy_identities = {item.policy_identity for item in criteria}
+            evaluator_identities = {item.evaluator_configuration_identity for item in criteria}
+            if (
+                len(policy_identities) != 1
+                or len(evaluator_identities) != 1
+                or self.gate_policy_identity not in policy_identities
+                or self.evaluator_configuration_identity not in evaluator_identities
+            ):
+                raise EngineQualityGateError("GATE_CONTROLLED_POLICY_IDENTITY_MISMATCH")
+        elif criteria:
+            raise EngineQualityGateError("GATE_CONTROLLED_CRITERIA_WITHOUT_MODE")
 
 
 @dataclass(frozen=True)
@@ -231,8 +264,14 @@ class GateDimensionAssessment:
         expected = _DIMENSION_CHECKS[self.dimension.value]
         if tuple(check.check.value for check in checks) != expected:
             raise EngineQualityGateError("GATE_DIMENSION_CHECK_INVENTORY_INVALID")
-        if any(check.assessment.outcome == GateOutcome.NOT_APPLICABLE for check in checks):
-            raise EngineQualityGateError("GATE_MANDATORY_DIMENSION_CHECK_NOT_APPLICABLE")
+        for check in checks:
+            if check.assessment.outcome == GateOutcome.NOT_APPLICABLE and not (
+                self.dimension == GateDimension.EVIDENCE_DATA_READINESS
+                and check.check == GateCheckKind.QUALITY_GATE_POLICY
+                and check.assessment.reasons
+                and all(reason.code == ReasonCode.METRIC_NOT_APPLICABLE for reason in check.assessment.reasons)
+            ):
+                raise EngineQualityGateError("GATE_MANDATORY_DIMENSION_CHECK_NOT_APPLICABLE")
         expected_gate = _aggregate_gates(tuple(check.assessment for check in checks))
         if self.gate != expected_gate:
             raise EngineQualityGateError("GATE_DIMENSION_AGGREGATE_MISMATCH")
@@ -330,6 +369,8 @@ class SyntheticMetricEvidence:
     policy_identity: str
     evaluator_configuration_identity: str
     model_identity: ModelIdentity | None
+    positive_support: int | None = None
+    negative_support: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.engine, EngineIdentity) or not isinstance(self.output_semantics, EngineOutputSemantics):
@@ -353,6 +394,10 @@ class SyntheticMetricEvidence:
             raise EngineQualityGateError("SYNTHETIC_METRIC_MODEL_IDENTITY_INVALID")
         if self.engine != _ENGINES[1] and self.model_identity is not None:
             raise EngineQualityGateError("SYNTHETIC_METRIC_MODEL_IDENTITY_INVALID")
+        for field in ("positive_support", "negative_support"):
+            support = getattr(self, field)
+            if support is not None and (type(support) is not int or not 0 <= support <= MAX_DATASET_RECORDS):
+                raise EngineQualityGateError("SYNTHETIC_METRIC_SUPPORT_INVALID")
         _validate_metric_pairing(self.engine, self.output_semantics, self.metric)
 
 
@@ -377,6 +422,8 @@ class SyntheticMetricCriterion:
     policy_identity: str
     evaluator_configuration_identity: str
     model_identity: ModelIdentity | None
+    minimum_positive_support: int | None = None
+    minimum_negative_support: int | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -429,13 +476,31 @@ class SyntheticMetricCriterion:
             raise EngineQualityGateError("SYNTHETIC_CRITERION_MODEL_IDENTITY_INVALID")
         if self.engine != _ENGINES[1] and self.model_identity is not None:
             raise EngineQualityGateError("SYNTHETIC_CRITERION_MODEL_IDENTITY_INVALID")
+        for field in ("minimum_positive_support", "minimum_negative_support"):
+            support = getattr(self, field)
+            if support is not None and (type(support) is not int or not 0 <= support <= MAX_DATASET_RECORDS):
+                raise EngineQualityGateError("SYNTHETIC_CRITERION_SUPPORT_INVALID")
+
+
+def _controlled_criterion_order_key(
+    criterion: SyntheticMetricCriterion,
+) -> tuple[int, str, int, int]:
+    budget_is_present = criterion.budget_k is not None
+    return (
+        criterion.engine.canonical_order,
+        criterion.metric.value,
+        1 if budget_is_present else 0,
+        criterion.budget_k if budget_is_present else 0,
+    )
 
 
 def assess_engine_quality_gates(
     quality: CohortQualityAssessment,
     comparison: CohortComparisonAssessment | None = None,
+    *,
+    controlled_criteria: tuple[SyntheticMetricCriterion, ...] = (),
 ) -> QualityGateAssessment:
-    """Assess the current six-engine cohort and retain external prerequisites as blockers."""
+    """Assess all six engines; controlled criteria are admitted only for synthetic fixtures."""
     if not isinstance(quality, CohortQualityAssessment):
         raise EngineQualityGateError("GATE_QUALITY_INPUT_INVALID")
     if tuple(item.engine for item in quality.engines) != _ENGINES:
@@ -446,10 +511,17 @@ def assess_engine_quality_gates(
         raise EngineQualityGateError("GATE_COMPARISON_PARAMETERS_MISMATCH")
     if comparison is not None and comparison.cohort_identity_commitment != quality.cohort_identity_commitment:
         raise EngineQualityGateError("GATE_COMPARISON_COHORT_MISMATCH")
+    criteria = _validate_controlled_criteria(quality, controlled_criteria, comparison)
 
-    context = _context_from_quality(quality, comparison)
+    context = _context_from_quality(quality, comparison, criteria)
     engine_results = tuple(
-        _assess_engine_quality(summary, quality, _comparison_metrics(comparison, summary.engine))
+        _assess_engine_quality(
+            summary,
+            quality,
+            _comparison_metrics(comparison, summary.engine),
+            criteria,
+            comparison,
+        )
         for summary in quality.engines
     )
     gate = _aggregate_gates(tuple(item.gate for item in engine_results))
@@ -483,6 +555,18 @@ def compare_synthetic_metric_criterion(
         or evidence.model_identity != criterion.model_identity
     ):
         raise EngineQualityGateError("SYNTHETIC_CRITERION_CONTEXT_MISMATCH")
+
+    if (
+        criterion.minimum_positive_support is not None
+        and (evidence.positive_support is None or evidence.positive_support < criterion.minimum_positive_support)
+    ) or (
+        criterion.minimum_negative_support is not None
+        and (evidence.negative_support is None or evidence.negative_support < criterion.minimum_negative_support)
+    ):
+        return GateAssessment(
+            GateOutcome.INSUFFICIENT_EVIDENCE,
+            (AssuranceReason(ReasonCode.INSUFFICIENT_SAMPLE),),
+        )
 
     return _evaluate_metric_criterion(
         evidence.metric,
@@ -579,9 +663,11 @@ def _assess_engine_quality(
     summary: EngineQualitySummary,
     quality: CohortQualityAssessment,
     comparison_metrics: tuple[QualityMetricResult, ...],
+    controlled_criteria: tuple[SyntheticMetricCriterion, ...],
+    comparison: CohortComparisonAssessment | None,
 ) -> EngineQualityGateAssessment:
     implementation = _blocked(ReasonCode.IMPLEMENTATION_EVIDENCE_UNAVAILABLE)
-    policy = _blocked(ReasonCode.QUALITY_GATE_POLICY_UNAVAILABLE)
+    policy = _quality_policy_gate(summary, quality, controlled_criteria, comparison)
     evidence = _population_evidence_gate(summary, quality)
     operational = _blocked(ReasonCode.OPERATIONAL_EVIDENCE_UNAVAILABLE)
     activation = _blocked(ReasonCode.ACTIVATION_AUTHORIZATION_UNAVAILABLE)
@@ -641,6 +727,154 @@ def _population_evidence_gate(
     return GateAssessment(GateOutcome.PASS)
 
 
+def _validate_controlled_criteria(
+    quality: CohortQualityAssessment,
+    controlled_criteria: tuple[SyntheticMetricCriterion, ...],
+    comparison: CohortComparisonAssessment | None,
+) -> tuple[SyntheticMetricCriterion, ...]:
+    if not isinstance(controlled_criteria, tuple) or len(controlled_criteria) > MAX_ASSESSMENT_ENGINES * 32:
+        raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_INVENTORY_INVALID")
+    criteria = tuple(controlled_criteria)
+    if any(not isinstance(item, SyntheticMetricCriterion) for item in criteria):
+        raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_INVALID")
+    if not criteria:
+        return ()
+    if not quality.request.synthetic_fixture:
+        raise EngineQualityGateError("GATE_CONTROLLED_POLICY_REQUIRES_SYNTHETIC_FIXTURE")
+    if len({(item.engine, item.metric, item.budget_k) for item in criteria}) != len(criteria):
+        raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_DUPLICATED")
+    if len({item.policy_identity for item in criteria}) != 1 or len(
+        {item.evaluator_configuration_identity for item in criteria}
+    ) != 1:
+        raise EngineQualityGateError("GATE_CONTROLLED_POLICY_IDENTITY_MISMATCH")
+    summaries = {item.engine: item for item in quality.engines}
+    for criterion in criteria:
+        summary = summaries[criterion.engine]
+        if (
+            criterion.dataset_snapshot_commitment != quality.dataset_snapshot_commitment
+            or criterion.scope_commitment != quality.scope_commitment
+            or criterion.population_definition_commitment != quality.population_definition_commitment
+            or criterion.as_of != quality.request.evaluation_as_of
+            or criterion.output_semantics != summary.output_semantics
+            or criterion.model_identity != summary.model_identity
+        ):
+            raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_CONTEXT_MISMATCH")
+        if _controlled_metric_source(summary, quality, criterion, comparison) is None:
+            raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_METRIC_UNAVAILABLE")
+    return tuple(sorted(criteria, key=_controlled_criterion_order_key))
+
+
+def _quality_policy_gate(
+    summary: EngineQualitySummary,
+    quality: CohortQualityAssessment,
+    controlled_criteria: tuple[SyntheticMetricCriterion, ...],
+    comparison: CohortComparisonAssessment | None,
+) -> GateAssessment:
+    criteria = tuple(item for item in controlled_criteria if item.engine == summary.engine)
+    if not criteria:
+        return _blocked(ReasonCode.QUALITY_GATE_POLICY_UNAVAILABLE)
+    outcomes = []
+    for criterion in criteria:
+        source = _controlled_metric_source(summary, quality, criterion, comparison)
+        if source is None:
+            raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_METRIC_UNAVAILABLE")
+        if (
+            source.metric.denominator_basis is not None
+            and criterion.denominator_basis != source.metric.denominator_basis
+        ):
+            raise EngineQualityGateError("GATE_CONTROLLED_CRITERION_DENOMINATOR_MISMATCH")
+        evidence = SyntheticMetricEvidence(
+            engine=summary.engine,
+            output_semantics=summary.output_semantics,
+            metric=source.metric,
+            dataset_snapshot_commitment=quality.dataset_snapshot_commitment,
+            scope_commitment=quality.scope_commitment,
+            population_definition_commitment=quality.population_definition_commitment,
+            metric_cohort_commitment=source.metric_cohort_commitment,
+            budget_k=source.budget_k,
+            as_of=quality.request.evaluation_as_of,
+            policy_identity=criterion.policy_identity,
+            evaluator_configuration_identity=criterion.evaluator_configuration_identity,
+            model_identity=summary.model_identity,
+            positive_support=source.positive_support,
+            negative_support=source.negative_support,
+        )
+        outcomes.append(compare_synthetic_metric_criterion(evidence, criterion))
+    return _aggregate_gates(tuple(outcomes))
+
+
+@dataclass(frozen=True)
+class _ControlledMetricSource:
+    metric: QualityMetricResult
+    metric_cohort_commitment: str
+    budget_k: int | None
+    positive_support: int | None
+    negative_support: int | None
+
+
+def _controlled_metric_source(
+    summary: EngineQualitySummary,
+    quality: CohortQualityAssessment,
+    criterion: SyntheticMetricCriterion,
+    comparison: CohortComparisonAssessment | None,
+) -> _ControlledMetricSource | None:
+    if criterion.metric_cohort_commitment == summary.eligible_subset_commitment:
+        metric = next((item for item in summary.metrics if item.kind == criterion.metric), None)
+        if metric is not None and criterion.budget_k is None:
+            confusion = summary.confusion_matrix
+            return _ControlledMetricSource(
+                metric,
+                summary.eligible_subset_commitment,
+                None,
+                confusion.positive_support if confusion is not None else None,
+                confusion.negative_support if confusion is not None else None,
+            )
+    if comparison is None:
+        return None
+    if criterion.metric in {QualityMetricKind.PRECISION_AT_K, QualityMetricKind.RECALL_AT_K}:
+        if criterion.engine != comparison.candidate_engine:
+            return None
+        for budget in comparison.alert_budgets:
+            if (
+                budget.requested_k == criterion.budget_k
+                and budget.ranked_cohort_commitment == criterion.metric_cohort_commitment
+            ):
+                if budget.effective_k is None or budget.effective_k < 1:
+                    return None
+                metric = (
+                    budget.precision_at_k
+                    if criterion.metric == QualityMetricKind.PRECISION_AT_K
+                    else budget.recall_at_k
+                )
+                return _ControlledMetricSource(
+                    metric,
+                    budget.ranked_cohort_commitment,
+                    budget.requested_k,
+                    budget.positive_support,
+                    budget.negative_support,
+                )
+        return None
+    if criterion.engine == comparison.baseline_engine:
+        selected = comparison.baseline_metrics
+    elif criterion.engine == comparison.candidate_engine:
+        selected = comparison.candidate_metrics
+    else:
+        return None
+    if selected is None or criterion.metric_cohort_commitment != comparison.cohort_identity_commitment:
+        return None
+    metric = next((item for item in selected.metrics if item.kind == criterion.metric), None)
+    if metric is None or criterion.budget_k is not None:
+        return None
+    confusion = selected.confusion_matrix
+    return _ControlledMetricSource(
+        metric,
+        comparison.cohort_identity_commitment,
+        None,
+        confusion.positive_support if confusion is not None else None,
+        confusion.negative_support if confusion is not None else None,
+    )
+
+
 def _dimension(
     dimension: GateDimension,
     checks: tuple[tuple[GateCheckKind, GateAssessment], ...],
@@ -683,8 +917,10 @@ def _blocked(reason: ReasonCode) -> GateAssessment:
 def _context_from_quality(
     quality: CohortQualityAssessment,
     comparison: CohortComparisonAssessment | None,
+    controlled_criteria: tuple[SyntheticMetricCriterion, ...],
 ) -> QualityGateContext:
     request = quality.request
+    controlled = bool(controlled_criteria)
     return QualityGateContext(
         dataset_snapshot_commitment=quality.dataset_snapshot_commitment,
         scope_commitment=quality.scope_commitment,
@@ -706,6 +942,12 @@ def _context_from_quality(
             for item in quality.engines
         ),
         comparison_assessment=comparison,
+        gate_policy_identity=controlled_criteria[0].policy_identity if controlled else None,
+        evaluator_configuration_identity=controlled_criteria[0].evaluator_configuration_identity if controlled else None,
+        assessment_mode=(
+            GateAssessmentMode.CONTROLLED_SYNTHETIC if controlled else GateAssessmentMode.UNVERIFIED_DEFAULT
+        ),
+        controlled_criteria=controlled_criteria,
     )
 
 

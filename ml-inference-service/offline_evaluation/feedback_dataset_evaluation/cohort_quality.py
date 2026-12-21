@@ -181,6 +181,14 @@ class ConfusionMatrix:
     def evaluated_count(self) -> int:
         return self.true_positive + self.false_positive + self.true_negative + self.false_negative
 
+    @property
+    def positive_support(self) -> int:
+        return self.true_positive + self.false_negative
+
+    @property
+    def negative_support(self) -> int:
+        return self.true_negative + self.false_positive
+
 
 @dataclass(frozen=True)
 class EngineQualitySummary:
@@ -707,7 +715,14 @@ def _engine_metrics(
         QualityMetricReason.EMPTY_DENOMINATOR,
         MetricDenominatorBasis.LABEL_ELIGIBLE_FEEDBACK_COHORT,
     ))
-    metrics.append(_execution_coverage(summary))
+    metrics.append(
+        _not_applicable(
+            QualityMetricKind.EXECUTION_COVERAGE,
+            QualityMetricReason.METRIC_NOT_APPLICABLE,
+        )
+        if cohort.request.purpose == CohortPurpose.RETROSPECTIVE_GRAPH_DIAGNOSTIC and summary.engine == _GRAPH_ENGINE
+        else _execution_coverage(summary)
+    )
     if (
         semantics == EngineOutputSemantics.EXACT_ML_PREDICTION
         and cohort.request.purpose == CohortPurpose.ENGINE_EVALUATION
