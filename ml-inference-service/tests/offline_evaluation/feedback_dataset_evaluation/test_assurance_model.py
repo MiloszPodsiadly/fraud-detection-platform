@@ -311,6 +311,11 @@ class AssuranceModelTest(unittest.TestCase):
             occurrence_commitment=OCCURRENCE,
             retention_policy_state=RetentionPolicyState.APPROVED,
             retention_policy_commitment="4" * 64,
+            owner=EvidenceOwner.FRAUD_SCORING_SERVICE,
+            window_start=moment(18),
+            cutoff_inclusive=True,
+            published_at=moment(19),
+            coverage_policy_commitment="5" * 64,
         )
         self.assertEqual(CoverageCompleteness.COMPLETE, complete.completeness)
         with self.assertRaisesRegex(AssuranceContractError, "COMPLETE_COVERAGE_IDENTITY_REQUIRED"):
@@ -322,6 +327,11 @@ class AssuranceModelTest(unittest.TestCase):
             CoverageAssessment(
                 engine, SCOPE, "1" * 64, "2" * 64, "3" * 64, moment(19), 1001,
                 CoverageCompleteness.COMPLETE, CoverageFreshness.FRESH,
+                owner=EvidenceOwner.FRAUD_SCORING_SERVICE,
+                window_start=moment(18),
+                cutoff_inclusive=True,
+                published_at=moment(19),
+                coverage_policy_commitment="5" * 64,
             )
         with self.assertRaisesRegex(AssuranceContractError, "COVERAGE_REASON_OWNER_OR_CODE_INVALID"):
             CoverageAssessment(

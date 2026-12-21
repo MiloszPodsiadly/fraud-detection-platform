@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime, timedelta
 from enum import Enum
+import math
 import re
 
 from offline_evaluation.feedback_dataset_evaluation.assurance_model import (
@@ -21,7 +22,9 @@ from offline_evaluation.feedback_dataset_evaluation.assurance_model import (
     canonical_engine_identities,
 )
 from offline_evaluation.feedback_dataset_evaluation.dataset_schema import DATASET_TIME_BASIS, MAX_DATASET_RECORDS
+from offline_evaluation.feedback_dataset_evaluation.artifact_integrity import sha256_hex
 from offline_evaluation.feedback_dataset_evaluation.evidence_eligibility import (
+    CoverageWindowRequirement,
     EvidenceEligibilityPolicy,
     EvidenceEligibilityState,
     EvidenceUse,
@@ -30,6 +33,7 @@ from offline_evaluation.feedback_dataset_evaluation.models import (
     FeedbackDataset,
     FeedbackDatasetRecord,
 )
+from offline_evaluation.json_contract import dumps_strict_json
 
 
 _COMMITMENT_PATTERN = re.compile(r"[a-f0-9]{64}")
@@ -38,6 +42,14 @@ _TRANSACTION_REFERENCE_PATTERN = re.compile(r"txnref_[a-f0-9]{32}")
 _CANONICAL_ENGINES = canonical_engine_identities()
 _ML_ENGINE = _CANONICAL_ENGINES[1]
 _GRAPH_ENGINE = _CANONICAL_ENGINES[5]
+_EVIDENCE_SOURCE_OWNERS = {
+    _CANONICAL_ENGINES[0]: EvidenceOwner.FRAUD_SCORING_SERVICE,
+    _CANONICAL_ENGINES[1]: EvidenceOwner.FRAUD_SCORING_SERVICE,
+    _CANONICAL_ENGINES[2]: EvidenceOwner.FEATURE_ENRICHER_SERVICE,
+    _CANONICAL_ENGINES[3]: EvidenceOwner.FEATURE_ENRICHER_SERVICE,
+    _CANONICAL_ENGINES[4]: EvidenceOwner.FEATURE_ENRICHER_SERVICE,
+    _CANONICAL_ENGINES[5]: EvidenceOwner.FEATURE_ENRICHER_SERVICE,
+}
 
 
 class CohortPurpose(str, Enum):
@@ -106,6 +118,7 @@ class CohortRequest:
     evidence_cutoff: datetime
     evaluation_as_of: datetime
     purpose: CohortPurpose
+    synthetic_fixture: bool = False
     max_records: int = MAX_DATASET_RECORDS
     label_policy_commitment: str | None = None
     label_maturity_cutoff: datetime | None = None
@@ -124,6 +137,8 @@ class CohortRequest:
             _require_commitment(getattr(self, field), field)
         if not isinstance(self.purpose, CohortPurpose):
             raise AssuranceContractError("COHORT_PURPOSE_INVALID")
+        if type(self.synthetic_fixture) is not bool:
+            raise AssuranceContractError("COHORT_SYNTHETIC_FIXTURE_FLAG_INVALID")
         if type(self.max_records) is not int or not 1 <= self.max_records <= MAX_DATASET_RECORDS:
             raise AssuranceContractError("COHORT_RECORD_LIMIT_INVALID")
         for field in (
@@ -270,6 +285,7 @@ class EngineEvidenceBinding:
     use: EvidenceUse
     model_identity: ModelIdentity | None = None
     execution: ExecutionObservation | None = None
+    coverage_requirement: CoverageWindowRequirement | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.engine, EngineIdentity) or not isinstance(self.owner, EvidenceOwner):
@@ -282,6 +298,10 @@ class EngineEvidenceBinding:
             raise AssuranceContractError("COHORT_ENGINE_EVIDENCE_USE_INVALID")
         if self.execution is not None and not isinstance(self.execution, ExecutionObservation):
             raise AssuranceContractError("COHORT_ENGINE_EXECUTION_INVALID")
+        if self.coverage_requirement is not None and not isinstance(
+            self.coverage_requirement, CoverageWindowRequirement
+        ):
+            raise AssuranceContractError("COHORT_ENGINE_COVERAGE_REQUIREMENT_INVALID")
         for field in ("source_binding_commitment", "evidence_identity_commitment"):
             value = getattr(self, field)
             if value is not None:
@@ -290,6 +310,7 @@ class EngineEvidenceBinding:
             self.coverage is None
             or self.source_binding_commitment is None
             or self.evidence_identity_commitment is None
+            or self.coverage_requirement is None
         ):
             raise AssuranceContractError("COHORT_PRESENT_ENGINE_BINDING_INCOMPLETE")
 
@@ -434,6 +455,71 @@ class CohortResult:
     population_denominator: int | None
     population_denominator_reason: ReasonCode | None
     feedback_selection_biased: bool
+    _owner_contexts: tuple[CohortOwnerContext, ...] = field(repr=False, compare=False)
+
+    @property
+    def identity_commitment(self) -> str:
+        contexts = {item.evaluation_record_id: item for item in self._owner_contexts}
+        payload = {
+            "datasetSnapshotCommitment": self.dataset_snapshot_commitment,
+            "request": _identity_value(self.request),
+            "status": self.status.value,
+            "members": [
+                _identity_value(member)
+                for member in sorted(self.members, key=lambda item: (item.occurrence_commitment,
+                                                                      item.record.evaluation_record_id))
+            ],
+            "ownerAdmissions": [
+                _identity_value(contexts[record_id])
+                for record_id in sorted(contexts)
+            ],
+            "engineSummaries": [_engine_summary_identity(item) for item in self.engine_summaries],
+            "primaryExclusions": _identity_value(tuple(sorted(self.primary_exclusions, key=lambda item: item.reason.value))),
+            "counts": {
+                "candidatesRead": self.candidates_read,
+                "labelEligibleOccurrences": self.label_eligible_occurrence_count,
+                "excludedUnresolved": self.excluded_unresolved_count,
+                "excludedGovernanceReview": self.excluded_governance_review_count,
+                "skippedMissingSource": self.skipped_missing_source_count,
+                "skippedInvalidSource": self.skipped_invalid_source_count,
+                "truncated": self.truncated,
+                "populationDenominator": self.population_denominator,
+                "populationDenominatorReason": (
+                    self.population_denominator_reason.value if self.population_denominator_reason else None
+                ),
+                "feedbackSelectionBiased": self.feedback_selection_biased,
+            },
+        }
+        return _canonical_identity_commitment(payload)
+
+    def engine_subset_commitment(self, engine: EngineIdentity) -> str:
+        summary = next((item for item in self.engine_summaries if item.engine == engine), None)
+        if summary is None:
+            raise AssuranceContractError("COHORT_ENGINE_IDENTITY_UNKNOWN")
+        members = {item.record.evaluation_record_id: item for item in self.members}
+        contexts = {item.evaluation_record_id: item for item in self._owner_contexts}
+        selected = []
+        for record_id in sorted(summary.eligible_record_ids):
+            member = members[record_id]
+            context = contexts[record_id]
+            binding = next(item for item in context.engine_evidence if item.engine == engine)
+            selected.append({
+                "member": _identity_value(member),
+                "label": _identity_value(context.label),
+                "scope": context.scope_commitment,
+                "occurrence": context.occurrence_commitment,
+                "sourceBinding": context.source_binding_commitment,
+                "occurrencePublishedAt": _identity_value(context.occurrence_published_at),
+                "invalidations": sorted(context.invalidation_commitments),
+                "engineEvidence": _identity_value(binding),
+            })
+        return _canonical_identity_commitment({
+            "datasetSnapshotCommitment": self.dataset_snapshot_commitment,
+            "request": _identity_value(self.request),
+            "engine": _identity_value(engine),
+            "summary": _engine_summary_identity(summary),
+            "eligibleMembers": selected,
+        })
 
     def __post_init__(self) -> None:
         if not isinstance(self.status, CohortStatus):
@@ -449,6 +535,10 @@ class CohortResult:
         object.__setattr__(self, "members", members)
         object.__setattr__(self, "primary_exclusions", exclusions)
         object.__setattr__(self, "engine_summaries", summaries)
+        if not isinstance(self._owner_contexts, (tuple, list)):
+            raise AssuranceContractError("COHORT_OWNER_ADMISSION_BINDING_INVALID")
+        owner_contexts = tuple(self._owner_contexts)
+        object.__setattr__(self, "_owner_contexts", owner_contexts)
         if type(self.candidates_read) is not int or not 0 <= self.candidates_read <= MAX_DATASET_RECORDS:
             raise AssuranceContractError("COHORT_CANDIDATE_COUNT_INVALID")
         if (
@@ -460,6 +550,32 @@ class CohortResult:
             raise AssuranceContractError("COHORT_MEMBER_COUNT_INVALID")
         if len({item.occurrence_commitment for item in members}) != len(members):
             raise AssuranceContractError("COHORT_OCCURRENCE_DUPLICATED")
+        if len(owner_contexts) > self.candidates_read or any(
+            not isinstance(item, CohortOwnerContext) for item in owner_contexts
+        ):
+            raise AssuranceContractError("COHORT_OWNER_ADMISSION_BINDING_INVALID")
+        member_bindings = {
+            member.record.evaluation_record_id: member.occurrence_commitment for member in members
+        }
+        if len({item.evaluation_record_id for item in owner_contexts}) != len(owner_contexts) or any(
+            member_bindings.get(item.evaluation_record_id, item.occurrence_commitment)
+            != item.occurrence_commitment
+            for item in owner_contexts
+            if item.evaluation_record_id in member_bindings
+        ):
+            raise AssuranceContractError("COHORT_OWNER_ADMISSION_BINDING_INVALID")
+        contexts_by_id = {item.evaluation_record_id: item for item in owner_contexts}
+        if not set(member_bindings).issubset(contexts_by_id):
+            raise AssuranceContractError("COHORT_OWNER_ADMISSION_BINDING_INVALID")
+        derived_summaries = _engine_summaries(
+            [
+                (index, member.record, contexts_by_id[member.record.evaluation_record_id])
+                for index, member in enumerate(members)
+            ],
+            self.request,
+        )
+        if summaries != derived_summaries:
+            raise AssuranceContractError("COHORT_ENGINE_SUMMARY_SOURCE_MISMATCH")
         if sum(item.count for item in exclusions) != self.candidates_read - len(members):
             raise AssuranceContractError("COHORT_PRIMARY_COUNTS_DO_NOT_RECONCILE")
         if tuple(item.engine for item in summaries) != _CANONICAL_ENGINES:
@@ -472,6 +588,12 @@ class CohortResult:
                 raise AssuranceContractError("COHORT_ENGINE_SOURCE_COUNTS_DO_NOT_RECONCILE")
             if not set(summary.eligible_record_ids).issubset(member_ids):
                 raise AssuranceContractError("COHORT_ENGINE_MEMBER_OUTSIDE_COHORT")
+            if self.request.purpose == CohortPurpose.ENGINE_EVALUATION:
+                executed_count = sum(
+                    item.count for item in summary.execution_counts if item.state == ExecutionObservation.EXECUTED
+                )
+                if len(summary.eligible_record_ids) > executed_count:
+                    raise AssuranceContractError("COHORT_ENGINE_EXECUTION_EVIDENCE_INCONSISTENT")
         for count in (
             self.excluded_unresolved_count,
             self.excluded_governance_review_count,
@@ -481,14 +603,60 @@ class CohortResult:
             if type(count) is not int or count < 0:
                 raise AssuranceContractError("COHORT_PREEXCLUSION_COUNT_INVALID")
         if self.population_denominator is not None:
-            if type(self.population_denominator) is not int or self.population_denominator < self.candidates_read:
-                raise AssuranceContractError("COHORT_POPULATION_DENOMINATOR_INVALID")
-            if self.population_denominator_reason is not None:
-                raise AssuranceContractError("COHORT_DENOMINATOR_REASON_UNEXPECTED")
+            raise AssuranceContractError("COHORT_POPULATION_ADMISSION_UNAVAILABLE")
         elif self.population_denominator_reason != ReasonCode.COVERAGE_UNKNOWN:
             raise AssuranceContractError("COHORT_DENOMINATOR_UNAVAILABLE_REASON_REQUIRED")
         if self.feedback_selection_biased is not True:
             raise AssuranceContractError("COHORT_FEEDBACK_SELECTION_BIAS_REQUIRED")
+
+
+def _identity_value(value: object) -> object:
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise AssuranceContractError("COHORT_IDENTITY_NONFINITE_NUMBER")
+        return value.hex()
+    if is_dataclass(value):
+        return {
+            item.name: (
+                sorted(_identity_value(entry) for entry in getattr(value, item.name))
+                if item.name == "invalidation_commitments"
+                else _identity_value(getattr(value, item.name))
+            )
+            for item in fields(value)
+            if not item.name.startswith("_")
+        }
+    if isinstance(value, (tuple, list)):
+        return [_identity_value(item) for item in value]
+    if isinstance(value, set):
+        return sorted(_identity_value(item) for item in value)
+    if isinstance(value, dict):
+        if any(not isinstance(key, str) for key in value):
+            raise AssuranceContractError("COHORT_IDENTITY_OBJECT_KEY_INVALID")
+        return {key: _identity_value(value[key]) for key in sorted(value)}
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    raise AssuranceContractError("COHORT_IDENTITY_VALUE_INVALID")
+
+
+def _canonical_identity_commitment(payload: object) -> str:
+    serialized = dumps_strict_json(_identity_value(payload), sort_keys=True, separators=(",", ":"))
+    return sha256_hex(serialized.encode("utf-8"))
+
+
+def _engine_summary_identity(summary: EngineCohortSummary) -> dict[str, object]:
+    return {
+        "engine": _identity_value(summary.engine),
+        "candidateCount": summary.candidate_count,
+        "eligibleRecordIds": sorted(summary.eligible_record_ids),
+        "exclusions": _identity_value(tuple(sorted(summary.exclusions, key=lambda item: item.reason.value))),
+        "notApplicableCount": summary.not_applicable_count,
+        "executionCounts": _identity_value(tuple(sorted(summary.execution_counts, key=lambda item: item.state.value))),
+        "executionUnknownCount": summary.execution_unknown_count,
+    }
 
 
 class CohortBuilder:
@@ -516,6 +684,8 @@ class CohortBuilder:
             raise CohortBuildError("COHORT_OWNER_CONTEXT_LIMIT_INVALID")
         if any(not isinstance(item, CohortOwnerContext) for item in owner_contexts):
             raise CohortBuildError("COHORT_OWNER_CONTEXT_INVALID")
+        if owner_contexts and not request.synthetic_fixture:
+            raise CohortBuildError("COHORT_OWNER_ADMISSION_UNAVAILABLE")
 
         record_ids = {record.evaluation_record_id for record in dataset.records}
         if any(item.evaluation_record_id not in record_ids for item in owner_contexts):
@@ -530,7 +700,13 @@ class CohortBuilder:
 
         primary_exclusions: dict[ReasonCode, int] = {}
         eligible_candidates: list[tuple[int, FeedbackDatasetRecord, CohortOwnerContext]] = []
-        label_fingerprints_by_occurrence: dict[str, set[tuple[object, ...]]] = {}
+        eligible_label_occurrences: set[str] = set()
+        label_group_exclusions = _label_group_exclusions(
+            dataset.records,
+            contexts_by_record,
+            indices_by_record,
+            request,
+        )
         for index, record in enumerate(dataset.records):
             duplicate_record_id_indices = indices_by_record[record.evaluation_record_id]
             if len(duplicate_record_id_indices) > 1:
@@ -545,15 +721,18 @@ class CohortBuilder:
                 _increment(primary_exclusions, ReasonCode.EVIDENCE_CONFLICTING)
                 continue
             owner_context = owner_matches[0]
-            if request.purpose == CohortPurpose.ENGINE_EVALUATION and _label_exclusion(
-                record, owner_context, request
-            ) is None:
+            label_reason = None
+            if request.purpose == CohortPurpose.ENGINE_EVALUATION:
                 occurrence = owner_context.occurrence_commitment
-                if occurrence is not None and owner_context.label is not None:
-                    label_fingerprints_by_occurrence.setdefault(occurrence, set()).add(
-                        _label_fingerprint(owner_context.label)
-                    )
-            reason = _candidate_exclusion(record, owner_context, request)
+                if occurrence is not None:
+                    label_reason = label_group_exclusions.get((owner_context.scope_commitment, occurrence))
+                if label_reason is None:
+                    label_reason = _label_exclusion(record, owner_context, request)
+                if label_reason is None and occurrence is not None:
+                    eligible_label_occurrences.add(occurrence)
+            reason = _candidate_exclusion(record, owner_context, request, include_label=False)
+            if reason is None:
+                reason = label_reason
             if reason is not None:
                 _increment(primary_exclusions, reason)
                 continue
@@ -573,23 +752,22 @@ class CohortBuilder:
         else:
             status = CohortStatus.ELIGIBLE_SAMPLE
 
+        cohort_members = tuple(
+            CohortMember(
+                record=record,
+                occurrence_commitment=owner_context.occurrence_commitment,
+                evaluation_label=_evaluation_label(owner_context.label)
+                if request.purpose == CohortPurpose.ENGINE_EVALUATION else None,
+            )
+            for _, record, owner_context in members
+        )
         return CohortResult(
             status=status,
             request=request,
             dataset_snapshot_commitment=dataset.source_sha256,
             candidates_read=len(dataset.records),
-            label_eligible_occurrence_count=sum(
-                1 for fingerprints in label_fingerprints_by_occurrence.values() if len(fingerprints) == 1
-            ),
-            members=tuple(
-                CohortMember(
-                    record=record,
-                    occurrence_commitment=owner_context.occurrence_commitment,
-                    evaluation_label=_evaluation_label(owner_context.label)
-                    if request.purpose == CohortPurpose.ENGINE_EVALUATION else None,
-                )
-                for _, record, owner_context in members
-            ),
+            label_eligible_occurrence_count=len(eligible_label_occurrences),
+            members=cohort_members,
             primary_exclusions=excluded_counts,
             engine_summaries=engine_summaries,
             excluded_unresolved_count=dataset.metadata.excluded_unresolved_count,
@@ -600,6 +778,9 @@ class CohortBuilder:
             population_denominator=None,
             population_denominator_reason=ReasonCode.COVERAGE_UNKNOWN,
             feedback_selection_biased=True,
+            _owner_contexts=tuple(
+                matches[0] for _, matches in sorted(contexts_by_record.items())
+            ),
         )
 
 
@@ -607,6 +788,8 @@ def _candidate_exclusion(
     record: FeedbackDatasetRecord,
     owner_context: CohortOwnerContext,
     request: CohortRequest,
+    *,
+    include_label: bool = True,
 ) -> ReasonCode | None:
     if owner_context.scope_commitment != request.scope_commitment:
         return ReasonCode.EVIDENCE_INVALID
@@ -634,7 +817,67 @@ def _candidate_exclusion(
         return ReasonCode.EVIDENCE_INVALID
     if request.purpose == CohortPurpose.RETROSPECTIVE_GRAPH_DIAGNOSTIC:
         return None
+    if not include_label:
+        return None
     return _label_exclusion(record, owner_context, request)
+
+
+def _label_group_exclusions(
+    records: tuple[FeedbackDatasetRecord, ...],
+    contexts_by_record: dict[str, list[CohortOwnerContext]],
+    indices_by_record: dict[str, list[int]],
+    request: CohortRequest,
+) -> dict[tuple[str, str], ReasonCode]:
+    labels_by_occurrence: dict[tuple[str, str], list[CohortOwnerContext]] = {}
+    for record in records:
+        if len(indices_by_record[record.evaluation_record_id]) != 1:
+            continue
+        matches = contexts_by_record.get(record.evaluation_record_id, [])
+        if not matches or any(context != matches[0] for context in matches[1:]):
+            continue
+        owner_context = matches[0]
+        label = owner_context.label
+        occurrence = owner_context.occurrence_commitment
+        if (
+            owner_context.scope_commitment != request.scope_commitment
+            or occurrence is None
+            or label is None
+            or label.owner != EvidenceOwner.ALERT_SERVICE
+            or label.scope_commitment != request.scope_commitment
+            or label.occurrence_commitment != occurrence
+            or label.policy_commitment != request.label_policy_commitment
+        ):
+            continue
+        if (
+            (label.available_at is not None and label.available_at > request.label_as_of)
+            or (label.committed_at is not None and label.committed_at > request.label_as_of)
+        ):
+            continue
+        labels_by_occurrence.setdefault((owner_context.scope_commitment, occurrence), []).append(owner_context)
+
+    exclusions: dict[tuple[str, str], ReasonCode] = {}
+    invalidated_policies = {
+        request.label_policy_commitment,
+        request.label_maturity_policy_commitment,
+    }
+    invalidated_policies.discard(None)
+    for key, owner_contexts in labels_by_occurrence.items():
+        labels = [owner_context.label for owner_context in owner_contexts if owner_context.label is not None]
+        if any(
+            invalidated_policies.intersection(owner_context.invalidation_commitments)
+            for owner_context in owner_contexts
+        ):
+            exclusions[key] = ReasonCode.POLICY_UNAPPROVED
+            continue
+        if any(
+            {label.label_commitment, label.authority_commitment}.intersection(owner_context.invalidation_commitments)
+            for owner_context, label in zip(owner_contexts, labels)
+        ) or any(label.state == CohortLabelState.REVOKED for label in labels):
+            exclusions[key] = ReasonCode.LABELS_REVOKED
+            continue
+        if len({_label_fingerprint(label) for label in labels}) > 1:
+            exclusions[key] = ReasonCode.EVIDENCE_CONFLICTING
+    return exclusions
 
 
 def _label_exclusion(
@@ -657,6 +900,19 @@ def _label_exclusion(
         or label.policy_commitment != request.label_policy_commitment
     ):
         return ReasonCode.EVIDENCE_INVALID
+    if (
+        label.available_at is None
+        or label.committed_at is None
+        or label.available_at > request.label_as_of
+        or label.committed_at > request.label_as_of
+    ):
+        return ReasonCode.LABELS_UNAVAILABLE
+    if {request.label_policy_commitment, request.label_maturity_policy_commitment}.intersection(
+        owner_context.invalidation_commitments
+    ):
+        return ReasonCode.POLICY_UNAPPROVED
+    if {label.label_commitment, label.authority_commitment}.intersection(owner_context.invalidation_commitments):
+        return ReasonCode.LABELS_REVOKED
     if label.state in {
         CohortLabelState.INCONCLUSIVE,
         CohortLabelState.NEEDS_MORE_INFO,
@@ -677,13 +933,6 @@ def _label_exclusion(
     )
     if record.feedback_label != expected_feedback_label or record.evaluation_label != expected_evaluation_label:
         return ReasonCode.EVIDENCE_CONFLICTING
-    if (
-        label.available_at is None
-        or label.committed_at is None
-        or label.available_at > request.label_as_of
-        or label.committed_at > request.label_as_of
-    ):
-        return ReasonCode.LABELS_UNAVAILABLE
     if max(label.available_at, label.committed_at) > request.label_maturity_cutoff:
         return ReasonCode.LABELS_IMMATURE
     return None
@@ -825,6 +1074,9 @@ def _engine_evidence_exclusion(
     binding = next((item for item in owner_context.engine_evidence if item.engine == engine), None)
     if binding is None or binding.observation is None:
         return ReasonCode.EVIDENCE_ABSENT
+    expected_owner = _EVIDENCE_SOURCE_OWNERS.get(engine)
+    if expected_owner is None or binding.owner != expected_owner:
+        return ReasonCode.EVIDENCE_INVALID
     observation = binding.observation
     if engine == _ML_ENGINE:
         if record.ml_prediction_evidence_status != "AVAILABLE":
@@ -871,15 +1123,33 @@ def _engine_evidence_exclusion(
         coverage=binding.coverage,
         context=policy_context,
         expected_engine=engine,
-        expected_owner=binding.owner,
+        expected_owner=expected_owner,
         expected_occurrence_commitment=owner_context.occurrence_commitment,
         expected_source_binding_commitment=owner_context.source_binding_commitment,
         expected_evidence_identity_commitment=binding.evidence_identity_commitment,
         use=intended_use,
+        expected_population_commitment=request.population_definition_commitment,
+        coverage_requirement=binding.coverage_requirement,
     )
-    if result.state == EvidenceEligibilityState.ELIGIBLE:
+    if result.state != EvidenceEligibilityState.ELIGIBLE:
+        return result.reason.code
+    if request.purpose == CohortPurpose.RETROSPECTIVE_GRAPH_DIAGNOSTIC:
         return None
-    return result.reason.code
+    return _execution_evidence_exclusion(binding.execution)
+
+
+def _execution_evidence_exclusion(execution: ExecutionObservation | None) -> ReasonCode | None:
+    if execution == ExecutionObservation.EXECUTED:
+        return None
+    if execution in {None, ExecutionObservation.PENDING}:
+        return ReasonCode.EVIDENCE_PENDING
+    if execution == ExecutionObservation.UNAVAILABLE:
+        return ReasonCode.EVIDENCE_UNAVAILABLE
+    if execution in {ExecutionObservation.NOT_REGISTERED, ExecutionObservation.CONFLICTING}:
+        return ReasonCode.EVIDENCE_CONFLICTING
+    if execution == ExecutionObservation.INVALID:
+        return ReasonCode.EVIDENCE_INVALID
+    return ReasonCode.EVIDENCE_INVALID
 
 
 def _ml_absence_reason(status: str) -> ReasonCode:

@@ -33,12 +33,14 @@ from offline_evaluation.feedback_dataset_evaluation.cohort_quality import (
 from offline_evaluation.feedback_dataset_evaluation.dataset_schema import MAX_DATASET_RECORDS
 from offline_evaluation.feedback_dataset_evaluation.engine_quality_gates import (
     EngineQualityGateAssessment,
+    EngineQualityGateError,
     GateDimensionAssessment,
     GateFreshness,
     QualityGateAssessment,
     SyntheticCriterionApplicability,
     SyntheticMetricCriterion,
     SyntheticMetricEvidence,
+    assess_engine_quality_gates,
     compare_synthetic_metric_criterion,
     validate_gate_assessment_freshness,
 )
@@ -159,7 +161,7 @@ class PrivateAssuranceAssessment:
             ),
         ))
         object.__setattr__(self, "synthetic_algorithm_checks", checks)
-        if (self.provenance == AssuranceProvenance.SYNTHETIC_ALGORITHM_FIXTURE) != bool(checks):
+        if checks and self.provenance != AssuranceProvenance.SYNTHETIC_ALGORITHM_FIXTURE:
             raise AssuranceReportError("ASSURANCE_FIXTURE_PROVENANCE_MISMATCH")
         _validate_assessment_bindings(self.quality, self.gates)
         _validate_limitations(self.quality.limitations)
@@ -192,7 +194,12 @@ def build_private_assurance_assessment(
     if not isinstance(quality, CohortQualityAssessment) or not isinstance(gates, QualityGateAssessment):
         raise AssuranceReportError("ASSURANCE_INPUT_INVALID")
     freshness = validate_gate_assessment_freshness(gates, gates.context, quality.request.evaluation_as_of)
-    return PrivateAssuranceAssessment(quality, gates, AssuranceProvenance.UNAVAILABLE, freshness)
+    provenance = (
+        AssuranceProvenance.SYNTHETIC_ALGORITHM_FIXTURE
+        if quality.request.synthetic_fixture
+        else AssuranceProvenance.UNAVAILABLE
+    )
+    return PrivateAssuranceAssessment(quality, gates, provenance, freshness)
 
 
 def build_synthetic_assurance_fixture(
@@ -289,10 +296,15 @@ def _validate_assessment_bindings(quality: CohortQualityAssessment, gates: Quali
         context.dataset_snapshot_commitment != quality.dataset_snapshot_commitment
         or context.scope_commitment != quality.scope_commitment
         or context.population_definition_commitment != quality.population_definition_commitment
+        or context.cohort_identity_commitment != quality.cohort_identity_commitment
         or context.evaluation_as_of != quality.request.evaluation_as_of
         or gates.cohort_metrics != (quality.label_coverage, quality.feedback_coverage)
     ):
         raise AssuranceReportError("ASSURANCE_CONTEXT_MISMATCH")
+    if tuple(
+        (binding.engine, binding.eligible_subset_commitment) for binding in context.engine_models
+    ) != quality.engine_subset_commitments:
+        raise AssuranceReportError("ASSURANCE_ENGINE_SUBSET_MISMATCH")
     if len(gates.engines) != MAX_ASSESSMENT_ENGINES or tuple(
         result.engine for result in gates.engines
     ) != tuple(summary.engine for summary in quality.engines):
@@ -306,6 +318,12 @@ def _validate_assessment_bindings(quality: CohortQualityAssessment, gates: Quali
             or result.metrics != summary.metrics + (summary.sample_adequacy,)
         ):
             raise AssuranceReportError("ASSURANCE_ENGINE_EVIDENCE_MISMATCH")
+    try:
+        expected_gates = assess_engine_quality_gates(quality, context.comparison_assessment)
+    except EngineQualityGateError as exception:
+        raise AssuranceReportError("ASSURANCE_GATE_RESULT_NOT_REPRODUCIBLE") from exception
+    if gates != expected_gates:
+        raise AssuranceReportError("ASSURANCE_GATE_RESULT_NOT_REPRODUCIBLE")
 
 
 def _validate_limitations(limitations: tuple[str, ...]) -> None:
@@ -325,6 +343,7 @@ def _engine_payload(
         "engineType": assessment.engine.engine_type,
         "outputSemantics": summary.output_semantics.value,
         "runtimeRegistration": "NOT_ASSESSED",
+        "eligibleSubsetCommitment": summary.eligible_subset_commitment,
         "modelIdentity": _model_identity_payload(assessment.model_identity),
         "counts": {
             "candidateCount": assessment.candidate_count,
@@ -399,6 +418,7 @@ def _comparison_payload(comparison) -> dict[str, object] | None:
     if comparison is None:
         return None
     return {
+        "cohortIdentityCommitment": comparison.cohort_identity_commitment,
         "state": comparison.comparison_state.value,
         "reason": comparison.comparison_reason.value if comparison.comparison_reason is not None else None,
         "baselineEngineId": comparison.baseline_engine.engine_id,
@@ -459,6 +479,7 @@ def _assessment_payload_without_commitment(assessment: PrivateAssuranceAssessmen
             "datasetSnapshotCommitment": context.dataset_snapshot_commitment,
             "scopeCommitment": context.scope_commitment,
             "populationDefinitionCommitment": context.population_definition_commitment,
+            "cohortIdentityCommitment": context.cohort_identity_commitment,
             "purpose": quality.purpose.value,
             "cohortStatus": quality.cohort_status.value,
             "asOf": context.evaluation_as_of.isoformat(),

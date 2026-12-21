@@ -20,6 +20,7 @@ from offline_evaluation.feedback_dataset_evaluation.assurance_model import (
     canonical_engine_identities,
 )
 from offline_evaluation.feedback_dataset_evaluation.evidence_eligibility import (
+    CoverageWindowRequirement,
     EvidenceEligibilityPolicy,
     EvidenceEligibilityState,
     EvidenceTemporalClassification,
@@ -39,6 +40,7 @@ SOURCE_KEY = "3" * 64
 EVIDENCE_IDENTITY = "4" * 64
 SOURCE_BINDING = "5" * 64
 RETENTION_POLICY = "6" * 64
+COVERAGE_POLICY = "7" * 64
 
 
 def assessment_context(**changes) -> AssessmentContext:
@@ -71,6 +73,11 @@ def complete_coverage(engine: EngineIdentity, **changes) -> CoverageAssessment:
         "occurrence_commitment": OCCURRENCE,
         "retention_policy_state": RetentionPolicyState.APPROVED,
         "retention_policy_commitment": RETENTION_POLICY,
+        "owner": EvidenceOwner.FRAUD_SCORING_SERVICE,
+        "window_start": DECISION - timedelta(days=1),
+        "cutoff_inclusive": True,
+        "published_at": AS_OF,
+        "coverage_policy_commitment": COVERAGE_POLICY,
     }
     values.update(changes)
     return CoverageAssessment(**values)
@@ -96,7 +103,23 @@ def present_observation(engine: EngineIdentity, **changes) -> EvidenceObservatio
     return EvidenceObservation(EvidenceSubject(**values), EvidenceState.PRESENT)
 
 
-def assess(observation=None, coverage=None, context=None, use=EvidenceUse.SCORING_TIME_COMPARISON):
+def coverage_requirement(engine, **changes) -> CoverageWindowRequirement:
+    values = {
+        "engine": engine,
+        "owner": EvidenceOwner.FRAUD_SCORING_SERVICE,
+        "scope_commitment": SCOPE,
+        "occurrence_commitment": OCCURRENCE,
+        "policy_commitment": COVERAGE_POLICY,
+        "start": DECISION - timedelta(days=1),
+        "end": DECISION,
+        "end_inclusive": True,
+    }
+    values.update(changes)
+    return CoverageWindowRequirement(**values)
+
+
+def assess(observation=None, coverage=None, context=None, use=EvidenceUse.SCORING_TIME_COMPARISON,
+           required_window=None):
     engine = canonical_engine_identities()[1]
     return EvidenceEligibilityPolicy.assess_evidence(
         observation or present_observation(engine),
@@ -108,6 +131,8 @@ def assess(observation=None, coverage=None, context=None, use=EvidenceUse.SCORIN
         SOURCE_BINDING,
         EVIDENCE_IDENTITY,
         use,
+        expected_population_commitment=POPULATION,
+        coverage_requirement=required_window or coverage_requirement(engine),
     )
 
 
@@ -196,6 +221,8 @@ class EvidenceEligibilityTest(unittest.TestCase):
             SOURCE_BINDING,
             EVIDENCE_IDENTITY,
             EvidenceUse.SCORING_TIME_COMPARISON,
+            expected_population_commitment=POPULATION,
+            coverage_requirement=coverage_requirement(engine),
         )
         diagnostic_result = EvidenceEligibilityPolicy.assess_evidence(
             retrospective,
@@ -207,6 +234,13 @@ class EvidenceEligibilityTest(unittest.TestCase):
             SOURCE_BINDING,
             EVIDENCE_IDENTITY,
             EvidenceUse.RETROSPECTIVE_DIAGNOSTIC,
+            expected_population_commitment=POPULATION,
+            coverage_requirement=coverage_requirement(
+                engine,
+                start=DECISION,
+                end=DECISION + timedelta(days=1),
+                end_inclusive=True,
+            ),
         )
 
         self.assertEqual(EvidenceEligibilityState.INSUFFICIENT_EVIDENCE, scoring_result.state)
@@ -284,6 +318,16 @@ class EvidenceEligibilityTest(unittest.TestCase):
             assessment_context(invalidation_commitments=(RETENTION_POLICY,)),
             engine,
         )
+        invalidated_mapping = assess(
+            observation=present_observation(engine, coverage_population_commitment="9" * 64),
+            coverage=complete_coverage(
+                engine,
+                population_commitment="9" * 64,
+                evaluation_population_commitment=POPULATION,
+                population_mapping_commitment="8" * 64,
+            ),
+            context=assessment_context(invalidation_commitments=("8" * 64,)),
+        )
 
         self.assertEqual(EvidenceEligibilityState.BLOCKED, retention_result.state)
         self.assertEqual(ReasonCode.POLICY_UNAPPROVED, retention_result.reason.code)
@@ -293,6 +337,106 @@ class EvidenceEligibilityTest(unittest.TestCase):
         self.assertEqual(ReasonCode.COVERAGE_INVALID, invalidated_coverage.reason.code)
         self.assertEqual(EvidenceEligibilityState.BLOCKED, invalidated_retention.state)
         self.assertEqual(ReasonCode.POLICY_UNAPPROVED, invalidated_retention.reason.code)
+        self.assertEqual(EvidenceEligibilityState.INSUFFICIENT_EVIDENCE, invalidated_mapping.state)
+        self.assertEqual(ReasonCode.COVERAGE_INVALID, invalidated_mapping.reason.code)
+
+    def testSelfConsistentWrongPopulationDoesNotMatchRequestedPopulation(self):
+        engine = canonical_engine_identities()[1]
+        wrong_population = "9" * 64
+        observation = present_observation(
+            engine,
+            coverage_population_commitment=wrong_population,
+        )
+        coverage = complete_coverage(engine, population_commitment=wrong_population)
+
+        result = assess(observation=observation, coverage=coverage)
+
+        self.assertEqual(EvidenceEligibilityState.INSUFFICIENT_EVIDENCE, result.state)
+        self.assertEqual(ReasonCode.COVERAGE_INVALID, result.reason.code)
+
+    def testExplicitOwnerPopulationMappingAllowsDistinctSourcePopulation(self):
+        engine = canonical_engine_identities()[1]
+        source_population = "9" * 64
+        observation = present_observation(
+            engine,
+            coverage_population_commitment=source_population,
+        )
+        coverage = complete_coverage(
+            engine,
+            population_commitment=source_population,
+            evaluation_population_commitment=POPULATION,
+            population_mapping_commitment="8" * 64,
+        )
+
+        result = assess(observation=observation, coverage=coverage)
+
+        self.assertEqual(EvidenceEligibilityState.ELIGIBLE, result.state)
+
+    def testCoverageMustContainOwnerRequiredWindowAndRespectEndBoundary(self):
+        engine = canonical_engine_identities()[1]
+        stale = complete_coverage(
+            engine,
+            window_start=DECISION - timedelta(days=2),
+            cutoff=DECISION - timedelta(days=1),
+            published_at=DECISION,
+        )
+        stale_result = assess(coverage=stale)
+        half_open_requirement = coverage_requirement(engine, end_inclusive=False)
+        half_open_coverage = complete_coverage(
+            engine,
+            cutoff=DECISION,
+            cutoff_inclusive=False,
+            published_at=DECISION + timedelta(hours=1),
+        )
+        half_open_result = assess(coverage=half_open_coverage, required_window=half_open_requirement)
+        exclusive_cannot_cover_closed_requirement = assess(coverage=half_open_coverage)
+        closed_boundary_coverage = replace(half_open_coverage, cutoff_inclusive=True)
+        closed_boundary_result = assess(coverage=closed_boundary_coverage)
+
+        self.assertEqual(EvidenceEligibilityState.INSUFFICIENT_EVIDENCE, stale_result.state)
+        self.assertEqual(ReasonCode.COVERAGE_STALE, stale_result.reason.code)
+        self.assertEqual(EvidenceEligibilityState.ELIGIBLE, half_open_result.state)
+        self.assertEqual(EvidenceEligibilityState.INSUFFICIENT_EVIDENCE,
+                         exclusive_cannot_cover_closed_requirement.state)
+        self.assertEqual(ReasonCode.COVERAGE_STALE,
+                         exclusive_cannot_cover_closed_requirement.reason.code)
+        self.assertEqual(EvidenceEligibilityState.ELIGIBLE, closed_boundary_result.state)
+
+    def testLaterExactSealCanBindPreviouslyKnownScoringEvidence(self):
+        engine = canonical_engine_identities()[1]
+        coverage = complete_coverage(
+            engine,
+            cutoff=DECISION + timedelta(minutes=10),
+            cutoff_inclusive=True,
+            published_at=DECISION + timedelta(minutes=20),
+        )
+        observation = present_observation(
+            engine,
+            committed_at=DECISION + timedelta(minutes=15),
+        )
+
+        result = assess(observation=observation, coverage=coverage)
+
+        self.assertEqual(EvidenceEligibilityState.ELIGIBLE, result.state)
+        self.assertEqual(EvidenceTemporalClassification.LATER_OCCURRENCE_BINDING, result.temporal_classification)
+
+    def testCoverageSealPublishedAfterTrustedAsOfIsBlocked(self):
+        engine = canonical_engine_identities()[1]
+        future_seal = complete_coverage(engine, published_at=AS_OF + timedelta(seconds=1))
+
+        result = EvidenceEligibilityPolicy.assess_coverage(future_seal, assessment_context(), engine)
+
+        self.assertEqual(EvidenceEligibilityState.BLOCKED, result.state)
+        self.assertEqual(ReasonCode.ASSESSMENT_INVALID, result.reason.code)
+
+    def testCoverageOwnerMustMatchEngineEvidenceOwner(self):
+        engine = canonical_engine_identities()[1]
+        wrong_owner = complete_coverage(engine, owner=EvidenceOwner.FEATURE_ENRICHER_SERVICE)
+
+        result = assess(coverage=wrong_owner)
+
+        self.assertEqual(EvidenceEligibilityState.INSUFFICIENT_EVIDENCE, result.state)
+        self.assertEqual(ReasonCode.COVERAGE_INVALID, result.reason.code)
 
 
 if __name__ == "__main__":

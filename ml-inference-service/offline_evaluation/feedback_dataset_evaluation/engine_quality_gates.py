@@ -108,7 +108,9 @@ class GateFreshness(str, Enum):
 
 class CriterionDirection(str, Enum):
     AT_LEAST = "AT_LEAST"
+    GREATER_THAN = "GREATER_THAN"
     AT_MOST = "AT_MOST"
+    LESS_THAN = "LESS_THAN"
 
 
 class SyntheticCriterionApplicability(str, Enum):
@@ -119,12 +121,14 @@ class SyntheticCriterionApplicability(str, Enum):
 @dataclass(frozen=True)
 class EngineModelBinding:
     engine: EngineIdentity
+    eligible_subset_commitment: str
     model_identity: ModelIdentity | None
     model_identity_group_count: int
 
     def __post_init__(self) -> None:
         if not isinstance(self.engine, EngineIdentity):
             raise EngineQualityGateError("GATE_ENGINE_IDENTITY_INVALID")
+        _require_commitment(self.eligible_subset_commitment, "eligible_subset")
         if self.model_identity is not None and not isinstance(self.model_identity, ModelIdentity):
             raise EngineQualityGateError("GATE_MODEL_IDENTITY_INVALID")
         if (
@@ -143,6 +147,7 @@ class QualityGateContext:
     dataset_snapshot_commitment: str
     scope_commitment: str
     population_definition_commitment: str
+    cohort_identity_commitment: str
     evaluation_as_of: datetime
     cohort_policy_commitments: tuple[tuple[str, str | None], ...]
     engine_models: tuple[EngineModelBinding, ...]
@@ -153,7 +158,12 @@ class QualityGateContext:
     comparison_assessment: CohortComparisonAssessment | None = None
 
     def __post_init__(self) -> None:
-        for field in ("dataset_snapshot_commitment", "scope_commitment", "population_definition_commitment"):
+        for field in (
+            "dataset_snapshot_commitment",
+            "scope_commitment",
+            "population_definition_commitment",
+            "cohort_identity_commitment",
+        ):
             _require_commitment(getattr(self, field), field)
         _require_utc(self.evaluation_as_of, "evaluation_as_of")
         for field in ("gate_policy_identity", "evaluator_configuration_identity", "owner_authority_identity"):
@@ -193,6 +203,7 @@ class QualityGateContext:
                 self.scope_commitment,
                 self.population_definition_commitment,
                 self.evaluation_as_of,
+                self.cohort_identity_commitment,
             )
 
 
@@ -220,6 +231,8 @@ class GateDimensionAssessment:
         expected = _DIMENSION_CHECKS[self.dimension.value]
         if tuple(check.check.value for check in checks) != expected:
             raise EngineQualityGateError("GATE_DIMENSION_CHECK_INVENTORY_INVALID")
+        if any(check.assessment.outcome == GateOutcome.NOT_APPLICABLE for check in checks):
+            raise EngineQualityGateError("GATE_MANDATORY_DIMENSION_CHECK_NOT_APPLICABLE")
         expected_gate = _aggregate_gates(tuple(check.assessment for check in checks))
         if self.gate != expected_gate:
             raise EngineQualityGateError("GATE_DIMENSION_AGGREGATE_MISMATCH")
@@ -431,6 +444,8 @@ def assess_engine_quality_gates(
         raise EngineQualityGateError("GATE_COMPARISON_ASSESSMENT_INVALID")
     if comparison is not None and comparison.evaluation_parameters != _expected_comparison_parameters(quality):
         raise EngineQualityGateError("GATE_COMPARISON_PARAMETERS_MISMATCH")
+    if comparison is not None and comparison.cohort_identity_commitment != quality.cohort_identity_commitment:
+        raise EngineQualityGateError("GATE_COMPARISON_COHORT_MISMATCH")
 
     context = _context_from_quality(quality, comparison)
     engine_results = tuple(
@@ -469,12 +484,46 @@ def compare_synthetic_metric_criterion(
     ):
         raise EngineQualityGateError("SYNTHETIC_CRITERION_CONTEXT_MISMATCH")
 
-    result = evidence.metric
+    return _evaluate_metric_criterion(
+        evidence.metric,
+        evidence.output_semantics,
+        criterion.applicability,
+        criterion.direction,
+        criterion.threshold,
+        criterion.minimum_denominator,
+        criterion.denominator_basis,
+    )
+
+
+def _evaluate_metric_criterion(
+    result: QualityMetricResult,
+    output_semantics: EngineOutputSemantics,
+    applicability: SyntheticCriterionApplicability,
+    direction: CriterionDirection,
+    threshold: float,
+    minimum_denominator: int,
+    denominator_basis: MetricDenominatorBasis,
+) -> GateAssessment:
+    """Apply checked numerical semantics shared by controlled and future admitted policy paths."""
+    if (
+        not isinstance(result, QualityMetricResult)
+        or not isinstance(output_semantics, EngineOutputSemantics)
+        or not isinstance(applicability, SyntheticCriterionApplicability)
+        or not isinstance(direction, CriterionDirection)
+        or isinstance(threshold, bool)
+        or not isinstance(threshold, (int, float))
+        or not math.isfinite(float(threshold))
+        or not 0.0 <= threshold <= 1.0
+        or type(minimum_denominator) is not int
+        or not 1 <= minimum_denominator <= MAX_DATASET_RECORDS
+        or not isinstance(denominator_basis, MetricDenominatorBasis)
+    ):
+        raise EngineQualityGateError("SYNTHETIC_METRIC_VALUE_INVALID")
     if result.state == QualityMetricState.NOT_APPLICABLE:
         if (
-            criterion.metric == QualityMetricKind.CALIBRATION_ERROR
-            and criterion.applicability == SyntheticCriterionApplicability.NON_PROBABILISTIC_CALIBRATION_NOT_APPLICABLE
-            and evidence.output_semantics != EngineOutputSemantics.EXACT_ML_PREDICTION
+            result.kind == QualityMetricKind.CALIBRATION_ERROR
+            and applicability == SyntheticCriterionApplicability.NON_PROBABILISTIC_CALIBRATION_NOT_APPLICABLE
+            and output_semantics != EngineOutputSemantics.EXACT_ML_PREDICTION
             and result.reason == QualityMetricReason.METRIC_NOT_APPLICABLE
         ):
             return GateAssessment(GateOutcome.NOT_APPLICABLE, (AssuranceReason(ReasonCode.METRIC_NOT_APPLICABLE),))
@@ -484,9 +533,9 @@ def compare_synthetic_metric_criterion(
             GateOutcome.INSUFFICIENT_EVIDENCE,
             (AssuranceReason(_metric_reason_code(result.reason)),),
         )
-    if result.denominator_basis != criterion.denominator_basis:
+    if result.denominator_basis != denominator_basis:
         raise EngineQualityGateError("SYNTHETIC_CRITERION_DENOMINATOR_MISMATCH")
-    if result.denominator is None or result.denominator < criterion.minimum_denominator:
+    if result.denominator is None or result.denominator < minimum_denominator:
         return GateAssessment(
             GateOutcome.INSUFFICIENT_EVIDENCE,
             (AssuranceReason(ReasonCode.INSUFFICIENT_SAMPLE),),
@@ -494,11 +543,12 @@ def compare_synthetic_metric_criterion(
     if result.value is None or isinstance(result.value, bool) or not math.isfinite(result.value):
         raise EngineQualityGateError("SYNTHETIC_METRIC_RAW_VALUE_INVALID")
 
-    meets_criterion = (
-        result.value >= criterion.threshold
-        if criterion.direction == CriterionDirection.AT_LEAST
-        else result.value <= criterion.threshold
-    )
+    meets_criterion = {
+        CriterionDirection.AT_LEAST: result.value >= threshold,
+        CriterionDirection.GREATER_THAN: result.value > threshold,
+        CriterionDirection.AT_MOST: result.value <= threshold,
+        CriterionDirection.LESS_THAN: result.value < threshold,
+    }[direction]
     if meets_criterion:
         return GateAssessment(GateOutcome.PASS)
     return GateAssessment(
@@ -520,13 +570,9 @@ def validate_gate_assessment_freshness(
         return GateFreshness.STALE
     if current_context.authoritative_expires_at is not None and now >= current_context.authoritative_expires_at:
         return GateFreshness.EXPIRED
-    if any((
-        current_context.gate_policy_identity is None,
-        current_context.evaluator_configuration_identity is None,
-        current_context.owner_authority_identity is None,
-    )):
-        return GateFreshness.UNVERIFIED
-    return GateFreshness.CURRENT
+    # This package has no independently verified gate-policy/owner adapter. Digests
+    # in a caller-built context therefore cannot attest that the bound evidence is current.
+    return GateFreshness.UNVERIFIED
 
 
 def _assess_engine_quality(
@@ -643,6 +689,7 @@ def _context_from_quality(
         dataset_snapshot_commitment=quality.dataset_snapshot_commitment,
         scope_commitment=quality.scope_commitment,
         population_definition_commitment=quality.population_definition_commitment,
+        cohort_identity_commitment=quality.cohort_identity_commitment,
         evaluation_as_of=request.evaluation_as_of,
         cohort_policy_commitments=(
             ("INCLUSION_POLICY", request.inclusion_policy_commitment),
@@ -650,7 +697,12 @@ def _context_from_quality(
             ("LABEL_MATURITY_POLICY", request.label_maturity_policy_commitment),
         ),
         engine_models=tuple(
-            EngineModelBinding(item.engine, item.model_identity, item.model_identity_group_count)
+            EngineModelBinding(
+                item.engine,
+                item.eligible_subset_commitment,
+                item.model_identity,
+                item.model_identity_group_count,
+            )
             for item in quality.engines
         ),
         comparison_assessment=comparison,
@@ -676,12 +728,14 @@ def _validate_comparison_context(
     scope_commitment: str,
     population_definition_commitment: str,
     evaluation_as_of: datetime,
+    cohort_identity_commitment: str,
 ) -> None:
     if (
         comparison.request_snapshot_commitment != dataset_snapshot_commitment
         or comparison.scope_commitment != scope_commitment
         or comparison.population_definition_commitment != population_definition_commitment
         or comparison.evaluation_as_of != evaluation_as_of
+        or comparison.cohort_identity_commitment != cohort_identity_commitment
         or comparison.baseline_engine != _ENGINES[0]
         or comparison.candidate_engine != _ENGINES[1]
     ):

@@ -426,6 +426,13 @@ class CoverageAssessment:
     occurrence_commitment: str | None = None
     retention_policy_state: RetentionPolicyState = RetentionPolicyState.NOT_CONFIGURED
     retention_policy_commitment: str | None = None
+    owner: EvidenceOwner | None = None
+    evaluation_population_commitment: str | None = None
+    population_mapping_commitment: str | None = None
+    window_start: datetime | None = None
+    cutoff_inclusive: bool = False
+    published_at: datetime | None = None
+    coverage_policy_commitment: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.engine, EngineIdentity):
@@ -437,6 +444,27 @@ class CoverageAssessment:
                 _require_commitment(value, name)
         if self.occurrence_commitment is not None:
             _require_commitment(self.occurrence_commitment, "coverage_occurrence")
+        if self.owner is not None and not isinstance(self.owner, EvidenceOwner):
+            raise AssuranceContractError("COVERAGE_OWNER_INVALID")
+        for field in (
+            "evaluation_population_commitment",
+            "population_mapping_commitment",
+            "coverage_policy_commitment",
+        ):
+            value = getattr(self, field)
+            if value is not None:
+                _require_commitment(value, field.removesuffix("_commitment"))
+        if (self.evaluation_population_commitment is None) != (self.population_mapping_commitment is None):
+            raise AssuranceContractError("COVERAGE_POPULATION_MAPPING_INCOMPLETE")
+        _require_utc_instant(self.cutoff, "coverage_cutoff")
+        if self.window_start is not None:
+            _require_utc_instant(self.window_start, "coverage_window_start")
+            if self.window_start > self.cutoff:
+                raise AssuranceContractError("COVERAGE_WINDOW_INVALID")
+        if type(self.cutoff_inclusive) is not bool:
+            raise AssuranceContractError("COVERAGE_CUTOFF_BOUNDARY_INVALID")
+        if self.published_at is not None:
+            _require_utc_instant(self.published_at, "coverage_published_at")
         if not isinstance(self.retention_policy_state, RetentionPolicyState):
             raise AssuranceContractError("COVERAGE_RETENTION_POLICY_STATE_INVALID")
         if self.retention_policy_commitment is not None:
@@ -445,18 +473,24 @@ class CoverageAssessment:
             raise AssuranceContractError("APPROVED_RETENTION_POLICY_IDENTITY_REQUIRED")
         if self.retention_policy_state == RetentionPolicyState.NOT_CONFIGURED and self.retention_policy_commitment is not None:
             raise AssuranceContractError("UNCONFIGURED_RETENTION_POLICY_HAS_IDENTITY")
-        _require_utc_instant(self.cutoff, "coverage_cutoff")
         if type(self.row_count) is not int or not 0 <= self.row_count <= MAX_COVERAGE_ROWS:
             raise AssuranceContractError("COVERAGE_ROW_COUNT_INVALID")
         if not isinstance(self.completeness, CoverageCompleteness) or not isinstance(self.freshness, CoverageFreshness):
             raise AssuranceContractError("COVERAGE_STATUS_INVALID")
         if self.reason is not None and not isinstance(self.reason, AssuranceReason):
             raise AssuranceContractError("COVERAGE_REASON_INVALID")
-        complete_and_fresh = self.completeness == CoverageCompleteness.COMPLETE and self.freshness == CoverageFreshness.FRESH
+        complete_and_fresh = (
+            self.completeness == CoverageCompleteness.COMPLETE
+            and self.freshness == CoverageFreshness.FRESH
+        )
         if complete_and_fresh and (
             self.population_commitment is None
             or self.source_epoch_commitment is None
             or self.source_key_commitment is None
+            or self.owner is None
+            or self.window_start is None
+            or self.published_at is None
+            or self.coverage_policy_commitment is None
         ):
             raise AssuranceContractError("COMPLETE_COVERAGE_IDENTITY_REQUIRED")
         if complete_and_fresh and self.reason is not None:

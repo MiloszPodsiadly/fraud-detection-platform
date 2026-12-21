@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
 
-from offline_evaluation.feedback_dataset_evaluation.artifact_integrity import is_lowercase_sha256, sha256_hex
+from offline_evaluation.feedback_dataset_evaluation.artifact_integrity import is_lowercase_sha256
 from offline_evaluation.feedback_dataset_evaluation.assurance_model import (
     EngineIdentity,
     EvidenceTimeBasis,
@@ -24,6 +24,7 @@ from offline_evaluation.feedback_dataset_evaluation.cohort_builder import (
     CohortResult,
     CohortStatus,
     ModelIdentity,
+    _canonical_identity_commitment,
 )
 from offline_evaluation.feedback_dataset_evaluation.cohort_quality import (
     CohortMetricError,
@@ -265,6 +266,12 @@ class CohortComparisonAssessment:
     training_population_commitment: str | None
     training_cutoff: datetime | None
     split_leakage_exclusion_count: int
+    _source_cohort: CohortResult = field(repr=False, compare=False)
+    _requested_top_k_values: tuple[int, ...] = field(repr=False, compare=False)
+
+    @property
+    def cohort_identity_commitment(self) -> str:
+        return self._source_cohort.identity_commitment
 
     def __post_init__(self) -> None:
         for field in (
@@ -411,6 +418,18 @@ class CohortComparisonAssessment:
             or self.training_cutoff.utcoffset() != timedelta(0)
         ):
             raise CohortMetricError("COHORT_COMPARISON_TRAINING_CUTOFF_INVALID")
+        if not isinstance(self._source_cohort, CohortResult):
+            raise CohortMetricError("COHORT_COMPARISON_SOURCE_COHORT_REQUIRED")
+        requested_ks = _validate_top_k_values(self._requested_top_k_values)
+        object.__setattr__(self, "_requested_top_k_values", requested_ks)
+        expected = _comparison_assessment_values(
+            self._source_cohort,
+            self.baseline_engine,
+            self.candidate_engine,
+            requested_ks,
+        )
+        if any(getattr(self, field_name) != value for field_name, value in expected.items()):
+            raise CohortMetricError("COHORT_COMPARISON_SOURCE_COHORT_MISMATCH")
 
 
 def build_cohort_comparison_assessment(
@@ -425,6 +444,20 @@ def build_cohort_comparison_assessment(
     if baseline_engine not in _ENGINES or candidate_engine not in _ENGINES or baseline_engine == candidate_engine:
         raise CohortMetricError("COHORT_COMPARISON_ENGINE_INVALID")
     requested_ks = _validate_top_k_values(top_k_values)
+    values = _comparison_assessment_values(cohort, baseline_engine, candidate_engine, requested_ks)
+    return CohortComparisonAssessment(
+        **values,
+        _source_cohort=cohort,
+        _requested_top_k_values=requested_ks,
+    )
+
+
+def _comparison_assessment_values(
+    cohort: CohortResult,
+    baseline_engine: EngineIdentity,
+    candidate_engine: EngineIdentity,
+    requested_ks: tuple[int, ...],
+) -> dict[str, object]:
     summaries = {summary.engine: summary for summary in cohort.engine_summaries}
     members = {member.record.evaluation_record_id: member for member in cohort.members}
     baseline_ids = set(summaries[baseline_engine].eligible_record_ids)
@@ -495,56 +528,56 @@ def build_cohort_comparison_assessment(
     if not pair_is_rules_ml:
         overall_state = QualityMetricState.NOT_APPLICABLE
         overall_reason = QualityMetricReason.METRIC_NOT_APPLICABLE
-    return CohortComparisonAssessment(
-        request_snapshot_commitment=cohort.dataset_snapshot_commitment,
-        scope_commitment=cohort.request.scope_commitment,
-        population_definition_commitment=cohort.request.population_definition_commitment,
-        source_candidate_count=cohort.candidates_read,
-        admitted_member_count=len(cohort.members),
-        evaluation_parameters=_evaluation_parameters(cohort, pair_is_rules_ml, includes_ml),
-        evaluation_as_of=cohort.request.evaluation_as_of,
-        information_time_basis=EvidenceTimeBasis.SCORING_TIME if pair_is_rules_ml else None,
-        baseline_engine=baseline_engine,
-        candidate_engine=candidate_engine,
-        baseline_model_identity=baseline_identity,
-        candidate_model_identity=candidate_identity,
-        baseline_model_identity_group_count=baseline_group_count,
-        candidate_model_identity_group_count=candidate_group_count,
-        classification_policy=RISK_CLASSIFICATION_POLICY if pair_is_rules_ml else None,
-        baseline_eligible_count=len(baseline_ids),
-        candidate_eligible_count=len(candidate_ids),
-        common_evidence_count=len(common_members),
-        common_labelled_count=len(common_labeled),
-        unlabelled_common_count=unlabelled_count,
-        compared_count=len(paired_outputs),
-        missing_paired_output_count=missing_output_count,
-        common_cohort_commitment=_occurrence_set_commitment(
+    return {
+        "request_snapshot_commitment": cohort.dataset_snapshot_commitment,
+        "scope_commitment": cohort.request.scope_commitment,
+        "population_definition_commitment": cohort.request.population_definition_commitment,
+        "source_candidate_count": cohort.candidates_read,
+        "admitted_member_count": len(cohort.members),
+        "evaluation_parameters": _evaluation_parameters(cohort, pair_is_rules_ml, includes_ml),
+        "evaluation_as_of": cohort.request.evaluation_as_of,
+        "information_time_basis": EvidenceTimeBasis.SCORING_TIME if pair_is_rules_ml else None,
+        "baseline_engine": baseline_engine,
+        "candidate_engine": candidate_engine,
+        "baseline_model_identity": baseline_identity,
+        "candidate_model_identity": candidate_identity,
+        "baseline_model_identity_group_count": baseline_group_count,
+        "candidate_model_identity_group_count": candidate_group_count,
+        "classification_policy": RISK_CLASSIFICATION_POLICY if pair_is_rules_ml else None,
+        "baseline_eligible_count": len(baseline_ids),
+        "candidate_eligible_count": len(candidate_ids),
+        "common_evidence_count": len(common_members),
+        "common_labelled_count": len(common_labeled),
+        "unlabelled_common_count": unlabelled_count,
+        "compared_count": len(paired_outputs),
+        "missing_paired_output_count": missing_output_count,
+        "common_cohort_commitment": _occurrence_set_commitment(
             cohort,
             baseline_engine,
             candidate_engine,
             common_labeled,
             "COMMON_LABELLED_EVIDENCE_INTERSECTION",
         ),
-        measured_output_cohort_commitment=pair_commitment,
-        selection_rule=_COMPARISON_SELECTION_RULE,
-        comparison_state=overall_state,
-        comparison_reason=overall_reason,
-        baseline_metrics=baseline_metrics,
-        candidate_metrics=candidate_metrics,
-        disagreement_metric=disagreement,
-        false_positive_overlap_metric=fp_overlap,
-        alert_budgets=budgets,
-        calibration_metric=calibration,
-        evidence_availability=availability,
-        cohort_status=cohort.status,
-        source_truncated=cohort.truncated,
-        feedback_selection_biased=cohort.feedback_selection_biased,
-        training_population_commitment=cohort.request.training_population_commitment,
-        training_cutoff=cohort.request.training_cutoff,
-        split_leakage_exclusion_count=sum(
+        "measured_output_cohort_commitment": pair_commitment,
+        "selection_rule": _COMPARISON_SELECTION_RULE,
+        "comparison_state": overall_state,
+        "comparison_reason": overall_reason,
+        "baseline_metrics": baseline_metrics,
+        "candidate_metrics": candidate_metrics,
+        "disagreement_metric": disagreement,
+        "false_positive_overlap_metric": fp_overlap,
+        "alert_budgets": budgets,
+        "calibration_metric": calibration,
+        "evidence_availability": availability,
+        "cohort_status": cohort.status,
+        "source_truncated": cohort.truncated,
+        "feedback_selection_biased": cohort.feedback_selection_biased,
+        "training_population_commitment": cohort.request.training_population_commitment,
+        "training_cutoff": cohort.request.training_cutoff,
+        "split_leakage_exclusion_count": sum(
             item.count for item in cohort.primary_exclusions if item.reason == ReasonCode.SPLIT_LEAKAGE
         ),
-    )
+    }
 
 
 def _paired_classifier_metrics(
@@ -787,7 +820,10 @@ def _evidence_availability(
             if executed:
                 diagnostic_state = QualityMetricState.UNAVAILABLE
                 diagnostic_reason = QualityMetricReason.NO_ADMITTED_DIAGNOSTIC_SIGNAL_VALUES
-            elif candidate_summary.execution_unknown_count:
+            elif candidate_summary.execution_unknown_count or any(
+                item.state not in {ExecutionObservation.EXECUTED, ExecutionObservation.NOT_REGISTERED}
+                for item in candidate_summary.execution_counts
+            ):
                 diagnostic_state = QualityMetricState.UNAVAILABLE
                 diagnostic_reason = QualityMetricReason.EXECUTION_OBSERVATIONS_INCOMPLETE
             else:
@@ -903,34 +939,29 @@ def _occurrence_set_commitment(
     members: tuple[CohortMember, ...],
     purpose: str,
 ) -> str:
-    fields = (
-        "FDP-161-COHORT-COMPARISON-V1",
-        purpose,
-        cohort.dataset_snapshot_commitment,
-        cohort.request.scope_commitment,
-        cohort.request.population_definition_commitment,
-        cohort.request.inclusion_policy_commitment,
-        cohort.request.label_policy_commitment or "UNAVAILABLE",
-        cohort.request.label_maturity_policy_commitment or "UNAVAILABLE",
-        cohort.request.feedback_from_inclusive.isoformat(),
-        cohort.request.feedback_to_inclusive.isoformat(),
-        cohort.request.event_from_inclusive.isoformat(),
-        cohort.request.event_to_inclusive.isoformat(),
-        cohort.request.decision_from_inclusive.isoformat(),
-        cohort.request.decision_to_inclusive.isoformat(),
-        cohort.request.label_as_of.isoformat(),
-        cohort.request.evidence_cutoff.isoformat(),
-        cohort.request.evaluation_as_of.isoformat(),
-        cohort.request.training_population_commitment or "UNAVAILABLE",
-        cohort.request.training_cutoff.isoformat() if cohort.request.training_cutoff is not None else "UNAVAILABLE",
-        baseline_engine.engine_id,
-        candidate_engine.engine_id,
-    )
-    payload = "\0".join(fields)
-    for member in sorted(members, key=lambda item: item.occurrence_commitment):
-        label = "UNLABELLED" if member.evaluation_label is None else str(member.evaluation_label)
-        payload += f"\n{member.occurrence_commitment}\0{label}"
-    return sha256_hex(payload.encode("ascii"))
+    return _canonical_identity_commitment({
+        "purpose": purpose,
+        "cohortIdentityCommitment": cohort.identity_commitment,
+        "datasetSnapshotCommitment": cohort.dataset_snapshot_commitment,
+        "request": cohort.request,
+        "baselineEngine": baseline_engine,
+        "candidateEngine": candidate_engine,
+        "baselineEligibleSubsetCommitment": cohort.engine_subset_commitment(baseline_engine),
+        "candidateEligibleSubsetCommitment": cohort.engine_subset_commitment(candidate_engine),
+        "members": [
+            {
+                "recordId": member.record.evaluation_record_id,
+                "occurrence": member.occurrence_commitment,
+                "label": member.evaluation_label,
+                "baselineOutput": _prediction(member, baseline_engine),
+                "candidateOutput": _prediction(member, candidate_engine),
+            }
+            for member in sorted(
+                members,
+                key=lambda item: (item.occurrence_commitment, item.record.evaluation_record_id),
+            )
+        ],
+    })
 
 
 def _validate_top_k_values(top_k_values: tuple[int, ...]) -> tuple[int, ...]:

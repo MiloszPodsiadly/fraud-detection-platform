@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import math
 
@@ -12,6 +12,7 @@ from offline_evaluation.feedback_dataset_evaluation.assurance_model import (
     ReasonCode,
     canonical_engine_identities,
 )
+from offline_evaluation.feedback_dataset_evaluation.artifact_integrity import is_lowercase_sha256
 from offline_evaluation.feedback_dataset_evaluation.classification_policy import (
     RISK_CLASSIFICATION_POLICY,
     is_positive_risk,
@@ -184,6 +185,7 @@ class ConfusionMatrix:
 @dataclass(frozen=True)
 class EngineQualitySummary:
     engine: EngineIdentity
+    eligible_subset_commitment: str
     output_semantics: EngineOutputSemantics
     model_identity: ModelIdentity | None
     model_identity_group_count: int
@@ -202,6 +204,8 @@ class EngineQualitySummary:
     def __post_init__(self) -> None:
         if not isinstance(self.engine, EngineIdentity) or not isinstance(self.output_semantics, EngineOutputSemantics):
             raise CohortMetricError("ENGINE_QUALITY_IDENTITY_INVALID")
+        if not is_lowercase_sha256(self.eligible_subset_commitment):
+            raise CohortMetricError("ENGINE_QUALITY_SUBSET_COMMITMENT_INVALID")
         expected_semantics = _ENGINE_OUTPUT_SEMANTICS.get(self.engine.engine_id)
         if expected_semantics != self.output_semantics:
             raise CohortMetricError("ENGINE_QUALITY_OUTPUT_SEMANTICS_MISMATCH")
@@ -304,6 +308,7 @@ class CohortQualityAssessment:
     feedback_coverage: QualityMetricResult
     engines: tuple[EngineQualitySummary, ...]
     limitations: tuple[str, ...]
+    _source_cohort: CohortResult = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.request, CohortRequest):
@@ -421,6 +426,57 @@ class CohortQualityAssessment:
             raise CohortMetricError("COHORT_QUALITY_LIMITATION_INVALID")
         if len(set(limitations)) != len(limitations):
             raise CohortMetricError("COHORT_QUALITY_LIMITATION_INVALID")
+        self._validate_source_cohort()
+
+    @property
+    def cohort_identity_commitment(self) -> str:
+        return self._source_cohort.identity_commitment
+
+    @property
+    def engine_subset_commitments(self) -> tuple[tuple[EngineIdentity, str], ...]:
+        return tuple((item.engine, item.eligible_subset_commitment) for item in self.engines)
+
+    def _validate_source_cohort(self) -> None:
+        source = self._source_cohort
+        if not isinstance(source, CohortResult):
+            raise CohortMetricError("COHORT_QUALITY_SOURCE_COHORT_REQUIRED")
+        if (
+            self.request != source.request
+            or self.dataset_snapshot_commitment != source.dataset_snapshot_commitment
+            or self.scope_commitment != source.request.scope_commitment
+            or self.population_definition_commitment != source.request.population_definition_commitment
+            or self.purpose != source.request.purpose
+            or self.cohort_status != source.status
+            or self.candidates_read != source.candidates_read
+            or self.cohort_member_count != len(source.members)
+            or self.mature_label_count != source.label_eligible_occurrence_count
+            or self.population_denominator != source.population_denominator
+            or self.population_denominator_reason != source.population_denominator_reason
+            or self.source_truncated != source.truncated
+            or self.feedback_selection_biased != source.feedback_selection_biased
+            or self.primary_exclusions != source.primary_exclusions
+            or self.excluded_unresolved_count != source.excluded_unresolved_count
+            or self.excluded_governance_review_count != source.excluded_governance_review_count
+            or self.skipped_missing_source_count != source.skipped_missing_source_count
+            or self.skipped_invalid_source_count != source.skipped_invalid_source_count
+        ):
+            raise CohortMetricError("COHORT_QUALITY_SOURCE_COHORT_MISMATCH")
+        members_by_id = {member.record.evaluation_record_id: member for member in source.members}
+        expected_engines = tuple(
+            _engine_quality_summary(summary, members_by_id, source)
+            for summary in source.engine_summaries
+        )
+        if self.engines != expected_engines:
+            raise CohortMetricError("COHORT_QUALITY_ENGINE_SOURCE_MISMATCH")
+        expected_limitations = ["FEEDBACK_SELECTED_COHORT_IS_SELECTION_BIASED"]
+        if source.truncated:
+            expected_limitations.append("SOURCE_DATASET_TRUNCATED")
+        if source.population_denominator is None:
+            expected_limitations.append("INDEPENDENT_POPULATION_DENOMINATOR_UNAVAILABLE")
+        if source.status != CohortStatus.ELIGIBLE_SAMPLE:
+            expected_limitations.append(f"COHORT_STATUS_{source.status.value}")
+        if self.limitations != tuple(sorted(expected_limitations)):
+            raise CohortMetricError("COHORT_QUALITY_SOURCE_LIMITATIONS_MISMATCH")
 
 
 _ENGINE_OUTPUT_SEMANTICS = {
@@ -504,6 +560,7 @@ def build_cohort_quality_assessment(cohort: CohortResult) -> CohortQualityAssess
         feedback_coverage=feedback_coverage,
         engines=summaries,
         limitations=tuple(sorted(limitations)),
+        _source_cohort=cohort,
     )
 
 
@@ -555,6 +612,7 @@ def _engine_quality_summary(
     )
     return EngineQualitySummary(
         engine=summary.engine,
+        eligible_subset_commitment=cohort.engine_subset_commitment(summary.engine),
         output_semantics=semantics,
         model_identity=model_identity,
         model_identity_group_count=model_identity_group_count,
@@ -775,7 +833,10 @@ def _execution_coverage(summary: EngineCohortSummary) -> QualityMetricResult:
             denominator=0,
             denominator_basis=MetricDenominatorBasis.LABEL_ELIGIBLE_FEEDBACK_COHORT,
         )
-    if summary.execution_unknown_count:
+    if summary.execution_unknown_count or any(
+        item.state not in {ExecutionObservation.EXECUTED, ExecutionObservation.NOT_REGISTERED}
+        for item in summary.execution_counts
+    ):
         return _unavailable(
             QualityMetricKind.EXECUTION_COVERAGE,
             QualityMetricReason.EXECUTION_OBSERVATIONS_INCOMPLETE,
