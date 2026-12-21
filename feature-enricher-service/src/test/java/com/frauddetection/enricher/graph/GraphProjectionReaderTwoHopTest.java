@@ -673,6 +673,112 @@ class GraphProjectionReaderTwoHopTest {
     }
 
     @Test
+    void ownerCoverageWindowIsCheckedOnlyAfterCurrentGrantAuthorization() {
+        GraphIdentityScope scope = scope("epoch-a");
+        GraphStoredEdge root = stored(scope, "root-B", "device-D", 7, ROOT_TIME);
+        Instant from = ROOT_TIME.minusSeconds(30);
+        Instant insideUntil = ROOT_TIME.plusMillis(1);
+        Instant outsideUntil = ROOT_TIME.plusMillis(2);
+
+        OwnerReadFixture deniedPolicy = ownerReadFixture(root, READ_AT, GraphPolicyDecision.DENIED);
+        assertDeniedForBothWindows(deniedPolicy.grant(), deniedPolicy.verifier(), PRINCIPAL,
+                root.edge().evidence().occurrence(), READ_AT, 2);
+
+        OwnerReadFixture authorized = ownerReadFixture(root, READ_AT, GraphPolicyDecision.AUTHORIZED);
+        assertDeniedForBothWindows(authorized.grant(), authorized.verifier(), "other-principal",
+                root.edge().evidence().occurrence(), READ_AT, 0);
+        GraphStoredEdge anotherRoot = stored(scope, "another-root", "device-D", 7, ROOT_TIME);
+        assertDeniedForBothWindows(authorized.grant(), authorized.verifier(), PRINCIPAL,
+                anotherRoot.edge().evidence().occurrence(), READ_AT, 0);
+        GraphIdentityScope anotherScope = scope("epoch-b");
+        GraphStoredEdge otherScopeRoot = stored(anotherScope, "root-B", "device-D", 7, ROOT_TIME);
+        assertDeniedForBothWindows(authorized.grant(), authorized.verifier(), PRINCIPAL,
+                otherScopeRoot.edge().evidence().occurrence(), READ_AT, 0);
+
+        GraphStoredEdge shortLivedRoot = stored(scope, "short-lived", "device-D", 7, ROOT_TIME,
+                READ_AT.plusSeconds(1), READ_AT.plusSeconds(1));
+        OwnerReadFixture shortLived = ownerReadFixture(shortLivedRoot, READ_AT, GraphPolicyDecision.AUTHORIZED);
+        assertDeniedForBothWindows(shortLived.grant(), shortLived.verifier(), PRINCIPAL,
+                shortLivedRoot.edge().evidence().occurrence(), READ_AT.plusSeconds(2), 0);
+
+        OwnerReadFixture foreignIssuer = ownerReadFixture(root, READ_AT, GraphPolicyDecision.AUTHORIZED);
+        assertDeniedForBothWindows(authorized.grant(), foreignIssuer.verifier(), PRINCIPAL,
+                root.edge().evidence().occurrence(), READ_AT, 2);
+
+        AtomicInteger deniedNeighborVerifierCalls = new AtomicInteger();
+        FakeStore deniedNeighborStore = new FakeStore(List.of());
+        RecordingAuthority deniedNeighborOwner = new RecordingAuthority();
+        GraphProjectionReader deniedNeighborReader = reader(deniedNeighborStore, deniedNeighborOwner,
+                Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime,
+                countingVerifier(deniedPolicy.verifier(), deniedNeighborVerifierCalls));
+        GraphReadOutcome deniedNeighborInCoverage = deniedNeighborReader.readAuthorizedOccurrenceNeighbors(
+                PRINCIPAL, deniedPolicy.grant(), scope, root.edge().evidence().occurrence(), from,
+                insideUntil, 7, null);
+        GraphReadOutcome deniedNeighborOutOfCoverage = deniedNeighborReader.readAuthorizedOccurrenceNeighbors(
+                PRINCIPAL, deniedPolicy.grant(), scope, root.edge().evidence().occurrence(), from,
+                outsideUntil, 7, null);
+
+        assertThat(deniedNeighborInCoverage.state()).isEqualTo(GraphProjectionState.DENIED);
+        assertThat(deniedNeighborOutOfCoverage.state()).isEqualTo(GraphProjectionState.DENIED);
+        assertThat(deniedNeighborInCoverage.reason()).isEqualTo(GraphReadReason.GRANT_DENIED);
+        assertThat(deniedNeighborOutOfCoverage.reason()).isEqualTo(GraphReadReason.GRANT_DENIED);
+        assertThat(deniedNeighborVerifierCalls).hasValue(2);
+        assertThat(deniedNeighborOwner.revalidations).hasValue(0);
+        assertThat(deniedNeighborStore.rootReads).hasValue(0);
+
+        AtomicInteger authorizedNeighborVerifierCalls = new AtomicInteger();
+        FakeStore authorizedNeighborStore = new FakeStore(List.of());
+        RecordingAuthority authorizedNeighborOwner = new RecordingAuthority();
+        GraphProjectionReader authorizedNeighborReader = reader(authorizedNeighborStore, authorizedNeighborOwner,
+                Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime,
+                countingVerifier(authorized.verifier(), authorizedNeighborVerifierCalls));
+        GraphReadOutcome authorizedNeighborOutOfCoverage = authorizedNeighborReader.readAuthorizedOccurrenceNeighbors(
+                PRINCIPAL, authorized.grant(), scope, root.edge().evidence().occurrence(), from,
+                outsideUntil, 7, null);
+
+        assertThat(authorizedNeighborOutOfCoverage.state()).isEqualTo(GraphProjectionState.UNAVAILABLE);
+        assertThat(authorizedNeighborOutOfCoverage.reason()).isEqualTo(GraphReadReason.COVERAGE_UNAVAILABLE);
+        assertThat(authorizedNeighborVerifierCalls).hasValue(1);
+        assertThat(authorizedNeighborOwner.revalidations).hasValue(0);
+        assertThat(authorizedNeighborStore.rootReads).hasValue(0);
+
+        FakeStore authorizedOutOfCoverageStore = new FakeStore(List.of(root));
+        AtomicInteger authorizedVerifierCalls = new AtomicInteger();
+        RecordingAuthority authorizedOwner = new RecordingAuthority();
+        GraphProjectionReader authorizedReader = reader(authorizedOutOfCoverageStore, authorizedOwner,
+                Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime,
+                countingVerifier(authorized.verifier(), authorizedVerifierCalls));
+        GraphDeviceWitnessOutcome authorizedOutOfCoverage = authorizedReader.readAuthorizedOccurrenceDeviceWitnesses(
+                PRINCIPAL, authorized.grant(), resolvedQuery(root.edge().evidence().occurrence(), from,
+                        outsideUntil, 7, GraphQueryLimits.DEFAULT));
+
+        assertThat(authorizedOutOfCoverage.state()).isEqualTo(GraphProjectionState.UNAVAILABLE);
+        assertThat(authorizedOutOfCoverage.reason()).isEqualTo(GraphReadReason.COVERAGE_UNAVAILABLE);
+        assertThat(authorizedVerifierCalls).hasValue(1);
+        assertThat(authorizedOwner.revalidations).hasValue(0);
+        assertThat(authorizedOutOfCoverageStore.rootReads).hasValue(0);
+        assertThat(authorizedOutOfCoverageStore.deviceReads).hasValue(0);
+
+        GraphStoredEdge prior = stored(scope, "prior-A", "device-D", 7, ROOT_TIME.minusSeconds(30));
+        FakeStore exactStore = new FakeStore(List.of(root, prior));
+        RecordingAuthority exactOwner = new RecordingAuthority();
+        AtomicInteger exactVerifierCalls = new AtomicInteger();
+        GraphProjectionReader exactReader = reader(exactStore, exactOwner,
+                Clock.fixed(READ_AT, ZoneOffset.UTC), System::nanoTime,
+                countingVerifier(authorized.verifier(), exactVerifierCalls));
+        GraphDeviceWitnessOutcome exactWindow = exactReader.readAuthorizedOccurrenceDeviceWitnesses(
+                PRINCIPAL, authorized.grant(), resolvedQuery(root.edge().evidence().occurrence(), from,
+                        insideUntil, 7, GraphQueryLimits.DEFAULT));
+
+        assertThat(exactWindow.state()).isEqualTo(GraphProjectionState.VERIFIED_BOUNDED);
+        assertThat(exactWindow.witness()).isPresent();
+        assertThat(exactWindow.witness().orElseThrow().root()).isEqualTo(root.edge().evidence().occurrence());
+        assertThat(exactWindow.witness().orElseThrow().prior()).isEqualTo(prior.edge().evidence().occurrence());
+        assertThat(exactVerifierCalls.get()).isGreaterThan(1);
+        assertThat(exactOwner.revalidations.get()).isGreaterThan(0);
+    }
+
+    @Test
     void requestWindowExcludesCandidateInsideGlobalThirtyDayLookback() {
         GraphIdentityScope scope = scope("epoch-a");
         GraphStoredEdge root = stored(scope, "root-B", "device-D", 7, ROOT_TIME);
@@ -1201,10 +1307,94 @@ class GraphProjectionReaderTwoHopTest {
     private static GraphResolvedInvestigationQuery resolvedQuery(GraphOccurrenceRef root, Instant from,
                                                                    Instant until, int pageSize,
                                                                    GraphQueryLimits limits) {
+        return resolvedQuery(root, from, until, pageSize, limits, READ_AT);
+    }
+
+    private static GraphResolvedInvestigationQuery resolvedQuery(GraphOccurrenceRef root, Instant from,
+                                                                   Instant until, int pageSize,
+                                                                   GraphQueryLimits limits, Instant resolvedAt) {
         GraphInvestigationSelectionRequest request = new GraphInvestigationSelectionRequest(1,
                 "selected-score-row", from, until, pageSize);
-        return GraphResolvedInvestigationQuery.afterServerResolution(request, root, READ_AT, limits);
+        return GraphResolvedInvestigationQuery.afterServerResolution(request, root, resolvedAt, limits);
     }
+
+    private static OwnerReadFixture ownerReadFixture(GraphStoredEdge root, Instant admittedAt,
+                                                      GraphPolicyDecision currentReadDecision) {
+        GraphEvidenceRef evidence = root.edge().evidence();
+        GraphRelationAuthority source = new GraphRelationAuthority() {
+            @Override public GraphRelationResolution resolveForAdmission(String ownerReference) {
+                return evidence.ownerAssertionReference().equals(ownerReference)
+                        ? GraphRelationResolution.verified(evidence, root.validUntil())
+                        : GraphRelationResolution.denied(GraphReadReason.REFERENCE_INVALID);
+            }
+
+            @Override public GraphRelationResolution revalidate(GraphEvidenceRef expected, String principal) {
+                return evidence.equals(expected) && PRINCIPAL.equals(principal)
+                        ? GraphRelationResolution.verified(evidence, root.validUntil())
+                        : GraphRelationResolution.denied(GraphReadReason.REFERENCE_INVALID);
+            }
+        };
+        GraphPolicyAuthorizer admissionPolicy = (principal, purpose, exactScope, deadline, now) -> {
+            boolean matchingRequest = PRINCIPAL.equals(principal)
+                    && GraphEvidenceAdmission.PURPOSE.equals(purpose)
+                    && (exactScope == null || evidence.scope().equals(exactScope))
+                    && deadline.isAfter(now);
+            return matchingRequest ? GraphPolicyDecision.AUTHORIZED : GraphPolicyDecision.DENIED;
+        };
+        Clock clock = Clock.fixed(admittedAt, ZoneOffset.UTC);
+        GraphEvidenceAdmission admission = new GraphEvidenceAdmission(source, admissionPolicy, clock);
+        GraphAdmissionOutcome admitted = admission.admit(new GraphAdmissionRequest(
+                evidence.ownerAssertionReference(), PRINCIPAL, admittedAt.plusSeconds(5)));
+        if (admitted.state() != GraphAdmissionState.ADMITTED) {
+            throw new IllegalStateException("GRAPH_TEST_OWNER_ADMISSION_FAILED");
+        }
+        GraphPrivateReadGrant grant = admission.issuePrivateReadGrant(admitted.relation());
+        GraphPolicyAuthorizer readPolicy = (principal, purpose, exactScope, deadline, now) ->
+                PRINCIPAL.equals(principal) && GraphPrivateReadGrant.PURPOSE.equals(purpose)
+                        && evidence.scope().equals(exactScope) && deadline.isAfter(now)
+                        ? currentReadDecision : GraphPolicyDecision.DENIED;
+        GraphPrivateReadGrantVerifier verifier = new GraphOwnerPrivateReadGrantVerifier(
+                admission, readPolicy, GraphQueryLimits.DEFAULT);
+        return new OwnerReadFixture(grant, verifier);
+    }
+
+    private void assertDeniedForBothWindows(GraphPrivateReadGrant grant, GraphPrivateReadGrantVerifier delegate,
+                                             String principal, GraphOccurrenceRef queryRoot, Instant now,
+                                             int expectedVerifierCalls) {
+        Instant from = ROOT_TIME.minusSeconds(30);
+        AtomicInteger verifierCalls = new AtomicInteger();
+        FakeStore store = new FakeStore(List.of());
+        RecordingAuthority owner = new RecordingAuthority();
+        GraphProjectionReader reader = reader(store, owner, Clock.fixed(now, ZoneOffset.UTC),
+                System::nanoTime, countingVerifier(delegate, verifierCalls));
+        GraphDeviceWitnessOutcome inCoverage = reader.readAuthorizedOccurrenceDeviceWitnesses(
+                principal, grant, resolvedQuery(queryRoot, from, ROOT_TIME.plusMillis(1), 7,
+                        GraphQueryLimits.DEFAULT, now));
+        GraphDeviceWitnessOutcome outOfCoverage = reader.readAuthorizedOccurrenceDeviceWitnesses(
+                principal, grant, resolvedQuery(queryRoot, from, ROOT_TIME.plusMillis(2), 7,
+                        GraphQueryLimits.DEFAULT, now));
+
+        assertThat(inCoverage.state()).isEqualTo(GraphProjectionState.DENIED);
+        assertThat(outOfCoverage.state()).isEqualTo(GraphProjectionState.DENIED);
+        assertThat(inCoverage.reason()).isEqualTo(GraphReadReason.GRANT_DENIED);
+        assertThat(outOfCoverage.reason()).isEqualTo(GraphReadReason.GRANT_DENIED);
+        assertThat(inCoverage.witness()).isEmpty();
+        assertThat(outOfCoverage.witness()).isEmpty();
+        assertThat(verifierCalls).hasValue(expectedVerifierCalls);
+        assertThat(owner.revalidations).hasValue(0);
+        assertThat(store.rootReads).hasValue(0);
+        assertThat(store.deviceReads).hasValue(0);
+    }
+
+    private static GraphPrivateReadGrantVerifier countingVerifier(GraphPrivateReadGrantVerifier delegate,
+                                                                   AtomicInteger calls) {
+        return (grant, principal, exactScope, now) -> {
+            calls.incrementAndGet();
+            return delegate.verify(grant, principal, exactScope, now);
+        };
+    }
+
+    private record OwnerReadFixture(GraphPrivateReadGrant grant, GraphPrivateReadGrantVerifier verifier) { }
 
     private static GraphPrivateReadGrant grant(GraphIdentityScope scope, Instant expiry) {
         return GraphPrivateReadGrant.testOnly(PRINCIPAL, scope, 1, expiry);

@@ -44,6 +44,45 @@ class GraphEvidenceAdmissionTest {
     }
 
     @Test
+    void privateReadGrantIsDerivedFromTheOwnerAdmissionAndCannotBeReplacedByCallerClaims() {
+        GraphEvidenceRef evidence = evidence("event-a", "same-device");
+        GraphEvidenceAdmission admission = admission(new FakeAuthority(evidence, evidence), authorizedPolicy());
+        GraphAdmissionOutcome admitted = admission.admit(request("event-a"));
+        GraphPrivateReadGrant grant = admission.issuePrivateReadGrant(admitted.relation());
+        GraphPolicyAuthorizer readPolicy = (principal, purpose, scope, deadline, now) ->
+                PRINCIPAL.equals(principal) && GraphPrivateReadGrant.PURPOSE.equals(purpose)
+                        && evidence.scope().equals(scope) && deadline.isAfter(now)
+                        ? GraphPolicyDecision.AUTHORIZED : GraphPolicyDecision.DENIED;
+        GraphOwnerPrivateReadGrantVerifier verifier = new GraphOwnerPrivateReadGrantVerifier(
+                admission, readPolicy, GraphQueryLimits.DEFAULT);
+
+        assertThat(admitted.state()).isEqualTo(GraphAdmissionState.ADMITTED);
+        assertThat(verifier.verify(grant, PRINCIPAL, evidence.scope(), NOW)).isEqualTo(GraphPolicyDecision.AUTHORIZED);
+        assertThat(grant.matchesOccurrence(evidence.occurrence())).isTrue();
+        assertThat(grant.allowsWindow(evidence.coverageFrom(), evidence.asOf().plusMillis(1))).isTrue();
+        assertThat(grant.matchesOccurrence(new GraphOccurrenceRef(evidence.scope(), token("different-root"), EVENT)))
+                .isFalse();
+        assertThat(grant.allowsWindow(evidence.coverageFrom().minusMillis(1), evidence.asOf()))
+                .isFalse();
+        assertThat(grant.allowsWindow(evidence.coverageFrom(), evidence.asOf().plusMillis(2)))
+                .isFalse();
+
+        GraphPrivateReadGrant callerGrant = GraphPrivateReadGrant.testOnly(
+                PRINCIPAL, evidence.scope(), 1, evidence.expiresAt());
+        assertThat(verifier.verify(callerGrant, PRINCIPAL, evidence.scope(), NOW))
+                .isEqualTo(GraphPolicyDecision.DENIED);
+        assertThat(verifier.verify(grant, "other-reader", evidence.scope(), NOW))
+                .isEqualTo(GraphPolicyDecision.DENIED);
+        assertThat(verifier.verify(grant, PRINCIPAL,
+                new GraphIdentityScope(token("other-issuer"), evidence.scope().institutionToken(),
+                        evidence.scope().sourceToken(), evidence.scope().sourceEpochToken(),
+                        evidence.scope().identityVersion()), NOW)).isEqualTo(GraphPolicyDecision.DENIED);
+        GraphEvidenceAdmission otherAdmission = admission(new FakeAuthority(evidence, evidence), authorizedPolicy());
+        assertThat(new GraphOwnerPrivateReadGrantVerifier(otherAdmission, readPolicy, GraphQueryLimits.DEFAULT)
+                .verify(grant, PRINCIPAL, evidence.scope(), NOW)).isEqualTo(GraphPolicyDecision.DENIED);
+    }
+
+    @Test
     void separateOwnerVerifiedOccurrencesForOnePermittedDeviceProduceDistinctEdges() {
         GraphEvidenceRef first = evidence("event-a", "same-device");
         GraphEvidenceRef second = evidence("event-b", "same-device");

@@ -78,12 +78,22 @@ final class GraphEvidenceAdmission {
         if (!validUntil.isAfter(finishedAt)) {
             return GraphAdmissionOutcome.unavailable(GraphReadReason.RETENTION_EXPIRED);
         }
-        return GraphAdmissionOutcome.admitted(new AdmittedRelation(candidate, validUntil, request.deadline(),
+        return GraphAdmissionOutcome.admitted(new AdmittedRelation(this, candidate, validUntil, request.deadline(),
                 request.requestingPrincipal()));
     }
 
+    /** Derives a private read grant only from a relation admitted by this owner context. */
+    GraphPrivateReadGrant issuePrivateReadGrant(AdmittedRelation admitted) {
+        if (admitted == null || !admitted.issuedBy(this)) {
+            throw new IllegalArgumentException("GRAPH_READ_GRANT_OWNER_INVALID");
+        }
+        return GraphPrivateReadGrant.ownerAdmitted(admitted);
+    }
+
     GraphAdmissionOutcome revalidateForPersistence(AdmittedRelation admitted) {
-        if (admitted == null) { return GraphAdmissionOutcome.denied(GraphReadReason.REFERENCE_INVALID); }
+        if (admitted == null || !admitted.issuedBy(this)) {
+            return GraphAdmissionOutcome.denied(GraphReadReason.REFERENCE_INVALID);
+        }
         GraphEvidenceRef evidence = admitted.edge().evidence();
         long started = nanoTime.getAsLong();
         Instant startedAt = clock.instant();
@@ -115,7 +125,7 @@ final class GraphEvidenceAdmission {
         if (!validUntil.isAfter(now)) {
             return GraphAdmissionOutcome.unavailable(GraphReadReason.RETENTION_EXPIRED);
         }
-        return GraphAdmissionOutcome.admitted(new AdmittedRelation(admitted.edge(), validUntil,
+        return GraphAdmissionOutcome.admitted(new AdmittedRelation(this, admitted.edge(), validUntil,
                 admitted.operationDeadline(), admitted.requestingPrincipal()));
     }
 
@@ -352,13 +362,16 @@ final class GraphEvidenceAdmission {
 
     /** Construction is private to admission; persistence cannot accept a caller-created edge as verified. */
     static final class AdmittedRelation {
+        private final GraphEvidenceAdmission issuer;
         private final GraphEdgeFact edge;
         private final Instant validUntil;
         private final Instant operationDeadline;
         private final String requestingPrincipal;
 
-        private AdmittedRelation(GraphEdgeFact edge, Instant validUntil, Instant operationDeadline,
+        private AdmittedRelation(GraphEvidenceAdmission issuer, GraphEdgeFact edge,
+                                 Instant validUntil, Instant operationDeadline,
                                  String requestingPrincipal) {
+            this.issuer = Objects.requireNonNull(issuer, "GRAPH_ADMISSION_ISSUER_REQUIRED");
             this.edge = Objects.requireNonNull(edge, "GRAPH_EDGE_REQUIRED");
             this.validUntil = Objects.requireNonNull(validUntil, "GRAPH_VALID_UNTIL_REQUIRED");
             this.operationDeadline = Objects.requireNonNull(operationDeadline, "GRAPH_OPERATION_DEADLINE_REQUIRED");
@@ -373,6 +386,7 @@ final class GraphEvidenceAdmission {
         Instant validUntil() { return validUntil; }
         Instant operationDeadline() { return operationDeadline; }
         String requestingPrincipal() { return requestingPrincipal; }
+        boolean issuedBy(GraphEvidenceAdmission expected) { return issuer == expected; }
 
         @Override public String toString() { return "GraphAdmittedRelation[redacted]"; }
     }

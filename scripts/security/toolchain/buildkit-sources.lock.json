@@ -54,7 +54,7 @@
     },
     "apkRepository": "https://dl-cdn.alpinelinux.org/alpine/v3.24",
     "apkPackages": {
-      "glib": "2.88.4-r0",
+      "glib": "2.88.4-r1",
       "iproute2-minimal": "7.0.0-r0",
       "iptables": "1.8.13-r0",
       "libblkid": "2.42.3-r1",

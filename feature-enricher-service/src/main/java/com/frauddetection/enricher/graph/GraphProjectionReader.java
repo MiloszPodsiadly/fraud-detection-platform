@@ -58,20 +58,24 @@ final class GraphProjectionReader {
         long started = nanoTime.getAsLong();
         Instant now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         if (grant == null || exactScope == null || typedRoot == null || requestingPrincipal == null
-                || !grant.matches(requestingPrincipal, exactScope, now)) {
+                || !grant.matches(requestingPrincipal, exactScope, now)
+                || !grant.matchesOccurrence(typedRoot)) {
             return GraphReadOutcome.denied(GraphReadReason.GRANT_DENIED);
         }
         if (!exactScope.equals(typedRoot.scope())) {
             return GraphReadOutcome.denied(GraphReadReason.GRANT_DENIED);
         }
+        GraphPolicyDecision grantState = verifyGrant(grant, requestingPrincipal, exactScope, now);
+        if (grantState != GraphPolicyDecision.AUTHORIZED) { return grantOutcome(grantState); }
         if (!validRange(fromInclusive, untilExclusive, now) || typedRoot.eventTime().isBefore(fromInclusive)
                 || !typedRoot.eventTime().isBefore(untilExclusive) || typedRoot.eventTime().isAfter(now)
                 || requestedPageSize < 1
                 || requestedPageSize > limits.maxPageSize()) {
             return GraphReadOutcome.unavailable(GraphReadReason.LIMIT_EXCEEDED);
         }
-        GraphPolicyDecision grantState = verifyGrant(grant, requestingPrincipal, exactScope, now);
-        if (grantState != GraphPolicyDecision.AUTHORIZED) { return grantOutcome(grantState); }
+        if (!grant.allowsWindow(fromInclusive, untilExclusive)) {
+            return GraphReadOutcome.unavailable(GraphReadReason.COVERAGE_UNAVAILABLE);
+        }
 
         GraphReadCursorCodec.Claims page = null;
         Instant asOf = now;
@@ -102,6 +106,10 @@ final class GraphProjectionReader {
         }
         if (stored.isEmpty()) {
             return GraphReadOutcome.unavailable(GraphReadReason.COVERAGE_UNAVAILABLE);
+        }
+        if (grant.ownerAdmitted() && (stored.size() != 1
+                || !stored.getFirst().edge().evidence().equals(grant.ownerAdmission().edge().evidence()))) {
+            return GraphReadOutcome.denied(GraphReadReason.REFERENCE_INVALID);
         }
 
         String datasetHash;
@@ -243,6 +251,7 @@ final class GraphProjectionReader {
         Instant diagnosticReadAt = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         if (grant == null || exactScope == null || typedRoot == null || requestingPrincipal == null
                 || !grant.matches(requestingPrincipal, exactScope, diagnosticReadAt)
+                || !grant.matchesOccurrence(typedRoot)
                 || !exactScope.equals(typedRoot.scope())) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.DENIED, GraphReadReason.GRANT_DENIED);
         }
@@ -252,6 +261,11 @@ final class GraphProjectionReader {
         GraphPolicyDecision initialGrant = verifyGrant(grant, requestingPrincipal, exactScope, diagnosticReadAt);
         if (initialGrant != GraphPolicyDecision.AUTHORIZED) {
             return witnessFailure(grantOutcome(initialGrant));
+        }
+        if (requestedFromInclusive != null && !grant.allowsWindow(
+                requestedFromInclusive, requestedUntilExclusive)) {
+            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
+                    GraphReadReason.COVERAGE_UNAVAILABLE);
         }
         // Principal, scope and grant denial take precedence; configured depth is checked before owner or DAO I/O.
         if (effectiveLimits.maxDepth() < 2) {
@@ -287,6 +301,11 @@ final class GraphProjectionReader {
         if (rootRows.isEmpty()) {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     GraphReadReason.COVERAGE_UNAVAILABLE);
+        }
+        if (grant.ownerAdmitted() && (rootRows.size() != 1
+                || !rootRows.getFirst().edge().evidence().equals(grant.ownerAdmission().edge().evidence()))) {
+            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.DENIED,
+                    GraphReadReason.REFERENCE_INVALID);
         }
 
         GraphNodeRef rootNode = GraphNodeRef.occurrence(typedRoot);
@@ -344,6 +363,10 @@ final class GraphProjectionReader {
         if (fromInclusive.isBefore(Instant.EPOCH)) { fromInclusive = Instant.EPOCH; }
         if (requestedFromInclusive != null && requestedFromInclusive.isAfter(fromInclusive)) {
             fromInclusive = requestedFromInclusive;
+        }
+        if (!grant.allowsWindow(fromInclusive, typedRoot.eventTime())) {
+            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
+                    GraphReadReason.COVERAGE_UNAVAILABLE);
         }
         List<GraphStoredEdge> deviceRows;
         int deviceLimit = remainingEdges + 1;
