@@ -130,7 +130,7 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
             OriginResolution origin = resolveOrigin(event, proof);
             if (!MongoSourceOccurrenceStore.INITIAL_RUN.equals(runId)
                     && (origin.legacy() || sourceOccurrences == null)) { throw new IllegalArgumentException("SOURCE_RESCORE_RUN_REQUIRED"); }
-            FraudScoringRequest scoringRequest = FraudScoringRequest.from(event, origin.authorization());
+            FraudScoringRequest scoringRequest = FraudScoringRequest.from(event, origin.authorization(), runId);
             AtomicReference<FraudScoreResult> computed = new AtomicReference<>();
             Supplier<TransactionScoredEvent> compute = () -> {
                 FraudScoreResult scoreResult = fraudScoringEngine.score(scoringRequest);

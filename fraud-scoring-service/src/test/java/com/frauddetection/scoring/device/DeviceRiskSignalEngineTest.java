@@ -40,14 +40,14 @@ class DeviceRiskSignalEngineTest {
     void canonicalRegistrySupportsOptionalDeviceEngineWithoutExpandingTheCatalog() {
         var registry = new FraudSignalEngineRegistry(List.of(
                 stub("rules.primary", FraudEngineType.RULES, true),
-                stub("ml.python.primary", FraudEngineType.ML_MODEL, true),
+                stub("ml.python.primary", FraudEngineType.ML_MODEL, false),
                 stub("velocity.primary", FraudEngineType.VELOCITY, false),
                 new DeviceRiskSignalEngine()));
 
         assertThat(registry.orderedEngines()).extracting(engine -> engine.descriptor().engineId())
                 .containsExactly("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
         assertThat(registry.orderedEngines()).extracting(engine -> engine.descriptor().required())
-                .containsExactly(true, true, false, false);
+                .containsExactly(true, false, false, false);
     }
 
     @Test
@@ -91,7 +91,7 @@ class DeviceRiskSignalEngineTest {
     void registryRejectsRequiredDeviceDescriptor() {
         assertThatThrownBy(() -> new FraudSignalEngineRegistry(List.of(
                 stub("rules.primary", FraudEngineType.RULES, true),
-                stub("ml.python.primary", FraudEngineType.ML_MODEL, true),
+                stub("ml.python.primary", FraudEngineType.ML_MODEL, false),
                 stub("device.primary", FraudEngineType.DEVICE_RISK, true)
         ))).hasMessage("ENGINE_REGISTRY_OPTIONAL_ENGINE_REQUIRED");
     }

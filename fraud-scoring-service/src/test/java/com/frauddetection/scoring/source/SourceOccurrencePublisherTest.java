@@ -2,9 +2,12 @@ package com.frauddetection.scoring.source;
 
 import com.frauddetection.common.events.source.MongoSourceOccurrenceStore;
 import com.frauddetection.common.events.contract.TransactionEnrichedEvent;
+import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.testsupport.fixture.TransactionFixtures;
 import com.frauddetection.scoring.messaging.TransactionScoredEventPublisher;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.frauddetection.common.events.source.MongoSourceOccurrenceStore.Status.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -13,6 +16,28 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class SourceOccurrencePublisherTest {
+    @Test
+    void publishedOccurrenceReplayReturnsStoredFactWithoutRecomputingOrRepublishing() {
+        var input = TransactionFixtures.enrichedTransaction().build();
+        var store = mock(MongoSourceOccurrenceStore.class);
+        var kafka = mock(TransactionScoredEventPublisher.class);
+        var stored = mock(TransactionScoredEvent.class);
+        when(store.resume(input, "initial"))
+                .thenReturn(new MongoSourceOccurrenceStore.Result(PUBLISHED, "occurrence-key", stored));
+        AtomicInteger evaluations = new AtomicInteger();
+        var publisher = new SourceOccurrencePublisher(store, kafka);
+
+        var result = publisher.publish(input, "initial", () -> {
+            evaluations.incrementAndGet();
+            return mock(TransactionScoredEvent.class);
+        });
+
+        assertThat(result).isSameAs(stored);
+        assertThat(evaluations).hasValue(0);
+        verify(store, never()).prepare(any(), anyString(), any());
+        verifyNoInteractions(kafka);
+    }
+
     @Test
     void brokerFailureReleasesLeaseAndRecordsBoundedRecoveryCode() {
         var store = mock(MongoSourceOccurrenceStore.class);

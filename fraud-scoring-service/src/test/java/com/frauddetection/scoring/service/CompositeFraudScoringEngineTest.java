@@ -202,9 +202,15 @@ class CompositeFraudScoringEngineTest {
                 null
         );
 
-        var rulesPrimary = engine(ScoringMode.RULE_BASED, availableMl).score(request);
-        var mlPrimary = engine(ScoringMode.ML, availableMl).score(request);
-        var shadowMode = engine(ScoringMode.SHADOW, availableMl).score(request);
+        var rulesPrimary = engine(ScoringMode.RULE_BASED, availableMl).score(
+                FraudScoringRequest.from(request.event(), request.sourceLineage(), request.runId())
+        );
+        var mlPrimary = engine(ScoringMode.ML, availableMl).score(
+                FraudScoringRequest.from(request.event(), request.sourceLineage(), request.runId())
+        );
+        var shadowMode = engine(ScoringMode.SHADOW, availableMl).score(
+                FraudScoringRequest.from(request.event(), request.sourceLineage(), request.runId())
+        );
 
         assertThat(rulesPrimary.featureSnapshot()).containsExactlyInAnyOrderEntriesOf(request.featureSnapshot());
         assertThat(mlPrimary.featureSnapshot()).containsExactlyInAnyOrderEntriesOf(request.featureSnapshot());

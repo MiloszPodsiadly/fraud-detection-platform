@@ -24,7 +24,9 @@ public final class ScoringContextFactory {
                 mode,
                 transaction.correlationId(),
                 receivedAt,
-                request.sourceLineage()
+                request.sourceLineage(),
+                request.runId(),
+                request.occurrenceResults()
         );
     }
 }
