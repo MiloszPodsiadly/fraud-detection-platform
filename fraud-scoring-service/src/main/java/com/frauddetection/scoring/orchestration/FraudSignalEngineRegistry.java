@@ -35,9 +35,12 @@ public final class FraudSignalEngineRegistry {
             if (!FraudEngineIdentityContract.hasExpectedType(engineId, descriptor.engineType())) {
                 throw new IllegalArgumentException("ENGINE_REGISTRY_ENGINE_TYPE_MISMATCH");
             }
-            if ((VELOCITY_PRIMARY_ENGINE_ID.equals(engineId) || DEVICE_PRIMARY_ENGINE_ID.equals(engineId))
-                    && descriptor.required()) {
+            boolean requiredForScoring = FraudEngineIdentityContract.isRequiredScoringExecutionEngineId(engineId);
+            if (descriptor.required() && !requiredForScoring) {
                 throw new IllegalArgumentException("ENGINE_REGISTRY_OPTIONAL_ENGINE_REQUIRED");
+            }
+            if (!descriptor.required() && requiredForScoring) {
+                throw new IllegalArgumentException("ENGINE_REGISTRY_REQUIRED_ENGINE_NOT_REQUIRED");
             }
             if (engineIds.contains(engineId)) {
                 throw new IllegalArgumentException("ENGINE_REGISTRY_DUPLICATE_ENGINE_ID");

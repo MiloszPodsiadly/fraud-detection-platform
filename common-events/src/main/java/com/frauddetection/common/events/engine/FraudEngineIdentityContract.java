@@ -64,6 +64,14 @@ public final class FraudEngineIdentityContract {
         return CANONICAL.comparisonEngineIds().contains(engineId);
     }
 
+    public static boolean isRequiredScoringExecutionEngineId(String engineId) {
+        return CANONICAL.requiredScoringExecutionEngineIds().contains(engineId);
+    }
+
+    public static boolean isOptionalCandidateEngineId(String engineId) {
+        return isKnownEngineId(engineId) && !isRequiredRuntimeEngineId(engineId);
+    }
+
     public static Optional<FraudEngineType> expectedTypeFor(String engineId) {
         return CANONICAL.expectedTypeFor(engineId);
     }
@@ -108,6 +116,10 @@ public final class FraudEngineIdentityContract {
 
         public boolean hasExpectedType(String engineId, FraudEngineType engineType) {
             return expectedTypeFor(engineId).map(expected -> expected == engineType).orElse(false);
+        }
+
+        public List<String> requiredScoringExecutionEngineIds() {
+            return List.of(RULES_PRIMARY_ENGINE_ID);
         }
 
         public int orderOf(String engineId) {

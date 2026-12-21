@@ -16,8 +16,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class BoundedFraudEngineExecutor implements AutoCloseable {
-    private static final int DEFAULT_MAX_POOL_SIZE = 2;
-    private static final int DEFAULT_QUEUE_CAPACITY = 2;
+    static final int DEFAULT_MAX_POOL_SIZE = 2;
+    static final int DEFAULT_QUEUE_CAPACITY = 2;
     private static final long IDLE_THREAD_TIMEOUT_SECONDS = 1L;
 
     private final ExecutorService executorService;

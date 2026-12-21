@@ -1,9 +1,9 @@
 package com.frauddetection.scoring.orchestration.runtime;
 
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.scoring.orchestration.FraudScoringOrchestrationStatus;
-import com.frauddetection.scoring.orchestration.FraudSignalEngineRegistry;
 
 import java.time.Duration;
 import java.util.Objects;
@@ -47,7 +47,7 @@ public final class NoOpFraudScoringOrchestratorMetrics implements FraudScoringOr
 
     @Override
     public void recordRequiredEngineFailed(String engineId) {
-        if (!FraudSignalEngineRegistry.RULES_PRIMARY_ENGINE_ID.equals(engineId)) {
+        if (!FraudEngineIdentityContract.isRequiredScoringExecutionEngineId(engineId)) {
             throw new IllegalArgumentException("METRICS_UNKNOWN_REQUIRED_ENGINE_ID");
         }
     }
