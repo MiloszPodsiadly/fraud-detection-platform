@@ -65,6 +65,8 @@ final class GraphProjectionReader {
         if (!exactScope.equals(typedRoot.scope())) {
             return GraphReadOutcome.denied(GraphReadReason.GRANT_DENIED);
         }
+        GraphPolicyDecision grantState = verifyGrant(grant, requestingPrincipal, exactScope, now);
+        if (grantState != GraphPolicyDecision.AUTHORIZED) { return grantOutcome(grantState); }
         if (!validRange(fromInclusive, untilExclusive, now) || typedRoot.eventTime().isBefore(fromInclusive)
                 || !typedRoot.eventTime().isBefore(untilExclusive) || typedRoot.eventTime().isAfter(now)
                 || requestedPageSize < 1
@@ -74,8 +76,6 @@ final class GraphProjectionReader {
         if (!grant.allowsWindow(fromInclusive, untilExclusive)) {
             return GraphReadOutcome.unavailable(GraphReadReason.COVERAGE_UNAVAILABLE);
         }
-        GraphPolicyDecision grantState = verifyGrant(grant, requestingPrincipal, exactScope, now);
-        if (grantState != GraphPolicyDecision.AUTHORIZED) { return grantOutcome(grantState); }
 
         GraphReadCursorCodec.Claims page = null;
         Instant asOf = now;
@@ -233,10 +233,6 @@ final class GraphProjectionReader {
             return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
                     GraphReadReason.REFERENCE_INVALID);
         }
-        if (grant != null && !grant.allowsWindow(query.fromInclusive(), query.untilExclusive())) {
-            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
-                    GraphReadReason.COVERAGE_UNAVAILABLE);
-        }
         GraphQueryLimits effectiveLimits = intersectLimits(limits, query.serverLimits());
         return readAuthorizedOccurrenceDeviceWitnesses(requestingPrincipal, grant,
                 query.resolvedRoot().scope(), query.resolvedRoot(), query.fromInclusive(),
@@ -265,6 +261,11 @@ final class GraphProjectionReader {
         GraphPolicyDecision initialGrant = verifyGrant(grant, requestingPrincipal, exactScope, diagnosticReadAt);
         if (initialGrant != GraphPolicyDecision.AUTHORIZED) {
             return witnessFailure(grantOutcome(initialGrant));
+        }
+        if (requestedFromInclusive != null && !grant.allowsWindow(
+                requestedFromInclusive, requestedUntilExclusive)) {
+            return GraphDeviceWitnessOutcome.nonVerified(GraphProjectionState.UNAVAILABLE,
+                    GraphReadReason.COVERAGE_UNAVAILABLE);
         }
         // Principal, scope and grant denial take precedence; configured depth is checked before owner or DAO I/O.
         if (effectiveLimits.maxDepth() < 2) {
