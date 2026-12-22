@@ -71,12 +71,20 @@ public final class FraudScoringOrchestrator implements AutoCloseable {
 
     public FraudScoringOrchestrationResult evaluate(ScoringContext context) {
         Objects.requireNonNull(context, "context is required");
+        long orchestrationStartedNanos = executionRunner.readNanos();
         List<FraudEngineResult> engineResults = new ArrayList<>();
         List<FraudScoringExecutionWarning> executionWarnings = new ArrayList<>();
         for (FraudSignalEngineRegistry.RegisteredEngine registeredEngine : registry.registeredEngines()) {
             FraudEngineExecutionPolicy policy = executionPolicy.policyFor(registeredEngine.descriptor().engineId());
+            Duration remainingOverallBudget = executionPolicy.remainingOverallBudget(
+                    orchestrationStartedNanos,
+                    executionRunner.readNanos()
+            );
+            Duration engineDeadline = policy.deadline().compareTo(remainingOverallBudget) <= 0
+                    ? policy.deadline()
+                    : remainingOverallBudget;
             FraudEngineExecutionRunner.FraudEngineExecution execution =
-                    executionRunner.run(registeredEngine, policy, context);
+                    executionRunner.run(registeredEngine, engineDeadline, context);
             FraudEngineResult engineResult = publicationFactory.publish(execution);
 
             engineResults.add(engineResult);

@@ -10,12 +10,20 @@ import java.util.Objects;
 import java.util.Set;
 
 public record FraudScoringOrchestratorExecutionPolicy(
-        List<FraudEngineExecutionPolicy> enginePolicies
+        List<FraudEngineExecutionPolicy> enginePolicies,
+        Duration overallDeadline
 ) {
     private static final Set<String> ALLOWED_ENGINE_IDS = Set.copyOf(FraudEngineIdentityContract.engineOrder());
+    private static final Duration DEFAULT_OVERALL_DEADLINE = Duration.ofSeconds(2);
+    private static final Duration MAX_OVERALL_DEADLINE = Duration.ofSeconds(10);
+
+    public FraudScoringOrchestratorExecutionPolicy(List<FraudEngineExecutionPolicy> enginePolicies) {
+        this(enginePolicies, DEFAULT_OVERALL_DEADLINE);
+    }
 
     public FraudScoringOrchestratorExecutionPolicy {
         Objects.requireNonNull(enginePolicies, "enginePolicies is required");
+        validateOverallDeadline(overallDeadline);
         Set<String> engineIds = new HashSet<>();
         for (FraudEngineExecutionPolicy policy : enginePolicies) {
             Objects.requireNonNull(policy, "enginePolicies must not contain null entries");
@@ -76,7 +84,7 @@ public record FraudScoringOrchestratorExecutionPolicy(
                         Duration.ofMillis(250),
                         false
                 )
-        ));
+        ), DEFAULT_OVERALL_DEADLINE);
     }
 
     public FraudEngineExecutionPolicy policyFor(String engineId) {
@@ -85,5 +93,27 @@ public record FraudScoringOrchestratorExecutionPolicy(
                 .filter(policy -> policy.engineId().equals(engineId))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("ENGINE_EXECUTION_POLICY_MISSING"));
+    }
+
+    public Duration remainingOverallBudget(long startedAtNanos, long nowNanos) {
+        long elapsedNanos = nowNanos - startedAtNanos;
+        if (elapsedNanos < 0L) {
+            return Duration.ZERO;
+        }
+        long overallBudgetNanos = overallDeadline.toNanos();
+        if (elapsedNanos >= overallBudgetNanos) {
+            return Duration.ZERO;
+        }
+        return Duration.ofNanos(overallBudgetNanos - elapsedNanos);
+    }
+
+    private static void validateOverallDeadline(Duration overallDeadline) {
+        Objects.requireNonNull(overallDeadline, "overallDeadline is required");
+        if (overallDeadline.isZero() || overallDeadline.isNegative()) {
+            throw new IllegalArgumentException("overallDeadline must be positive");
+        }
+        if (overallDeadline.compareTo(MAX_OVERALL_DEADLINE) > 0) {
+            throw new IllegalArgumentException("overallDeadline exceeds bounded maximum");
+        }
     }
 }

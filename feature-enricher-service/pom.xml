@@ -39,6 +39,10 @@
             <artifactId>mongodb-driver-sync</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.nimbusds</groupId>
+            <artifactId>nimbus-jose-jwt</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.frauddetection</groupId>
             <artifactId>common-events</artifactId>
             <version>${project.version}</version>

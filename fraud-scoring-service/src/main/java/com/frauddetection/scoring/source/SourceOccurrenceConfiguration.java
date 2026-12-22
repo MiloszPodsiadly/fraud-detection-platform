@@ -3,11 +3,13 @@ package com.frauddetection.scoring.source;
 import com.frauddetection.common.events.source.MongoSourceOccurrenceStore;
 import com.frauddetection.common.events.source.SourceLineageProperties;
 import com.frauddetection.common.events.source.SourceOccurrenceCipher;
+import com.frauddetection.common.events.source.SourceBaselineEvaluationAccess;
 import com.frauddetection.common.events.source.SourceSignatureVerifier;
 import com.frauddetection.common.events.source.SourceVerificationProperties;
 import com.frauddetection.scoring.messaging.TransactionScoredEventPublisher;
 import com.mongodb.client.MongoClient;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -29,7 +31,11 @@ public class SourceOccurrenceConfiguration {
     }
     @Bean
     @ConditionalOnProperty(name = "fraud.source-occurrences.enabled", havingValue = "true")
-    SourceOccurrencePublisher sourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher publisher) {
-        return new SourceOccurrencePublisher(store, publisher);
+    SourceBaselineEvaluationAccess sourceBaselineEvaluationAccess(MongoSourceOccurrenceStore store) { return store; }
+    @Bean
+    @ConditionalOnProperty(name = "fraud.source-occurrences.enabled", havingValue = "true")
+    SourceOccurrencePublisher sourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher publisher,
+                                                        ObjectProvider<PostPublicationOwnerHandoffClient> ownerHandoff) {
+        return new SourceOccurrencePublisher(store, publisher, ownerHandoff.getIfAvailable());
     }
 }

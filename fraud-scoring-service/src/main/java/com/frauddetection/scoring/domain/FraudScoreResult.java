@@ -2,6 +2,7 @@ package com.frauddetection.scoring.domain;
 
 import com.frauddetection.common.events.evidence.ScoringEvidenceItem;
 import com.frauddetection.common.events.enums.RiskLevel;
+import com.frauddetection.common.events.features.FeatureSnapshotWireValueNormalizer;
 import com.frauddetection.common.events.ml.MlModelIdentityPolicy;
 
 import java.time.Instant;
@@ -43,7 +44,23 @@ public record FraudScoreResult(
                     modelArtifactSha256
             );
         }
+        reasonCodes = reasonCodes == null ? null : List.copyOf(reasonCodes);
+        scoreDetails = FeatureSnapshotWireValueNormalizer.immutableWireObjectMap(scoreDetails);
+        featureSnapshot = featureSnapshot == null
+                ? null
+                : FeatureSnapshotWireValueNormalizer.normalize(featureSnapshot);
+        explanationMetadata = FeatureSnapshotWireValueNormalizer.immutableWireObjectMap(explanationMetadata);
         scoringEvidence = scoringEvidence == null ? List.of() : List.copyOf(scoringEvidence);
+    }
+
+    @Override
+    public String toString() {
+        return "FraudScoreResult[scoringStrategy=" + scoringStrategy
+                + ", riskLevel=" + riskLevel
+                + ", scorePresent=" + (fraudScore != null)
+                + ", modelIdentityPresent=" + (modelName != null && modelVersion != null)
+                + ", scoringEvidenceCount=" + scoringEvidence.size()
+                + "]";
     }
 
     public FraudScoreResult(

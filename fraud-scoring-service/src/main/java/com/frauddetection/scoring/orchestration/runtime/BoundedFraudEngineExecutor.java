@@ -52,6 +52,13 @@ public final class BoundedFraudEngineExecutor implements AutoCloseable {
 
     public <T> ExecutionResult<T> execute(Callable<T> task, Duration deadline) {
         Objects.requireNonNull(task, "task is required");
+        Objects.requireNonNull(deadline, "deadline is required");
+        if (deadline.isNegative()) {
+            throw new IllegalArgumentException("deadline must not be negative");
+        }
+        if (deadline.isZero()) {
+            return ExecutionResult.timedOut();
+        }
         FraudEngineExecutionPolicy.validateDeadline(deadline);
         Future<T> future;
         try {

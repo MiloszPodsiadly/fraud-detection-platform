@@ -41,11 +41,10 @@ enable production mode and does not replace environment-specific release approva
 - Producer diagnostic publication is disabled by default with
   `fraud.scoring.events.engine-intelligence.emit-enabled=false`
   (`FRAUD_SCORING_EVENTS_ENGINE_INTELLIGENCE_EMIT_ENABLED=false`).
-- Current Velocity v1 diagnostic registration is disabled by default with
-  `fraud.scoring.engines.velocity.enabled=false`
-  (`FRAUD_SCORING_ENGINE_VELOCITY_ENABLED=false`).
-- The emission flag controls publication. The Velocity flag controls whether `velocity.primary / VELOCITY` is
-  registered inside the diagnostic runtime after emission is enabled.
+- Velocity is not registered in the prepublication diagnostic runtime. The former
+  `fraud.scoring.engines.velocity.enabled` setting does not activate an engine.
+  Later Velocity execution belongs to the common postpublication activation path and remains unavailable until
+  that path is wired and independently authorized.
 - `velocity-v1` is the current version of the independent Velocity diagnostic contract; it is not Rules V1 and is not
   bumped merely because Rules scoring is `rule-based-engine` / `v2`.
 - Velocity is diagnostic-only. It cannot authorize payments, block transactions, create cases, alter final decision

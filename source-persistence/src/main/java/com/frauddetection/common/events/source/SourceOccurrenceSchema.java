@@ -41,6 +41,15 @@ final class SourceOccurrenceSchema {
                 existing = db.listCollections().filter(eq("name", name)).first();
             }
             Document options = existing.get("options", Document.class);
+            if (name.equals(OCCURRENCES) && owner && options != null
+                    && (validator(name, false, false).equals(options.get("validator"))
+                    || validator(name, true, false).equals(options.get("validator"))
+                    || validator(name, true, true, false).equals(options.get("validator")))) {
+                db.runCommand(new Document("collMod", OCCURRENCES).append("validator", validator(name))
+                        .append("validationLevel", "strict").append("validationAction", "error"));
+                existing = db.listCollections().filter(eq("name", name)).first();
+                options = existing == null ? null : existing.get("options", Document.class);
+            }
             if (options == null || !options.keySet().equals(Set.of("validator", "validationLevel", "validationAction"))
                     || !validator(name).equals(options.get("validator")) || !"strict".equals(options.get("validationLevel"))
                     || !"error".equals(options.get("validationAction"))) { throw invalid(); }
@@ -58,6 +67,16 @@ final class SourceOccurrenceSchema {
         }
     }
     private static Document validator(String name) {
+        return validator(name, true, true, true);
+    }
+    private static Document validator(String name, boolean includePostPublicationFields) {
+        return validator(name, includePostPublicationFields, false);
+    }
+    private static Document validator(String name, boolean includePostPublicationFields, boolean includeBaselineFields) {
+        return validator(name, includePostPublicationFields, includeBaselineFields, false);
+    }
+    private static Document validator(String name, boolean includePostPublicationFields, boolean includeBaselineFields,
+                                      boolean includeLaterAssessmentFields) {
         Document fields = new Document("_id", hash()).append("schemaVersion", type("int").append("enum", name.equals(COUNTS) ? List.of(1) : List.of(1, 2)));
         if (name.equals(COUNTS)) { fields.append("count", type("int").append("minimum", 1).append("maximum", MAX_RUNS)); }
         else {
@@ -72,10 +91,39 @@ final class SourceOccurrenceSchema {
                     .append("lastRedriveAt", type("date"))
                     .append("redriveReason", type("string").append("enum", List.of("BROKER_RECOVERED", "OPERATOR_RECONCILIATION")))
                     .append("keyId", reference()).append("nonce", type("binData")).append("ciphertext", type("binData"));
+            if (includePostPublicationFields) {
+                fields.append("postPublicationState", type("string").append("enum", List.of("NOT_APPLICABLE", "WAITING_PUBLICATION",
+                                "PENDING", "LEASED", "COMPLETE", "DENIED", "CONFLICT", "EXHAUSTED")))
+                        .append("postPublicationAttempts", type("int").append("minimum", 0).append("maximum", 8))
+                        .append("postPublicationNextAttemptAt", type("date"))
+                        .append("postPublicationDeadline", type("date"))
+                        .append("postPublicationLeaseId", reference()).append("postPublicationLeaseUntil", type("date"))
+                        .append("postPublicationRequestDigest", hash());
+            }
+            if (includeBaselineFields) {
+                fields.append("baselineKeyId", reference()).append("baselineNonce", type("binData"))
+                        .append("baselineCiphertext", type("binData")).append("baselineCommitment", hash());
+            }
+            if (includeLaterAssessmentFields) {
+                fields.append("laterAssessmentState", type("string").append("enum", List.of("COMMITTED", "EXPIRED")))
+                        .append("laterAssessmentCommitment", hash()).append("laterAssessmentKeyId", reference())
+                        .append("laterAssessmentNonce", type("binData")).append("laterAssessmentCiphertext", type("binData"));
+            }
         }
         var required = new ArrayList<>(fields.keySet());
         required.removeAll(List.of("keyId", "nonce", "ciphertext", "recoveryEpoch", "lastAttemptCode", "nextAttemptAt",
                 "leaseId", "leaseUntil", "lastRedriveAt", "redriveReason"));
+        if (includePostPublicationFields) {
+            required.removeAll(List.of("postPublicationAttempts", "postPublicationNextAttemptAt", "postPublicationDeadline",
+                    "postPublicationLeaseId", "postPublicationLeaseUntil", "postPublicationRequestDigest", "postPublicationState"));
+        }
+        if (includeBaselineFields) {
+            required.removeAll(List.of("baselineKeyId", "baselineNonce", "baselineCiphertext", "baselineCommitment"));
+        }
+        if (includeLaterAssessmentFields) {
+            required.removeAll(List.of("laterAssessmentState", "laterAssessmentCommitment", "laterAssessmentKeyId",
+                    "laterAssessmentNonce", "laterAssessmentCiphertext"));
+        }
         return new Document("$jsonSchema", type("object").append("additionalProperties", false)
                 .append("required", required).append("properties", fields));
     }

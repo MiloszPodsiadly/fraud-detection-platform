@@ -10,6 +10,11 @@ public interface SourceLineageAccess {
     SourceLineage enriched(TransactionEnrichedEvent event);
     SourceLineage bindEnriched(TransactionRawEvent input, TransactionEnrichedEvent output);
 
+    /** Resolves current source authority for a retained exact enriched commitment. */
+    default SourceLineage recoverEnriched(String receiptId, String enrichedCommitment) {
+        return SourceLineage.unavailable(SourceLineage.State.UNAVAILABLE);
+    }
+
     /** Binds and durably stores the exact event before its Kafka publication. */
     default SourceEnrichedPublication prepareEnrichedPublication(TransactionRawEvent input, TransactionEnrichedEvent output) {
         return SourceEnrichedPublication.unavailable(SourceLineage.State.UNAVAILABLE);

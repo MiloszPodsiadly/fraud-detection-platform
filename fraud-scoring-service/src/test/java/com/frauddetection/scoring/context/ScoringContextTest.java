@@ -110,10 +110,14 @@ class ScoringContextTest {
     }
 
     @Test
-    void defensivelyCopiesTopLevelFeatureSnapshotButDoesNotDeepCopyNestedValues() {
-        List<String> nestedSignals = new ArrayList<>(List.of("velocity"));
+    void deeplyFreezesNestedFeatureSnapshotValues() {
+        List<Object> nestedSignals = new ArrayList<>();
+        nestedSignals.add("velocity");
+        nestedSignals.add(null);
+        Map<String, Object> nested = new HashMap<>();
+        nested.put("signals", nestedSignals);
         Map<String, Object> snapshot = new HashMap<>();
-        snapshot.put("signals", nestedSignals);
+        snapshot.put("diagnostics", nested);
 
         ScoringContext context = new ScoringContext(
                 transaction,
@@ -124,19 +128,27 @@ class ScoringContextTest {
         );
         snapshot.put("lateAddition", "ignored");
         nestedSignals.add("new-signal");
+        nested.put("lateNestedAddition", true);
 
         assertThat(context.featureSnapshot()).doesNotContainKey("lateAddition");
+        Map<?, ?> frozenNested = (Map<?, ?>) context.featureSnapshot().get("diagnostics");
+        List<?> frozenSignals = (List<?>) frozenNested.get("signals");
+        assertThat(frozenNested.containsKey("lateNestedAddition")).isFalse();
+        assertThat(frozenSignals).isEqualTo(Arrays.asList("velocity", null));
         assertThatThrownBy(() -> context.featureSnapshot().put("score", 1))
                 .isInstanceOf(UnsupportedOperationException.class);
-        assertThat(context.featureSnapshot().get("signals")).isSameAs(nestedSignals);
-        assertThat(nestedSignals).contains("new-signal");
+        assertThatThrownBy(frozenNested::clear)
+                .isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(frozenSignals::clear)
+                .isInstanceOf(UnsupportedOperationException.class);
     }
 
     @Test
     void exposesOnlyInternalInputBoundaryComponents() {
         assertThat(Arrays.stream(ScoringContext.class.getRecordComponents())
                 .map(RecordComponent::getName))
-                .containsExactly("transaction", "featureSnapshot", "mode", "correlationId", "receivedAt", "sourceLineage")
+                .containsExactly("transaction", "featureSnapshot", "mode", "correlationId", "receivedAt",
+                        "sourceLineage", "runId", "occurrenceResults")
                 .doesNotContain(
                         "rawPayload",
                         "rawFeatures",
@@ -153,12 +165,26 @@ class ScoringContextTest {
     }
 
     @Test
-    void keepsPrivateSourceLineageOutOfSerializedContext() {
-        String json = JsonMapper.builder().findAndAddModules().build()
-                .writeValueAsString(context("corr-1"));
+    void keepsPrivateOccurrenceStateAndPayloadOutOfSerializedContextAndToString() {
+        ScoringContext context = new ScoringContext(
+                transaction,
+                Map.of("diagnosticMarker", "private-feature-value"),
+                ScoringMode.RULE_BASED,
+                "corr-1",
+                receivedAt,
+                com.frauddetection.common.events.source.SourceLineage.unavailable(
+                        com.frauddetection.common.events.source.SourceLineage.State.UNVERIFIED),
+                "rescore:private-run",
+                null
+        );
+        String json = JsonMapper.builder().findAndAddModules().build().writeValueAsString(context);
 
         assertThat(json)
-                .doesNotContain("sourceLineage", "UNVERIFIED", "receiptId", "eventCommitment");
+                .doesNotContain("transaction", "featureSnapshot", "diagnosticMarker", "private-feature-value",
+                        "sourceLineage", "UNVERIFIED", "receiptId", "eventCommitment", "runId",
+                        "rescore:private-run", "occurrenceResults", "OccurrenceScoringResultReuse");
+        assertThat(context.toString())
+                .doesNotContain("private-feature-value", "sourceLineage", "rescore:private-run", "occurrenceResults");
     }
 
     private ScoringContext context(String correlationId) {

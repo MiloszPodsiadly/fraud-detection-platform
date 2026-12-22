@@ -2,6 +2,7 @@ package com.frauddetection.common.events.source;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreType;
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.events.engine.FraudEngineType;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
@@ -20,11 +21,13 @@ public final class SourceScoredOccurrence {
     private final Instant scoredCreatedAt;
     private final String scoredFingerprint;
     private final String runId;
+    private final String engineIdentityCommitment;
     SourceScoredOccurrence(SourceScope source, String receiptId, String enrichedCommitment,
-                           String scoredEventId, Instant scoredCreatedAt, String scoredFingerprint, String runId) {
+                           String scoredEventId, Instant scoredCreatedAt, String scoredFingerprint, String runId,
+                           String engineIdentityCommitment) {
         this.source = source; this.receiptId = receiptId; this.enrichedCommitment = enrichedCommitment;
         this.scoredEventId = scoredEventId; this.scoredCreatedAt = scoredCreatedAt; this.scoredFingerprint = scoredFingerprint;
-        this.runId = runId;
+        this.runId = runId; this.engineIdentityCommitment = engineIdentityCommitment;
     }
     public SourceScope source() { return source; }
     public String receiptId() { return receiptId; }
@@ -33,6 +36,37 @@ public final class SourceScoredOccurrence {
     public Instant scoredCreatedAt() { return scoredCreatedAt; }
     public String scoredFingerprint() { return scoredFingerprint; }
     public String runId() { return runId; }
+    public String engineIdentityCommitment() { return engineIdentityCommitment; }
+
+    public static String engineIdentityCommitment(TransactionScoredEvent event) {
+        if (event == null || event.engineIntelligence() == null) {
+            return engineIdentityCommitment(java.util.List.of());
+        }
+        var engines = event.engineIntelligence().engines();
+        return engineIdentityCommitment(engines.stream()
+                .map(engine -> new EngineIdentity(engine.engineId(), engine.engineType())).toList());
+    }
+
+    public static String engineIdentityCommitment(java.util.List<EngineIdentity> engines) {
+        java.util.ArrayList<String> fields = new java.util.ArrayList<>(1 + engines.size() * 2);
+        fields.add(Integer.toString(engines.size()));
+        for (EngineIdentity engine : engines) {
+            fields.add(engine.engineId());
+            fields.add(engine.engineType().name());
+        }
+        String[] encoded = new String[fields.size() + 1];
+        encoded[0] = "source-scored-engine-identities/v1";
+        for (int index = 0; index < fields.size(); index++) { encoded[index + 1] = fields.get(index); }
+        return SourceReceiptIdentity.digest(encoded);
+    }
+
+    public record EngineIdentity(String engineId, FraudEngineType engineType) {
+        public EngineIdentity {
+            if (engineId == null || !engineId.matches("[A-Za-z0-9._:-]{1,128}") || engineType == null) {
+                throw new IllegalArgumentException("SOURCE_SCORED_ENGINE_IDENTITY_INVALID");
+            }
+        }
+    }
     private static final JsonMapper CANONICAL = JsonMapper.builder().findAndAddModules()
             .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY).enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).build();
     public static String fingerprint(TransactionScoredEvent event) {

@@ -3,7 +3,6 @@ package com.frauddetection.scoring.service;
 import com.frauddetection.common.events.evidence.ScoringEvidenceItem;
 import com.frauddetection.common.events.evidence.ScoringEvidenceSource;
 import com.frauddetection.common.events.evidence.ScoringEvidenceStatus;
-import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.scoring.domain.OccurrenceScoringResultReuse.Purpose;
 import com.frauddetection.scoring.config.ScoringMode;
 import com.frauddetection.scoring.config.ScoringProperties;
@@ -130,25 +129,11 @@ public class CompositeFraudScoringEngine implements FraudScoringEngine {
     }
 
     private FraudScoreResult scoreRules(FraudScoringRequest request, Purpose purpose) {
-        FraudScoreResult result = ruleBasedFraudScoringEngine.score(request);
-        request.occurrenceResults().record(
-                FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
-                scoringProperties.mode(),
-                purpose,
-                result
-        );
-        return result;
+        return request.scoreRules(ruleBasedFraudScoringEngine, scoringProperties.mode(), purpose);
     }
 
     private FraudScoreResult scoreMl(FraudScoringRequest request, Purpose purpose) {
-        FraudScoreResult result = mlFraudScoringEngine.score(request);
-        request.occurrenceResults().record(
-                FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
-                scoringProperties.mode(),
-                purpose,
-                result
-        );
-        return result;
+        return request.scoreMl(mlFraudScoringEngine, scoringProperties.mode(), purpose);
     }
 
     private boolean isModelAvailable(FraudScoreResult result) {

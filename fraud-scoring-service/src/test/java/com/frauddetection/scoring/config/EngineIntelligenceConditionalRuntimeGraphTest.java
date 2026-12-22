@@ -111,36 +111,31 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
     }
 
     @Test
-    void applicationYmlExposesVelocityBeanPropertyPath() {
+    void applicationYmlHasNoIndependentPrepublicationVelocityToggle() {
         YamlPropertiesFactoryBean yaml = new YamlPropertiesFactoryBean();
         yaml.setResources(new ClassPathResource("application.yml"));
 
         var properties = yaml.getObject();
 
-        assertThat(properties).containsKey("fraud.scoring.engines.velocity.enabled");
+        assertThat(properties).doesNotContainKey("fraud.scoring.engines.velocity.enabled");
         assertThat(properties).containsKey(DeviceRiskEngineProperties.PROPERTY_NAME);
         assertThat(properties).doesNotContainKey("fraud.engines.velocity.enabled");
     }
 
     @Test
-    void enabledVelocityContextCreatesSingleOptionalVelocityEngineInRegistryOrder() {
+    void legacyVelocityToggleCannotRegisterVelocityInPrepublicationDiagnostics() {
         enabledContextRunner()
                 .withPropertyValues("fraud.scoring.engines.velocity.enabled=true")
                 .run(context -> {
-                    assertThat(context).hasSingleBean(VelocitySignalEngine.class);
-                    assertThat(context.getBean(VelocitySignalEngine.class).descriptor().engineType())
-                            .isEqualTo(FraudEngineType.VELOCITY);
-                    assertThat(context.getBean(VelocitySignalEngine.class).descriptor().version())
-                            .isEqualTo("velocity-v1");
-                    assertThat(context.getBean(VelocitySignalEngine.class).descriptor().required()).isFalse();
+                    assertThat(context).hasNotFailed().doesNotHaveBean(VelocitySignalEngine.class);
                     assertThat(context.getBean(FraudSignalEngineRegistry.class).orderedEngines())
                             .extracting(engine -> engine.descriptor().engineId())
-                            .containsExactly("rules.primary", "ml.python.primary", "velocity.primary");
+                            .containsExactly("rules.primary", "ml.python.primary");
                 });
     }
 
     @Test
-    void disabledVelocityContextKeepsTwoEngineRegistryOrder() {
+    void legacyDisabledVelocityToggleKeepsTwoEngineRegistryOrder() {
         enabledContextRunner()
                 .withPropertyValues("fraud.scoring.engines.velocity.enabled=false")
                 .run(context -> {
@@ -204,31 +199,27 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
 
         enabledContextRunner()
                 .withPropertyValues(DeviceRiskEngineProperties.PROPERTY_NAME + "=false",
-                        VelocityEngineProperties.PROPERTY_NAME + "=true")
+                        "fraud.scoring.engines.velocity.enabled=true")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).doesNotHaveBean(DeviceRiskSignalEngine.class);
                     assertThat(context.getBean(FraudSignalEngineRegistry.class).orderedEngines())
                             .extracting(engine -> engine.descriptor().engineId())
-                            .containsExactly("rules.primary", "ml.python.primary", "velocity.primary");
+                            .containsExactly("rules.primary", "ml.python.primary");
                 });
     }
 
     @Test
-    void contradictoryDisabledEmissionAndEnabledVelocityFailsFast() {
+    void disabledEmissionAndLegacyVelocityToggleStayDisabledWithoutConfigurationFailure() {
         contextRunner()
                 .withPropertyValues(
                         "fraud.scoring.events.engine-intelligence.emit-enabled=false",
                         "fraud.scoring.engines.velocity.enabled=true"
                 )
                 .run(context -> {
-                    assertThat(context).hasFailed();
-                    assertThat(context.getStartupFailure())
-                            .hasRootCauseInstanceOf(IllegalStateException.class)
-                            .hasRootCauseMessage(
-                                    "fraud.scoring.events.engine-intelligence.emit-enabled must be true when "
-                                            + "fraud.scoring.engines.velocity.enabled is true"
-                            );
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).doesNotHaveBean(FraudSignalEngineRegistry.class);
+                    assertThat(context).doesNotHaveBean(VelocitySignalEngine.class);
                 });
     }
 
@@ -236,8 +227,7 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
     void emissionAndVelocityFlagMatrixIsExplicit() {
         contextRunner()
                 .withPropertyValues(
-                        "fraud.scoring.events.engine-intelligence.emit-enabled=false",
-                        "fraud.scoring.engines.velocity.enabled=false"
+                        "fraud.scoring.events.engine-intelligence.emit-enabled=false"
                 )
                 .run(context -> {
                     assertThat(context).hasNotFailed();
@@ -245,18 +235,11 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
                     assertThat(context).doesNotHaveBean(VelocitySignalEngine.class);
                 });
         enabledContextRunner()
-                .withPropertyValues("fraud.scoring.engines.velocity.enabled=false")
-                .run(context -> {
-                    assertThat(context).hasNotFailed();
-                    assertThat(context).hasSingleBean(FraudSignalEngineRegistry.class);
-                    assertThat(context).doesNotHaveBean(VelocitySignalEngine.class);
-                });
-        enabledContextRunner()
                 .withPropertyValues("fraud.scoring.engines.velocity.enabled=true")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(FraudSignalEngineRegistry.class);
-                    assertThat(context).hasSingleBean(VelocitySignalEngine.class);
+                    assertThat(context).doesNotHaveBean(VelocitySignalEngine.class);
                 });
     }
 

@@ -1,55 +1,61 @@
 package com.frauddetection.scoring.orchestration.runtime;
 
+import com.frauddetection.common.events.source.SourceScope;
+import com.frauddetection.common.events.source.SourceSignatureVerifier;
+
 import java.time.Instant;
 import java.util.Objects;
 
-/**
- * Opaque private handoff from an independent activation verifier. A plan or
- * configuration value is not a capability. No owner verifier or approved
- * handoff exists yet, so this type deliberately has no construction path.
- */
+/** Opaque in-process result that only the cryptographic authority verifier can issue. */
 final class VerifiedActivationCapability {
     private final EngineActivationPlan approvedPlan;
     private final String approvalReference;
     private final String issuerReference;
-    private final AuthorityRole authorityRole;
-    private final VerificationState verificationState;
-    private final EvidenceOrigin evidenceOrigin;
+    private final ActivationAuthorityProof.EvidenceOrigin evidenceOrigin;
     private final Instant verifiedAt;
+    private final Instant validUntil;
+    private final long trustGeneration;
+    private final ActivationAuthorityProof.ContributionPolicy contributionPolicy;
+    private final SourceScope sourceScope;
+    private final String assessmentBinding;
+    private final ActivationAuthorityVerifier authorityVerifier;
+    private final ActivationAuthorityProof authorityProof;
+    private final SourceSignatureVerifier.Verified sourceEvidence;
 
-    private VerifiedActivationCapability(
-            EngineActivationPlan approvedPlan,
-            String approvalReference,
-            String issuerReference,
-            AuthorityRole authorityRole,
-            VerificationState verificationState,
-            EvidenceOrigin evidenceOrigin,
-            Instant verifiedAt
-    ) {
-        this.approvedPlan = Objects.requireNonNull(approvedPlan, "ACTIVATION_APPROVED_PLAN_REQUIRED");
-        EngineActivationPlan.requireReference(approvalReference, "ACTIVATION_APPROVAL_REFERENCE_INVALID");
-        EngineActivationPlan.requireReference(issuerReference, "ACTIVATION_ISSUER_REFERENCE_INVALID");
-        this.approvalReference = approvalReference;
-        this.issuerReference = issuerReference;
-        this.authorityRole = Objects.requireNonNull(authorityRole, "ACTIVATION_AUTHORITY_ROLE_REQUIRED");
-        this.verificationState = Objects.requireNonNull(verificationState, "ACTIVATION_VERIFICATION_STATE_REQUIRED");
-        this.evidenceOrigin = Objects.requireNonNull(evidenceOrigin, "ACTIVATION_EVIDENCE_ORIGIN_REQUIRED");
-        this.verifiedAt = Objects.requireNonNull(verifiedAt, "ACTIVATION_VERIFIED_AT_REQUIRED");
+    private VerifiedActivationCapability(ActivationAuthorityVerifier.VerifiedClaim claim) {
+        Objects.requireNonNull(claim, "ACTIVATION_VERIFIED_CLAIM_REQUIRED");
+        this.approvedPlan = claim.plan();
+        this.approvalReference = claim.approvalReference();
+        this.issuerReference = claim.issuerReference();
+        this.evidenceOrigin = claim.evidenceOrigin();
+        this.verifiedAt = claim.verifiedAt();
+        this.validUntil = claim.validUntil();
+        this.trustGeneration = claim.trustGeneration();
+        this.contributionPolicy = claim.contributionPolicy();
+        this.sourceScope = claim.sourceScope();
+        this.assessmentBinding = claim.assessmentBinding();
+        this.authorityVerifier = claim.verifier();
+        this.authorityProof = claim.authorityProof();
+        this.sourceEvidence = claim.sourceEvidence();
+    }
+
+    static VerifiedActivationCapability issue(ActivationAuthorityVerifier.VerifiedClaim claim) {
+        return new VerifiedActivationCapability(claim);
     }
 
     EngineActivationPlan approvedPlan() { return approvedPlan; }
     String approvalReference() { return approvalReference; }
     String issuerReference() { return issuerReference; }
-    AuthorityRole authorityRole() { return authorityRole; }
-    VerificationState verificationState() { return verificationState; }
-    EvidenceOrigin evidenceOrigin() { return evidenceOrigin; }
+    ActivationAuthorityProof.EvidenceOrigin evidenceOrigin() { return evidenceOrigin; }
     Instant verifiedAt() { return verifiedAt; }
-
-    enum AuthorityRole { INDEPENDENT_ACTIVATION_APPROVER, OTHER }
-
-    enum VerificationState { VERIFIED, UNVERIFIED, REVOKED, AMBIGUOUS }
-
-    enum EvidenceOrigin { REAL_AUTHORITY, LOCAL_SIMULATION_FIXTURE }
+    Instant validUntil() { return validUntil; }
+    long trustGeneration() { return trustGeneration; }
+    ActivationAuthorityProof.ContributionPolicy contributionPolicy() { return contributionPolicy; }
+    SourceScope sourceScope() { return sourceScope; }
+    String assessmentBinding() { return assessmentBinding; }
+    boolean currentlyValidAt(Instant now) {
+        return authorityVerifier.verify(approvedPlan, authorityProof, sourceEvidence, now).verified();
+    }
 
     @Override public String toString() { return "VerifiedActivationCapability[redacted]"; }
 }

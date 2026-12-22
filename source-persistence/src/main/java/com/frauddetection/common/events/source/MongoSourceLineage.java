@@ -187,11 +187,11 @@ public final class MongoSourceLineage implements SourceLineageAccess {
     }
 
     /** Same authenticated durable chain validation as live processing, used only for exact private recovery. */
-    SourceLineage recoverEnriched(String receiptId, String commitment) {
+    @Override public SourceLineage recoverEnriched(String receiptId, String commitment) {
         return transaction(session -> recoverEnriched(session, receiptId, commitment));
     }
 
-    SourceLineage recoverEnriched(String receiptId, String commitment, Duration remainingBudget) {
+    public SourceLineage recoverEnriched(String receiptId, String commitment, Duration remainingBudget) {
         if (!validBudget(remainingBudget)) { return absent(UNAVAILABLE); }
         MongoOperationBudget budget = MongoOperationBudget.starting(remainingBudget);
         return transaction(session -> recoverEnriched(session, receiptId, commitment, budget),

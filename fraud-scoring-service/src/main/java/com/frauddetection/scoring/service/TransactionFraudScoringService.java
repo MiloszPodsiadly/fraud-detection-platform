@@ -10,9 +10,11 @@ import com.frauddetection.common.events.source.SourceLineageAccess;
 import com.frauddetection.common.events.source.SourceLineage;
 import com.frauddetection.common.events.source.SourceOriginProofs;
 import com.frauddetection.common.events.source.MongoSourceOccurrenceStore;
+import com.frauddetection.common.events.source.SourceOccurrenceRunId;
 import com.frauddetection.scoring.source.SourceOccurrencePublisher;
 import com.frauddetection.scoring.domain.FraudScoreResult;
 import com.frauddetection.scoring.domain.FraudScoringRequest;
+import com.frauddetection.scoring.domain.PrivateBaselineEvaluationRecordCodec;
 import com.frauddetection.scoring.config.ScoringProperties;
 import com.frauddetection.scoring.mapper.TransactionScoredEventMapper;
 import com.frauddetection.scoring.messaging.TransactionScoredEventPublisher;
@@ -116,7 +118,7 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
 
     /** Internal explicit rescore seam. No Kafka header or HTTP field selects a new run. Reusing its ID is a replay. */
     public void rescore(TransactionEnrichedEvent event, String runId) {
-        if (sourceOccurrences == null || runId == null || !runId.matches("rescore:[A-Za-z0-9._:-]{1,119}")) {
+        if (sourceOccurrences == null || !SourceOccurrenceRunId.isRescore(runId)) {
             throw new IllegalArgumentException("SOURCE_RESCORE_RUN_REQUIRED");
         }
         score(event, null, runId);
@@ -128,16 +130,17 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
 
         try {
             OriginResolution origin = resolveOrigin(event, proof);
-            if (!MongoSourceOccurrenceStore.INITIAL_RUN.equals(runId)
+            if (!SourceOccurrenceRunId.isInitial(runId)
                     && (origin.legacy() || sourceOccurrences == null)) { throw new IllegalArgumentException("SOURCE_RESCORE_RUN_REQUIRED"); }
             FraudScoringRequest scoringRequest = FraudScoringRequest.from(event, origin.authorization(), runId);
             AtomicReference<FraudScoreResult> computed = new AtomicReference<>();
+            AtomicReference<byte[]> privateBaseline = new AtomicReference<>();
             Supplier<TransactionScoredEvent> compute = () -> {
                 FraudScoreResult scoreResult = fraudScoringEngine.score(scoringRequest);
                 computed.set(scoreResult);
                 EngineIntelligenceEmissionResult engineIntelligence = engineIntelligence(scoringRequest);
                 AnalystRecommendationResult analystRecommendation = analystRecommendation(scoreResult, engineIntelligence);
-                return transactionScoredEventMapper.toEvent(
+                TransactionScoredEvent scoredEvent = transactionScoredEventMapper.toEvent(
                         scoringRequest,
                         scoreResult,
                         summary(engineIntelligence),
@@ -145,10 +148,17 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
                         mlPredictionEvidenceOmissionReason(engineIntelligence),
                         analystRecommendation
                 );
+                if (SourceOccurrenceRunId.isInitial(runId) && sourceOccurrences != null
+                        && scoringRequest.sourceLineage().state() == SourceLineage.State.VERIFIED) {
+                    var baseline = scoringRequest.occurrenceResults().captureBaseline(scoringProperties.mode(), scoreResult,
+                            scoredEvent, java.time.Instant.now());
+                    privateBaseline.set(PrivateBaselineEvaluationRecordCodec.encode(baseline));
+                }
+                return scoredEvent;
             };
             TransactionScoredEvent scoredEvent;
             if (!origin.legacy() && sourceOccurrences != null && scoringRequest.sourceLineage().state() == SourceLineage.State.VERIFIED) {
-                scoredEvent = sourceOccurrences.publish(event, runId, compute);
+                scoredEvent = sourceOccurrences.publish(event, runId, compute, privateBaseline::get);
             } else {
                 if (!origin.legacy() && sourceOccurrences != null) {
                     throw new IllegalStateException("SOURCE_SCORED_PUBLICATION_UNRESOLVED");

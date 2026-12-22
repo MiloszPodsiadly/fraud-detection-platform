@@ -43,25 +43,23 @@ public final class PythonMlSignalEngine implements FraudSignalEngine {
     @Override
     public FraudSignalEvaluation evaluate(ScoringContext context) {
         Objects.requireNonNull(context, "context is required");
-        var reused = context.occurrenceResults().reusableForDiagnostic(
-                FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
-                context.mode(),
-                context.transaction(),
-                context.featureSnapshot(),
-                context.sourceLineage(),
-                context.runId()
-        );
+        var reused = context.occurrenceResults().reusableMlForDiagnostic(context, mlSource);
         if (reused.isPresent()) {
             return mapSourceResult(reused.orElseThrow());
         }
+        return context.occurrenceResults().evaluateDiagnosticMl(context, this);
+    }
+
+    /** Performs one actual model adapter invocation; the occurrence session owns memoization. */
+    public FraudSignalEvaluation evaluateWithoutReuse(ScoringContext context) {
+        Objects.requireNonNull(context, "context is required");
         FraudScoreResult sourceResult;
         try {
             sourceResult = mlSource.score(new FraudScoringRequest(
                     context.transaction(),
                     context.featureSnapshot(),
                     context.sourceLineage(),
-                    context.runId(),
-                    context.occurrenceResults()
+                    context.runId()
             ));
         } catch (RuntimeException exception) {
             if (isTimeout(exception)) {

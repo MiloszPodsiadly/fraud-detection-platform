@@ -88,6 +88,36 @@ class FraudScoringOrchestratorTimeoutExecutionTest {
     }
 
     @Test
+    void exhaustedOverallDeadlineDoesNotInvokeNextRegisteredEngine() {
+        MutableClock clock = new MutableClock(RECEIVED_AT);
+        int[] mlEvaluations = {0};
+
+        FraudScoringOrchestrationResult result;
+        try (FraudScoringOrchestrator orchestrator = orchestrator(
+                List.of(ScriptedFutureMode.COMPLETED, ScriptedFutureMode.COMPLETED),
+                clock,
+                new RecordingMetrics(),
+                engine(ruleDescriptor(), ignored -> {
+                    clock.advance(Duration.ofMillis(30));
+                    return availableResult(ruleDescriptor(), 0.82d, RiskLevel.HIGH);
+                }),
+                engine(mlDescriptor(), ignored -> {
+                    mlEvaluations[0]++;
+                    return availableResult(mlDescriptor(), 0.72d, RiskLevel.MEDIUM);
+                }),
+                Duration.ofMillis(30)
+        )) {
+            result = orchestrator.evaluate(context());
+        }
+
+        assertThat(result.engineResults()).extracting(FraudEngineResult::status)
+                .containsExactly(FraudEngineStatus.AVAILABLE, FraudEngineStatus.TIMEOUT);
+        assertThat(result.engineResults().get(1).latencyMs()).isZero();
+        assertThat(mlEvaluations[0]).isZero();
+        assertThat(result.status()).isEqualTo(FraudScoringOrchestrationStatus.PARTIAL);
+    }
+
+    @Test
     void requiredRulesTimeoutPreservesMlResultAndMarksRequiredFailure() {
         MutableClock clock = new MutableClock(RECEIVED_AT);
 
@@ -262,6 +292,17 @@ class FraudScoringOrchestratorTimeoutExecutionTest {
             FraudSignalEngine rules,
             FraudSignalEngine ml
     ) {
+        return orchestrator(modes, clock, metrics, rules, ml, Duration.ofSeconds(2));
+    }
+
+    private FraudScoringOrchestrator orchestrator(
+            List<ScriptedFutureMode> modes,
+            Clock clock,
+            FraudScoringOrchestratorMetrics metrics,
+            FraudSignalEngine rules,
+            FraudSignalEngine ml,
+            Duration overallDeadline
+    ) {
         FraudScoringOrchestratorExecutionPolicy policy = new FraudScoringOrchestratorExecutionPolicy(List.of(
                 new FraudEngineExecutionPolicy(
                         FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID, RULES_DEADLINE, true),
@@ -275,7 +316,7 @@ class FraudScoringOrchestratorTimeoutExecutionTest {
                         FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID, Duration.ofMillis(250), false),
                 new FraudEngineExecutionPolicy(
                         FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID, Duration.ofMillis(250), false)
-        ));
+        ), overallDeadline);
         return new FraudScoringOrchestrator(
                 new FraudSignalEngineRegistry(List.of(rules, ml)),
                 policy,

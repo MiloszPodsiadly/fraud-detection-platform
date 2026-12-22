@@ -36,18 +36,45 @@ import static com.mongodb.client.model.Updates.*;
  * every retry uses the same scored ID/time/content, hence the existing alert occurrence fence can deduplicate it.
  * PUBLISHED means a broker ack was durably recorded, not that an alert consumer has processed the record.
  */
-public final class MongoSourceOccurrenceStore {
-    public static final String INITIAL_RUN = "initial";
+public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluationAccess {
+    public static final String INITIAL_RUN = SourceOccurrenceRunId.INITIAL_RUN;
     private static final JsonMapper JSON = JsonMapper.builder().findAndAddModules().build();
     private static final TransactionOptions TX = TransactionOptions.builder().readConcern(ReadConcern.SNAPSHOT)
             .writeConcern(WriteConcern.MAJORITY).readPreference(ReadPreference.primary()).build();
     public enum Status { ABSENT, PENDING, PUBLISHING, PUBLISHED, RETRY_EXHAUSTED, UNAVAILABLE, CONFLICT, UNVERIFIED }
     public enum RedriveReason { BROKER_RECOVERED, OPERATOR_RECONCILIATION }
+    public enum LaterAssessmentWriteStatus { STORED, REPLAY, CONFLICT, DENIED, EXPIRED, UNAVAILABLE }
+    public record LaterAssessmentWriteResult(LaterAssessmentWriteStatus status, String commitment) {
+        public LaterAssessmentWriteResult {
+            Objects.requireNonNull(status);
+            if ((status == LaterAssessmentWriteStatus.STORED || status == LaterAssessmentWriteStatus.REPLAY)
+                    != (commitment != null) || commitment != null && !commitment.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("SOURCE_LATER_RISK_WRITE_RESULT_INVALID");
+            }
+        }
+        @Override public String toString() { return "LaterAssessmentWriteResult[" + status + ",redacted]"; }
+    }
     public record Result(Status status, String id, TransactionScoredEvent event, String claimId) {
         public Result(Status status, String id, TransactionScoredEvent event) { this(status, id, event, null); }
         @Override public String toString() { return "SourceOccurrenceResult[" + status + "]"; }
     }
     public record RecoveryHealth(long pending, long publishing, long exhausted, long oldestPendingAgeSeconds) { }
+    public record PostPublicationHandoffClaim(String occurrenceId, String leaseId, SourceLineage authorization,
+                                              SourceOccurrenceAccess.Reference reference, TransactionScoredEvent event,
+                                              Instant deadline) {
+        public PostPublicationHandoffClaim {
+            Objects.requireNonNull(occurrenceId);
+            Objects.requireNonNull(leaseId);
+            Objects.requireNonNull(authorization);
+            Objects.requireNonNull(reference);
+            Objects.requireNonNull(event);
+            Objects.requireNonNull(deadline);
+            if (authorization.state() != SourceLineage.State.VERIFIED || event.engineIntelligence() == null) {
+                throw new IllegalArgumentException("SOURCE_POSTPUBLICATION_CLAIM_INVALID");
+            }
+        }
+        @Override public String toString() { return "PostPublicationHandoffClaim[redacted]"; }
+    }
     public record Lookup(SourceLineage.State state, SourceScoredOccurrence binding) {
         @Override public String toString() { return "SourceOccurrenceLookup[" + state + "]"; }
     }
@@ -124,6 +151,14 @@ public final class MongoSourceOccurrenceStore {
         return new MongoSourceOccurrenceStore(client, database, expectedUser, policy, clock, cipher, Duration.ofDays(1), false).readOnly(expectedContext);
     }
 
+    /** Read-only, current-lineage-authorized consumer seam for FDP-163. */
+    public static SourceLaterRiskAssessmentAccess laterRiskAssessmentReadOnly(
+            MongoClient client, String database, String expectedUser, SourceSignatureVerifier policy,
+            Clock clock, SourceOccurrenceCipher cipher, SourceSignatureVerifier.Context expectedContext) {
+        return new MongoSourceOccurrenceStore(client, database, expectedUser, policy, clock, cipher,
+                Duration.ofDays(1), false).laterRiskAssessmentReadOnly(expectedContext);
+    }
+
     public Result resume(TransactionEnrichedEvent input, String runId) {
         return transaction(session -> {
             SourceLineage authorization = lineage.enriched(session, input);
@@ -136,6 +171,11 @@ public final class MongoSourceOccurrenceStore {
     }
 
     public Result prepare(TransactionEnrichedEvent input, String runId, TransactionScoredEvent candidate) {
+        return prepare(input, runId, candidate, null);
+    }
+
+    /** Stores exact private baseline facts atomically with the immutable initial scored occurrence. */
+    public Result prepare(TransactionEnrichedEvent input, String runId, TransactionScoredEvent candidate, byte[] baselinePayload) {
         return transaction(session -> {
             SourceLineage source = lineage.enriched(session, input);
             if (source.state() != SourceLineage.State.VERIFIED) { return authorizationFailure(source); }
@@ -155,12 +195,20 @@ public final class MongoSourceOccurrenceStore {
                     .append("enrichedCommitment", source.eventCommitment()).append("runId", runId).append("eventId", candidate.eventId())
                     .append("eventCreatedAt", candidate.createdAt().toString()).append("fingerprint", SourceScoredOccurrence.fingerprint(candidate))
                     .append("createdAt", Date.from(now)).append("expiresAt", Date.from(expiry)).append("state", "PENDING").append("attempts", 0)
-                    .append("recoveryEpoch", 0).append("nextAttemptAt", Date.from(now));
+                    .append("recoveryEpoch", 0).append("nextAttemptAt", Date.from(now))
+                    .append("postPublicationState", INITIAL_RUN.equals(runId) && candidate.engineIntelligence() != null
+                            ? "WAITING_PUBLICATION" : "NOT_APPLICABLE")
+                    .append("postPublicationAttempts", 0)
+                    .append("postPublicationNextAttemptAt", Date.from(now));
+            if (INITIAL_RUN.equals(runId) && candidate.engineIntelligence() != null) {
+                row.append("postPublicationDeadline", Date.from(expiry));
+            }
             // The encrypted transport snapshot must survive the actual serializer/deserializer without changing occurrence identity.
             byte[] bytes = SourceScoredOccurrence.bytes(JSON, candidate);
             var decoded = new JacksonKafkaDeserializer<>(TransactionScoredEvent.class).deserialize("private-scored-outbox", bytes);
             if (!row.getString("fingerprint").equals(SourceScoredOccurrence.fingerprint(decoded))) { return result(Status.CONFLICT); }
             cipher.encrypt(row, bytes);
+            if (baselinePayload != null) { cipher.encryptBaseline(row, baselinePayload); }
             Document collision = db.getCollection(OCCURRENCES).find(session,
                     and(eq("eventId", candidate.eventId()), eq("eventCreatedAt", candidate.createdAt().toString()))).first();
             if (collision != null) {
@@ -251,7 +299,118 @@ public final class MongoSourceOccurrenceStore {
                     || !claimId.equals(row.getString("leaseId"))) { return result(Status.UNAVAILABLE); }
             if (db.getCollection(OCCURRENCES).updateOne(session, and(eq("_id", id), eq("state", "PUBLISHING"), eq("leaseId", claimId)),
                     combine(set("state", "PUBLISHED"), unset("leaseId"), unset("leaseUntil"), unset("lastAttemptCode"))).getModifiedCount() != 1) { throw invalid(); }
+            db.getCollection(OCCURRENCES).updateOne(session,
+                    and(eq("_id", id), eq("postPublicationState", "WAITING_PUBLICATION")), set("postPublicationState", "PENDING"));
             return new Result(Status.PUBLISHED, id, restored.event);
+        });
+    }
+
+    /** Returns bounded IDs for work that was made eligible only by durable PUBLISHED confirmation. */
+    public List<String> pendingPostPublicationHandoffs(int limit) {
+        bounded(limit);
+        Date now = Date.from(clock.instant());
+        return db.getCollection(OCCURRENCES).find(and(eq("state", "PUBLISHED"), eq("runId", INITIAL_RUN),
+                        gt("expiresAt", now), gt("postPublicationDeadline", now), lt("postPublicationAttempts", 8),
+                        or(and(eq("postPublicationState", "PENDING"),
+                                        or(lte("postPublicationNextAttemptAt", now), exists("postPublicationNextAttemptAt", false))),
+                                and(eq("postPublicationState", "LEASED"), lte("postPublicationLeaseUntil", now)))))
+                .sort(new Document("postPublicationNextAttemptAt", 1)).limit(limit)
+                .map(row -> row.getString("_id")).into(new ArrayList<>());
+    }
+
+    /** Claims only an exact, durable initial occurrence and rechecks its current signed source authority. */
+    public PostPublicationHandoffClaim claimPostPublicationHandoff(String id) {
+        if (id == null) { return null; }
+        return transactionValue(session -> {
+            Document row = db.getCollection(OCCURRENCES).find(session, eq("_id", id)).first();
+            if (row == null || !"PUBLISHED".equals(row.getString("state")) || !INITIAL_RUN.equals(row.getString("runId"))) { return null; }
+            Instant now = clock.instant();
+            Date nowDate = Date.from(now);
+            Date deadline = row.getDate("postPublicationDeadline");
+            Date expiresAt = row.getDate("expiresAt");
+            Date nextAttemptAt = row.getDate("postPublicationNextAttemptAt");
+            String state = row.getString("postPublicationState");
+            Date oldLeaseUntil = row.getDate("postPublicationLeaseUntil");
+            if (deadline == null || !deadline.toInstant().isAfter(now) || expiresAt == null || !expiresAt.toInstant().isAfter(now)
+                    || row.getInteger("postPublicationAttempts", 0) >= 8
+                    || "PENDING".equals(state) && nextAttemptAt != null && nextAttemptAt.toInstant().isAfter(now)
+                    || "LEASED".equals(state) && (oldLeaseUntil == null || oldLeaseUntil.toInstant().isAfter(now))
+                    || !"PENDING".equals(state) && !"LEASED".equals(state)) { return null; }
+            Result restored = restore(session, row, row.getString("receiptId"), row.getString("enrichedCommitment"));
+            if (restored.status() != Status.PUBLISHED || restored.event() == null) { return null; }
+            SourceLineage authorization = lineage.recoverEnriched(row.getString("receiptId"), row.getString("enrichedCommitment"));
+            if (authorization.state() != SourceLineage.State.VERIFIED || !authorization.receiptId().equals(row.getString("receiptId"))) {
+                return null;
+            }
+            String leaseId = java.util.UUID.randomUUID().toString();
+            var stateFilter = "PENDING".equals(state)
+                    ? and(eq("postPublicationState", "PENDING"), or(lte("postPublicationNextAttemptAt", nowDate), exists("postPublicationNextAttemptAt", false)))
+                    : and(eq("postPublicationState", "LEASED"), eq("postPublicationLeaseId", row.getString("postPublicationLeaseId")),
+                            lte("postPublicationLeaseUntil", nowDate));
+            var claimed = db.getCollection(OCCURRENCES).updateOne(session,
+                    and(eq("_id", id), eq("state", "PUBLISHED"), stateFilter,
+                            lt("postPublicationAttempts", 8), gt("postPublicationDeadline", nowDate), gt("expiresAt", nowDate)),
+                    combine(set("postPublicationState", "LEASED"), inc("postPublicationAttempts", 1),
+                            set("postPublicationLeaseId", leaseId), set("postPublicationLeaseUntil", Date.from(now.plusSeconds(30)))));
+            if (claimed.getModifiedCount() != 1) { return null; }
+            return new PostPublicationHandoffClaim(id, leaseId, authorization,
+                    new SourceOccurrenceAccess.Reference(restored.event().eventId(), restored.event().createdAt(), row.getString("fingerprint")),
+                    restored.event(), deadline.toInstant());
+        }, null);
+    }
+
+    /** Reconciles an exact owner response; replays with the same digest remain idempotent. */
+    public boolean completePostPublicationHandoff(String id, String leaseId, String requestDigest) {
+        if (id == null || leaseId == null || requestDigest == null || !requestDigest.matches("[0-9a-f]{64}")) { return false; }
+        return transactionValue(session -> {
+            Document row = db.getCollection(OCCURRENCES).find(session, eq("_id", id)).first();
+            if (row == null) { return false; }
+            if ("COMPLETE".equals(row.getString("postPublicationState"))) {
+                return requestDigest.equals(row.getString("postPublicationRequestDigest"));
+            }
+            if (!"LEASED".equals(row.getString("postPublicationState")) || !leaseId.equals(row.getString("postPublicationLeaseId"))) {
+                return false;
+            }
+            var updated = db.getCollection(OCCURRENCES).updateOne(session,
+                    and(eq("_id", id), eq("state", "PUBLISHED"), eq("postPublicationState", "LEASED"),
+                            eq("postPublicationLeaseId", leaseId), gt("postPublicationLeaseUntil", Date.from(clock.instant())),
+                            gt("postPublicationDeadline", Date.from(clock.instant()))),
+                    combine(set("postPublicationState", "COMPLETE"), set("postPublicationRequestDigest", requestDigest),
+                            unset("postPublicationLeaseId"), unset("postPublicationLeaseUntil")));
+            return updated.getModifiedCount() == 1;
+        }, false);
+    }
+
+    /** Retries transient owner lag with a finite lease, deadline, backoff and attempt limit. */
+    public void retryPostPublicationHandoff(String id, String leaseId, String safeCode) {
+        if (!Set.of("OWNER_HANDOFF_UNAVAILABLE", "OWNER_HANDOFF_PENDING").contains(safeCode)) { throw invalid(); }
+        transaction(session -> {
+            Document row = db.getCollection(OCCURRENCES).find(session, eq("_id", id)).first();
+            if (row == null || !"LEASED".equals(row.getString("postPublicationState"))
+                    || !Objects.equals(leaseId, row.getString("postPublicationLeaseId"))) { return null; }
+            Instant now = clock.instant();
+            int attempts = row.getInteger("postPublicationAttempts", 0);
+            Date deadline = row.getDate("postPublicationDeadline");
+            boolean exhausted = attempts >= 8 || deadline == null || !deadline.toInstant().isAfter(now);
+            long delay = Math.min(60, 2L << Math.min(5, Math.max(0, attempts - 1)));
+            var updates = exhausted
+                    ? combine(set("postPublicationState", "EXHAUSTED"), unset("postPublicationLeaseId"), unset("postPublicationLeaseUntil"))
+                    : combine(set("postPublicationState", "PENDING"), set("postPublicationNextAttemptAt", Date.from(now.plusSeconds(delay))),
+                            unset("postPublicationLeaseId"), unset("postPublicationLeaseUntil"));
+            db.getCollection(OCCURRENCES).updateOne(session,
+                    and(eq("_id", id), eq("postPublicationState", "LEASED"), eq("postPublicationLeaseId", leaseId)), updates);
+            return null;
+        });
+    }
+
+    /** Caller or exact occurrence conflicts are terminal and cannot be retried under a changed binding. */
+    public void denyPostPublicationHandoff(String id, String leaseId, boolean conflict) {
+        transaction(session -> {
+            db.getCollection(OCCURRENCES).updateOne(session,
+                    and(eq("_id", id), eq("postPublicationState", "LEASED"), eq("postPublicationLeaseId", leaseId)),
+                    combine(set("postPublicationState", conflict ? "CONFLICT" : "DENIED"),
+                            unset("postPublicationLeaseId"), unset("postPublicationLeaseUntil")));
+            return null;
         });
     }
 
@@ -346,6 +505,139 @@ public final class MongoSourceOccurrenceStore {
         };
     }
 
+    /** Creates a read surface that rechecks signed lineage and exact occurrence identity on each access. */
+    public SourceLaterRiskAssessmentAccess laterRiskAssessmentReadOnly(SourceSignatureVerifier.Context expectedContext) {
+        Objects.requireNonNull(expectedContext, "SOURCE_LATER_RISK_CONTEXT_REQUIRED");
+        return (authorization, occurrence) -> {
+            if (authorization == null || authorization.state() != SourceLineage.State.VERIFIED || occurrence == null
+                    || !expectedContext.purpose().equals(authorization.source().purpose())
+                    || !expectedContext.audience().equals(authorization.source().audience())) {
+                return SourceLaterRiskAssessmentAccess.Resolution.unavailable();
+            }
+            return transactionValue(session -> {
+                SourceLineage current = lineage.recoverEnriched(session, authorization.receiptId(), authorization.eventCommitment());
+                if (current.state() == SourceLineage.State.CONFLICT) {
+                    return new SourceLaterRiskAssessmentAccess.Resolution(SourceLaterRiskAssessmentAccess.State.CONFLICT, null);
+                }
+                if (current.state() != SourceLineage.State.VERIFIED || !current.source().equals(authorization.source())
+                        || !current.eventCommitment().equals(authorization.eventCommitment())) {
+                    return SourceLaterRiskAssessmentAccess.Resolution.unavailable();
+                }
+                Document row = db.getCollection(OCCURRENCES).find(session,
+                        eq("_id", runKey(current.receiptId(), INITIAL_RUN))).first();
+                if (row == null) { return SourceLaterRiskAssessmentAccess.Resolution.pending(); }
+                if (!matchesOccurrence(row, current, occurrence) || !INITIAL_RUN.equals(row.getString("runId"))) {
+                    return new SourceLaterRiskAssessmentAccess.Resolution(SourceLaterRiskAssessmentAccess.State.CONFLICT, null);
+                }
+                if (!"PUBLISHED".equals(row.getString("state"))) { return SourceLaterRiskAssessmentAccess.Resolution.pending(); }
+                if (!"COMPLETE".equals(row.getString("postPublicationState"))) {
+                    return SourceLaterRiskAssessmentAccess.Resolution.pending();
+                }
+                Date expiry = row.getDate("expiresAt");
+                if (expiry == null || !expiry.toInstant().isAfter(clock.instant())
+                        || "EXPIRED".equals(row.getString("laterAssessmentState"))) {
+                    return new SourceLaterRiskAssessmentAccess.Resolution(SourceLaterRiskAssessmentAccess.State.EXPIRED, null);
+                }
+                if (!"COMMITTED".equals(row.getString("laterAssessmentState"))) {
+                    return SourceLaterRiskAssessmentAccess.Resolution.pending();
+                }
+                Result restored = restore(session, row, current.receiptId(), current.eventCommitment());
+                if (restored.status() != Status.PUBLISHED || restored.event() == null) {
+                    return SourceLaterRiskAssessmentAccess.Resolution.unavailable();
+                }
+                LaterRiskAssessment assessment = LaterRiskAssessmentJson.decode(cipher.decryptLaterAssessment(row));
+                if (!assessmentMatchesRow(assessment, current, row)) {
+                    return new SourceLaterRiskAssessmentAccess.Resolution(SourceLaterRiskAssessmentAccess.State.CONFLICT, null);
+                }
+                return SourceLaterRiskAssessmentAccess.Resolution.of(assessment);
+            }, SourceLaterRiskAssessmentAccess.Resolution.unavailable());
+        };
+    }
+
+    /** Atomically commits one exact terminal assessment; same-content retries replay and changed content conflicts. */
+    public LaterAssessmentWriteResult recordLaterRiskAssessment(
+            TransactionEnrichedEvent input,
+            SourceOccurrenceAccess.Reference occurrence,
+            LaterRiskAssessment assessment
+    ) {
+        if (input == null || occurrence == null || assessment == null) {
+            return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.DENIED, null);
+        }
+        return transactionValue(session -> {
+            SourceLineage authorization = lineage.enriched(session, input);
+            if (authorization.state() != SourceLineage.State.VERIFIED) {
+                return new LaterAssessmentWriteResult(authorization.state() == SourceLineage.State.CONFLICT
+                        ? LaterAssessmentWriteStatus.CONFLICT : LaterAssessmentWriteStatus.DENIED, null);
+            }
+            Document row = db.getCollection(OCCURRENCES).find(session,
+                    eq("_id", runKey(authorization.receiptId(), INITIAL_RUN))).first();
+            if (row == null) { return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.UNAVAILABLE, null); }
+            if (!"PUBLISHED".equals(row.getString("state")) || !"COMPLETE".equals(row.getString("postPublicationState"))
+                    || !matchesOccurrence(row, authorization, occurrence)
+                    || !assessmentMatchesRow(assessment, authorization, row)
+                    || assessment.assessedAt().isAfter(clock.instant())) {
+                return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.CONFLICT, null);
+            }
+            Date expiry = row.getDate("expiresAt");
+            if (expiry == null || !expiry.toInstant().isAfter(clock.instant())) {
+                return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.EXPIRED, null);
+            }
+
+            byte[] payload = LaterRiskAssessmentJson.encode(assessment);
+            String commitment = LaterRiskAssessmentJson.commitment(payload);
+            String state = row.getString("laterAssessmentState");
+            String existingCommitment = row.getString("laterAssessmentCommitment");
+            var decision = LaterAssessmentPersistenceDecision.evaluate(state, existingCommitment, commitment,
+                    expiry.toInstant(), clock.instant());
+            if (decision == LaterAssessmentPersistenceDecision.Outcome.EXPIRED) {
+                return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.EXPIRED, null);
+            }
+            if (decision == LaterAssessmentPersistenceDecision.Outcome.CONFLICT) {
+                return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.CONFLICT, null);
+            }
+            if (decision == LaterAssessmentPersistenceDecision.Outcome.REPLAY) {
+                if (row.get("laterAssessmentCiphertext") == null) {
+                    return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.CONFLICT, null);
+                }
+                byte[] existingPayload = cipher.decryptLaterAssessment(row);
+                if (!commitment.equals(LaterRiskAssessmentJson.commitment(existingPayload))) {
+                    return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.CONFLICT, null);
+                }
+                return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.REPLAY, commitment);
+            }
+
+            Document encrypted = new Document(row);
+            cipher.encryptLaterAssessment(encrypted, payload);
+            var update = db.getCollection(OCCURRENCES).updateOne(session,
+                    and(eq("_id", row.getString("_id")), eq("state", "PUBLISHED"), eq("postPublicationState", "COMPLETE"),
+                            eq("postPublicationRequestDigest", assessment.postPublicationHandoffDigest()),
+                            gt("expiresAt", Date.from(clock.instant())),
+                            exists("laterAssessmentCommitment", false), exists("laterAssessmentState", false)),
+                    combine(set("laterAssessmentState", "COMMITTED"),
+                            set("laterAssessmentCommitment", encrypted.getString("laterAssessmentCommitment")),
+                            set("laterAssessmentKeyId", encrypted.getString("laterAssessmentKeyId")),
+                            set("laterAssessmentNonce", encrypted.get("laterAssessmentNonce")),
+                            set("laterAssessmentCiphertext", encrypted.get("laterAssessmentCiphertext"))));
+            if (update.getModifiedCount() == 1) { return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.STORED, commitment); }
+            Document winner = db.getCollection(OCCURRENCES).find(session, eq("_id", row.getString("_id"))).first();
+            if (winner == null) {
+                return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.EXPIRED, null);
+            }
+            var winnerDecision = LaterAssessmentPersistenceDecision.evaluate(winner.getString("laterAssessmentState"),
+                    winner.getString("laterAssessmentCommitment"), commitment,
+                    winner.getDate("expiresAt") == null ? null : winner.getDate("expiresAt").toInstant(), clock.instant());
+            if (winnerDecision != LaterAssessmentPersistenceDecision.Outcome.REPLAY
+                    || winner.get("laterAssessmentCiphertext") == null) {
+                return new LaterAssessmentWriteResult(winnerDecision == LaterAssessmentPersistenceDecision.Outcome.EXPIRED
+                        ? LaterAssessmentWriteStatus.EXPIRED : LaterAssessmentWriteStatus.CONFLICT, null);
+            }
+            byte[] winnerPayload = cipher.decryptLaterAssessment(winner);
+            return commitment.equals(LaterRiskAssessmentJson.commitment(winnerPayload))
+                    ? new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.REPLAY, commitment)
+                    : new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.CONFLICT, null);
+        }, new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.UNAVAILABLE, null));
+    }
+
     private Lookup lookup(SourceOccurrenceAccess.Reference occurrence, SourceLineage authorization) {
         return lookup(occurrence, authorization, null);
     }
@@ -387,7 +679,9 @@ public final class MongoSourceOccurrenceStore {
                 return absent();
             }
             return new Lookup(SourceLineage.State.VERIFIED, new SourceScoredOccurrence(current.source(), current.receiptId(),
-                    current.eventCommitment(), occurrence.eventId(), occurrence.createdAt(), row.getString("fingerprint"), row.getString("runId")));
+                    current.eventCommitment(), occurrence.eventId(), occurrence.createdAt(), row.getString("fingerprint"), row.getString("runId"),
+                    result.event == null ? SourceScoredOccurrence.engineIdentityCommitment(java.util.List.of())
+                            : SourceScoredOccurrence.engineIdentityCommitment(result.event)));
         } catch (RuntimeException unavailable) {
             if (budget != null && (budget.expired() || MongoOperationBudget.isDeadlineFailure(unavailable))) {
                 throw unavailable;
@@ -444,10 +738,44 @@ public final class MongoSourceOccurrenceStore {
                 .limit(limit).into(new ArrayList<>());
         int count = 0;
         for (Document row : rows) {
-            count += (int) db.getCollection(OCCURRENCES).updateOne(and(eq("_id", row.getString("_id")), lte("expiresAt", Date.from(clock.instant()))),
-                    combine(set("state", "EXPIRED"), unset("ciphertext"), unset("nonce"), unset("keyId"))).getModifiedCount();
+            var updates = combine(set("state", "EXPIRED"), unset("ciphertext"), unset("nonce"), unset("keyId"),
+                    unset("baselineCiphertext"), unset("baselineNonce"), unset("baselineKeyId"), unset("baselineCommitment"),
+                    unset("laterAssessmentCiphertext"), unset("laterAssessmentNonce"), unset("laterAssessmentKeyId"));
+            if (row.getString("laterAssessmentCommitment") != null) { updates = combine(updates, set("laterAssessmentState", "EXPIRED")); }
+            count += (int) db.getCollection(OCCURRENCES).updateOne(
+                    and(eq("_id", row.getString("_id")), lte("expiresAt", Date.from(clock.instant()))), updates).getModifiedCount();
         }
         return count;
+    }
+
+    /** Scoring-private read; only the exact retained initial occurrence after durable broker confirmation is eligible. */
+    @Override
+    public Optional<SourceBaselineEvaluationAccess.Snapshot> find(TransactionEnrichedEvent input,
+                                                                  SourceOccurrenceAccess.Reference occurrence) {
+        if (input == null || occurrence == null) { return Optional.empty(); }
+        return transactionValue(session -> {
+            SourceLineage authorization = lineage.enriched(session, input);
+            if (authorization.state() != SourceLineage.State.VERIFIED) { return Optional.empty(); }
+            Document row = db.getCollection(OCCURRENCES).find(session, eq("_id", runKey(authorization.receiptId(), INITIAL_RUN))).first();
+            if (row == null || !"PUBLISHED".equals(row.getString("state")) || !INITIAL_RUN.equals(row.getString("runId"))
+                    || !authorization.receiptId().equals(row.getString("receiptId"))
+                    || !authorization.eventCommitment().equals(row.getString("enrichedCommitment"))
+                    || !occurrence.eventId().equals(row.getString("eventId"))
+                    || !occurrence.createdAt().toString().equals(row.getString("eventCreatedAt"))
+                    || !occurrence.fingerprint().equals(row.getString("fingerprint"))
+                    || row.getString("baselineCommitment") == null || row.get("baselineCiphertext") == null) {
+                return Optional.empty();
+            }
+            Result restored = restore(session, row, authorization.receiptId(), authorization.eventCommitment());
+            if (restored.status() != Status.PUBLISHED || restored.event() == null
+                    || !occurrence.eventId().equals(restored.event().eventId())
+                    || !occurrence.createdAt().equals(restored.event().createdAt())
+                    || !occurrence.fingerprint().equals(SourceScoredOccurrence.fingerprint(restored.event()))) {
+                return Optional.empty();
+            }
+            byte[] payload = cipher.decryptBaseline(row);
+            return Optional.of(new SourceBaselineEvaluationAccess.Snapshot(row.getString("baselineCommitment"), payload));
+        }, Optional.empty());
     }
 
     private Result restore(Document row, String authorizedReceipt) {
@@ -500,11 +828,14 @@ public final class MongoSourceOccurrenceStore {
                 && Objects.equals(a.featureSnapshot(), b.featureSnapshot());
     }
     private Result transaction(Function<ClientSession, Result> operation) {
+        return transactionValue(operation, result(Status.UNAVAILABLE));
+    }
+    private <T> T transactionValue(Function<ClientSession, T> operation, T unavailableResult) {
         for (int attempt = 0; attempt < 3; attempt++) {
             try (ClientSession session = client.startSession()) {
                 session.startTransaction(TX);
                 try {
-                    Result result = operation.apply(session);
+                    T result = operation.apply(session);
                     for (int commit = 0; ; commit++) {
                         try { session.commitTransaction(); return result; }
                         catch (MongoException failure) {
@@ -513,20 +844,43 @@ public final class MongoSourceOccurrenceStore {
                     }
                 } catch (RuntimeException failure) {
                     if (failure instanceof MongoException mongo && mongo.hasErrorLabel(MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL)) {
-                        return result(Status.UNAVAILABLE);
+                        return unavailableResult;
                     }
                     try { if (session.hasActiveTransaction()) { session.abortTransaction(); } } catch (RuntimeException ignored) { }
                     if (failure instanceof MongoException mongo && (mongo.getCode() == 11000
                             || mongo.hasErrorLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL)) && attempt < 2) { continue; }
-                    return result(Status.UNAVAILABLE);
+                    return unavailableResult;
                 }
-            } catch (RuntimeException unavailable) { return result(Status.UNAVAILABLE); }
+            } catch (RuntimeException unavailable) { return unavailableResult; }
         }
-        return result(Status.UNAVAILABLE);
+        return unavailableResult;
     }
     private static String runKey(String receipt, String run) { SourceScope.requireReference(run); return SourceReceiptIdentity.digest("source-scored-run/v1", receipt, run); }
     private static Result result(Status state) { return new Result(state, null, null); }
     private static Lookup absent() { return new Lookup(SourceLineage.State.UNAVAILABLE, null); }
+    private static boolean matchesOccurrence(Document row, SourceLineage authorization,
+                                             SourceOccurrenceAccess.Reference occurrence) {
+        return authorization.receiptId().equals(row.getString("receiptId"))
+                && authorization.eventCommitment().equals(row.getString("enrichedCommitment"))
+                && occurrence.eventId().equals(row.getString("eventId"))
+                && occurrence.createdAt().toString().equals(row.getString("eventCreatedAt"))
+                && occurrence.fingerprint().equals(row.getString("fingerprint"));
+    }
+    private static boolean assessmentMatchesRow(LaterRiskAssessment assessment, SourceLineage authorization, Document row) {
+        String baselineCommitment = row.getString("baselineCommitment");
+        return assessment.receiptId().equals(row.getString("receiptId"))
+                && assessment.receiptId().equals(authorization.receiptId())
+                && assessment.enrichedCommitment().equals(row.getString("enrichedCommitment"))
+                && assessment.enrichedCommitment().equals(authorization.eventCommitment())
+                && assessment.sourceScopeCommitment().equals(SourceReceiptIdentity.identity(authorization.source()))
+                && INITIAL_RUN.equals(assessment.runId()) && INITIAL_RUN.equals(row.getString("runId"))
+                && assessment.scoredEventId().equals(row.getString("eventId"))
+                && assessment.scoredCreatedAt().toString().equals(row.getString("eventCreatedAt"))
+                && assessment.scoredFingerprint().equals(row.getString("fingerprint"))
+                && assessment.postPublicationHandoffDigest().equals(row.getString("postPublicationRequestDigest"))
+                && assessment.baselineAvailable() == (baselineCommitment != null)
+                && Objects.equals(assessment.baselineCommitment(), baselineCommitment);
+    }
     private static void bounded(int limit) { if (limit < 1 || limit > 100) { throw new IllegalArgumentException("SOURCE_OCCURRENCE_LIMIT_INVALID"); } }
     private static IllegalStateException invalid() { return new IllegalStateException("SOURCE_OCCURRENCE_WRITE_UNRESOLVED"); }
 }

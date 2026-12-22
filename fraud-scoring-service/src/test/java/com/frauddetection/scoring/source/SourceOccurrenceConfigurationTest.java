@@ -18,6 +18,12 @@ class SourceOccurrenceConfigurationTest {
             assertThat(context.getBean(SourceOccurrenceProperties.class).encryptionKeys()).isEmpty();
         });
     }
+    @Test void postPublicationOwnerClientIsAbsentUnlessExplicitlyEnabled() {
+        new ApplicationContextRunner().withUserConfiguration(PostPublicationOwnerHandoffClientConfiguration.class).run(context -> {
+            assertThat(context).hasNotFailed().doesNotHaveBean(PostPublicationOwnerHandoffClient.class);
+            assertThat(context.getBean(PostPublicationOwnerHandoffClientProperties.class).enabled()).isFalse();
+        });
+    }
     @Test void enablingRequiresExplicitStorageKeyAndRetention() {
         new ApplicationContextRunner().withUserConfiguration(SourceOccurrenceConfiguration.class)
                 .withPropertyValues("fraud.source-occurrences.enabled=true").run(context -> assertThat(context).hasFailed());

@@ -2,7 +2,6 @@ package com.frauddetection.scoring.service;
 
 import com.frauddetection.common.events.contract.TransactionEnrichedEvent;
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
-import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissionReason;
 import com.frauddetection.common.testsupport.fixture.TransactionFixtures;
@@ -86,6 +85,37 @@ class ProducerEngineIntelligenceEnabledInvocationCountTest {
     }
 
     @Test
+    void repeatedDiagnosticEvaluationReusesTheSameTerminalInvocationResults() {
+        TransactionEnrichedEvent input = TransactionFixtures.enrichedTransaction().build();
+        ScoringProperties properties = new ScoringProperties(0.75d, 0.90d, ScoringMode.RULE_BASED);
+        ScoringMetrics metrics = new ScoringMetrics(new SimpleMeterRegistry());
+        RuleBasedFraudScoringEngine rules = spy(new RuleBasedFraudScoringEngine(properties));
+        AtomicInteger mlProviderCalls = new AtomicInteger();
+        MlFraudScoringEngine ml = new MlFraudScoringEngine(request -> {
+            mlProviderCalls.incrementAndGet();
+            return modelOutput(false);
+        }, metrics);
+        FraudScoringRequest request = FraudScoringRequest.from(input);
+        CompositeFraudScoringEngine baseline = new CompositeFraudScoringEngine(rules, ml, properties, metrics);
+        baseline.score(request);
+
+        var context = new ScoringContextFactory().from(request, ScoringMode.RULE_BASED, Instant.now());
+        RuleBasedSignalEngine rulesAdapter = new RuleBasedSignalEngine(new FeatureSnapshotReaderFactory(), rules);
+        PythonMlSignalEngine mlAdapter = new PythonMlSignalEngine(ml);
+        try (FraudScoringOrchestrator orchestrator = new FraudScoringOrchestrator(
+                new FraudSignalEngineRegistry(List.of(rulesAdapter, mlAdapter)))) {
+            var first = orchestrator.evaluate(context);
+            var second = orchestrator.evaluate(context);
+
+            assertThat(first.engineResults()).hasSize(2);
+            assertThat(second.engineResults()).hasSize(2);
+        }
+
+        verify(rules, times(1)).scoreValidated(any());
+        assertThat(mlProviderCalls).hasValue(1);
+    }
+
+    @Test
     void disabledDiagnosticsDoNotInvokeDiagnosticOnlyMlProvider() {
         TransactionScoredEvent event = assertModePreservesBaselineAndReusesResults(ScoringMode.RULE_BASED, false, true);
 
@@ -94,47 +124,37 @@ class ProducerEngineIntelligenceEnabledInvocationCountTest {
     }
 
     @Test
-    void occurrenceResultCannotBeReboundToAnotherRun() {
+    void occurrenceResultCannotBeReusedAcrossAnotherRun() {
         TransactionEnrichedEvent input = TransactionFixtures.enrichedTransaction().build();
         FraudScoringRequest initial = FraudScoringRequest.from(input);
         ScoringProperties properties = new ScoringProperties(0.75d, 0.90d, ScoringMode.RULE_BASED);
-        FraudScoreResult result = new RuleBasedFraudScoringEngine(properties).score(initial);
-        initial.occurrenceResults().record(
-                FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
+        RuleBasedFraudScoringEngine engine = new RuleBasedFraudScoringEngine(properties);
+        FraudScoreResult result = initial.scoreRules(
+                engine,
                 ScoringMode.RULE_BASED,
-                OccurrenceScoringResultReuse.Purpose.RULES_PRIMARY,
-                result
+                OccurrenceScoringResultReuse.Purpose.RULES_PRIMARY
         );
 
         var initialContext = new ScoringContextFactory().from(initial, ScoringMode.RULE_BASED, Instant.now());
-        var initialReuse = initialContext.occurrenceResults().reusableForDiagnostic(
-                FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
-                ScoringMode.RULE_BASED,
-                input,
-                initial.featureSnapshot(),
-                initial.sourceLineage(),
-                "initial"
-        );
+        var initialReuse = initialContext.occurrenceResults().reusableRulesForDiagnostic(initialContext, engine);
         FraudScoringRequest rescore = FraudScoringRequest.from(input, initial.sourceLineage(), "rescore:run-2");
         var rescoreContext = new ScoringContextFactory().from(rescore, ScoringMode.RULE_BASED, Instant.now());
 
         assertThat(initialReuse).isPresent();
         assertThat(initialReuse.orElseThrow()).isSameAs(result);
-        assertThat(rescoreContext.occurrenceResults().reusableForDiagnostic(
-                FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
-                ScoringMode.RULE_BASED,
-                input,
-                rescore.featureSnapshot(),
-                rescore.sourceLineage(),
-                rescore.runId()
+        assertThat(initialContext.occurrenceResults().reusableRulesForDiagnostic(
+                new ScoringContextFactory().from(initial, ScoringMode.COMPARE, Instant.now()), engine
         )).isEmpty();
-        assertThatThrownBy(() -> new FraudScoringRequest(
-                input,
-                initial.featureSnapshot(),
-                initial.sourceLineage(),
-                "rescore:run-2",
-                initial.occurrenceResults()
-        )).hasMessage("SCORING_RESULT_REUSE_BINDING_MISMATCH");
+        RuleBasedFraudScoringEngine differentEngine = new RuleBasedFraudScoringEngine(properties);
+        assertThat(initialContext.occurrenceResults().reusableRulesForDiagnostic(initialContext, differentEngine)).isEmpty();
+        assertThatThrownBy(() -> initial.scoreRules(
+                engine,
+                ScoringMode.RULE_BASED,
+                OccurrenceScoringResultReuse.Purpose.RULES_SHADOW
+        )).hasMessage("SCORING_RESULT_REUSE_RULES_PURPOSE_MISMATCH");
+        assertThat(rescoreContext.occurrenceResults().reusableRulesForDiagnostic(rescoreContext, engine)).isEmpty();
+        assertThatThrownBy(() -> FraudScoringRequest.from(input, initial.sourceLineage(), "rescore:bad id"))
+                .hasMessage("SOURCE_OCCURRENCE_RUN_ID_INVALID");
     }
 
     private TransactionScoredEvent assertModePreservesBaselineAndReusesResults(

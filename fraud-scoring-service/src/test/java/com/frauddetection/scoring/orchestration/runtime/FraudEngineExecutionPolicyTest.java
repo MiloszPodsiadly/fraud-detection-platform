@@ -83,6 +83,30 @@ class FraudEngineExecutionPolicyTest {
     }
 
     @Test
+    void orchestratorPolicyRequiresBoundedPositiveOverallDeadline() {
+        assertThatThrownBy(() -> new FraudScoringOrchestratorExecutionPolicy(defaultEntries(), null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("overallDeadline is required");
+        assertThatThrownBy(() -> new FraudScoringOrchestratorExecutionPolicy(defaultEntries(), Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("overallDeadline must be positive");
+        assertThatThrownBy(() -> new FraudScoringOrchestratorExecutionPolicy(defaultEntries(), Duration.ofSeconds(11)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("overallDeadline exceeds bounded maximum");
+    }
+
+    @Test
+    void remainingOverallBudgetNeverResetsAndFailsClosedOnBackwardTicker() {
+        FraudScoringOrchestratorExecutionPolicy policy =
+                new FraudScoringOrchestratorExecutionPolicy(defaultEntries(), Duration.ofMillis(60));
+
+        assertThat(policy.remainingOverallBudget(1_000L, 1_000L)).isEqualTo(Duration.ofMillis(60));
+        assertThat(policy.remainingOverallBudget(1_000L, 50_001_000L)).isEqualTo(Duration.ofMillis(10));
+        assertThat(policy.remainingOverallBudget(1_000L, 60_001_000L)).isZero();
+        assertThat(policy.remainingOverallBudget(1_000L, 999L)).isZero();
+    }
+
+    @Test
     void allFourCandidatePoliciesMustRemainOptional() {
         for (String engineId : FraudEngineIdentityContract.engineOrder().stream()
                 .filter(FraudEngineIdentityContract::isOptionalCandidateEngineId)

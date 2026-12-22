@@ -3,12 +3,16 @@ package com.frauddetection.scoring.source;
 import com.frauddetection.common.events.contract.TransactionEnrichedEvent;
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
 import com.frauddetection.common.events.source.MongoSourceOccurrenceStore;
+import com.frauddetection.common.events.source.SourceBaselineEvaluationAccess;
+import com.frauddetection.common.events.source.SourceOccurrenceAccess;
+import com.frauddetection.common.events.source.SourceScoredOccurrence;
 import com.frauddetection.scoring.messaging.TransactionScoredEventPublisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 import static com.frauddetection.common.events.source.MongoSourceOccurrenceStore.Status.*;
@@ -18,19 +22,46 @@ public final class SourceOccurrencePublisher {
     private static final Logger log = LoggerFactory.getLogger(SourceOccurrencePublisher.class);
     private final MongoSourceOccurrenceStore store;
     private final TransactionScoredEventPublisher kafka;
+    private final PostPublicationOwnerHandoffClient ownerHandoffClient;
     public SourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher kafka) {
+        this(store, kafka, null);
+    }
+    public SourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher kafka,
+                                     PostPublicationOwnerHandoffClient ownerHandoffClient) {
         this.store = Objects.requireNonNull(store); this.kafka = Objects.requireNonNull(kafka);
+        this.ownerHandoffClient = ownerHandoffClient;
     }
     public TransactionScoredEvent publish(TransactionEnrichedEvent input, String runId, Supplier<TransactionScoredEvent> compute) {
+        return publish(input, runId, compute, () -> null);
+    }
+    public TransactionScoredEvent publish(TransactionEnrichedEvent input, String runId, Supplier<TransactionScoredEvent> compute,
+                                         Supplier<byte[]> privateBaseline) {
+        Objects.requireNonNull(compute);
+        Objects.requireNonNull(privateBaseline);
         var existing = store.resume(input, runId);
-        if (existing.status() == ABSENT) { existing = store.prepare(input, runId, compute.get()); }
-        if (existing.status() == PUBLISHED) { return existing.event(); }
+        if (existing.status() == ABSENT) {
+            TransactionScoredEvent candidate = compute.get();
+            byte[] baseline = privateBaseline.get();
+            existing = baseline == null ? store.prepare(input, runId, candidate)
+                    : store.prepare(input, runId, candidate, baseline);
+        }
+        if (existing.status() == PUBLISHED) { dispatchPostPublicationHandoffs(1); return existing.event(); }
         if (existing.status() != PENDING) { throw unresolved(); }
         return deliver(existing.id());
     }
+
+    /** Scoring-private exact recovery seam for later assessment; owner read-only access never exposes this payload. */
+    public Optional<SourceBaselineEvaluationAccess.Snapshot> recoverPrivateBaseline(TransactionEnrichedEvent input,
+                                                                                    TransactionScoredEvent event) {
+        Objects.requireNonNull(input);
+        Objects.requireNonNull(event);
+        SourceOccurrenceAccess.Reference reference = new SourceOccurrenceAccess.Reference(event.eventId(), event.createdAt(),
+                SourceScoredOccurrence.fingerprint(event));
+        return store.find(input, reference);
+    }
     private TransactionScoredEvent deliver(String id) {
         var claim = store.claim(id);
-        if (claim.status() == PUBLISHED) { return claim.event(); }
+        if (claim.status() == PUBLISHED) { dispatchPostPublicationHandoffs(1); return claim.event(); }
         if (claim.status() != PUBLISHING) { throw unresolved(); }
         try { kafka.publish(claim.event()); }
         catch (RuntimeException unknownAck) {
@@ -39,6 +70,7 @@ public final class SourceOccurrencePublisher {
         }
         var confirmed = store.confirm(id, claim.event(), claim.claimId());
         if (confirmed.status() != PUBLISHED) { throw unresolved(); }
+        dispatchPostPublicationHandoffs(1);
         return confirmed.event();
     }
     public int recoverPending(int limit) {
@@ -59,8 +91,48 @@ public final class SourceOccurrencePublisher {
     }
     @Scheduled(fixedDelay = 30_000L, initialDelay = 30_000L)
     public void recover() {
-        try { recoverPending(25); store.compactExpired(25); }
+        try {
+            recoverPending(25);
+            dispatchPostPublicationHandoffs(25);
+            store.compactExpired(25);
+        }
         catch (RuntimeException unavailable) { log.warn("Source scored recovery unavailable."); }
+    }
+
+    private void dispatchPostPublicationHandoffs(int limit) {
+        if (ownerHandoffClient == null) { return; }
+        for (String id : store.pendingPostPublicationHandoffs(limit)) {
+            var claim = store.claimPostPublicationHandoff(id);
+            if (claim == null) { continue; }
+            try {
+                var request = PostPublicationOwnerHandoffRequest.from(claim.authorization(), claim.reference(),
+                        claim.event(), claim.deadline());
+                var response = ownerHandoffClient.submit(request);
+                if (response == null || !request.digest().equals(response.requestDigest())) {
+                    store.denyPostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), true);
+                    continue;
+                }
+                switch (response.status()) {
+                    case VERIFIED -> {
+                        if (response.verifiedAt().isAfter(claim.deadline()) || response.validUntil().isAfter(claim.deadline())
+                                || !response.validUntil().isAfter(response.verifiedAt())) {
+                            store.denyPostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), true);
+                        } else {
+                            store.completePostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), request.digest());
+                        }
+                    }
+                    case PENDING -> store.retryPostPublicationHandoff(
+                            claim.occurrenceId(), claim.leaseId(), "OWNER_HANDOFF_PENDING");
+                    case UNAVAILABLE -> store.retryPostPublicationHandoff(
+                            claim.occurrenceId(), claim.leaseId(), "OWNER_HANDOFF_UNAVAILABLE");
+                    case DENIED -> store.denyPostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), false);
+                    case CONFLICT -> store.denyPostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), true);
+                }
+            } catch (RuntimeException unavailable) {
+                try { store.retryPostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), "OWNER_HANDOFF_UNAVAILABLE"); }
+                catch (RuntimeException unresolved) { log.warn("Post-publication owner handoff remains unresolved."); }
+            }
+        }
     }
     private static IllegalStateException unresolved() { return new IllegalStateException("SOURCE_SCORED_PUBLICATION_UNRESOLVED"); }
 }

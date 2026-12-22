@@ -88,11 +88,12 @@ class FraudScoringOrchestratorRealAdapterCompositionTest {
     @Test
     void realRulesMlBoundaryAndVelocityComposeIntoCanonicalPublicEngineIntelligence() {
         RecordingMlClient mlClient = new RecordingMlClient(availableMlOutput());
-        ScoringContext context = velocityReadyContext();
+        ScoringContext contextWithVelocity = velocityReadyContext();
+        ScoringContext independentContextWithoutVelocity = velocityReadyContext();
         FraudScoringOrchestrationResult result = orchestrator(realRuleEngine(), realMlEngine(mlClient), realVelocityEngine())
-                .evaluate(context);
+                .evaluate(contextWithVelocity);
         FraudScoringOrchestrationResult withoutVelocity = orchestrator(realRuleEngine(), realMlEngine(new RecordingMlClient(availableMlOutput())))
-                .evaluate(context);
+                .evaluate(independentContextWithoutVelocity);
 
         assertThat(result.engineResults()).hasSize(3);
         assertThat(engineIds(result)).containsExactlyElementsOf(ACTIVE_RULES_ML_VELOCITY_ENGINE_IDS);
@@ -101,7 +102,7 @@ class FraudScoringOrchestratorRealAdapterCompositionTest {
         assertThat(result.engineResults()).extracting(FraudEngineResult::status)
                 .containsExactly(FraudEngineStatus.AVAILABLE, FraudEngineStatus.AVAILABLE, FraudEngineStatus.AVAILABLE);
         assertThat(result.engineResults()).allSatisfy(engineResult -> {
-            assertThat(engineResult.generatedAt()).isNotEqualTo(context.receivedAt());
+            assertThat(engineResult.generatedAt()).isNotEqualTo(contextWithVelocity.receivedAt());
             assertThat(engineResult.generatedAt()).isBeforeOrEqualTo(result.generatedAt());
             assertThat(engineResult.latencyMs()).isNotNull();
         });

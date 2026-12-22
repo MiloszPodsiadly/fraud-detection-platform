@@ -26,12 +26,12 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
 
-final class InternalServiceClientRequestFactory {
+public final class InternalServiceClientRequestFactory {
 
     private InternalServiceClientRequestFactory() {
     }
 
-    static ClientHttpRequestFactory create(
+    public static ClientHttpRequestFactory create(
             URI targetBaseUrl,
             Duration connectTimeout,
             Duration readTimeout,
