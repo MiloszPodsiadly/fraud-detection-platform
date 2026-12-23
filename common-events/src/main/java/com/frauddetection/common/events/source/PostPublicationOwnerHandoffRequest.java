@@ -1,8 +1,6 @@
-package com.frauddetection.enricher.ownerhandoff;
+package com.frauddetection.common.events.source;
 
-import com.frauddetection.common.events.source.SourceScoredOccurrence;
-import com.frauddetection.common.events.source.SourceOccurrenceAccess;
-import com.frauddetection.common.events.source.SourceScope;
+import com.frauddetection.common.events.contract.TransactionScoredEvent;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -15,7 +13,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 
-/** Private owner request; carries references and commitments only. */
+/** Bounded reference-only transport contract for the post-publication owner check. */
 public record PostPublicationOwnerHandoffRequest(
         String audience,
         String purpose,
@@ -38,8 +36,8 @@ public record PostPublicationOwnerHandoffRequest(
         List<SourceScoredOccurrence.EngineIdentity> engines,
         Instant deadline
 ) {
-    static final String AUDIENCE = "feature-enricher-service";
-    static final String PURPOSE = "INITIAL_POSTPUBLICATION_ENGINE_ASSESSMENT";
+    public static final String AUDIENCE = "feature-enricher-service";
+    public static final String PURPOSE = "INITIAL_POSTPUBLICATION_ENGINE_ASSESSMENT";
     private static final String VERSION = "fdp-postpublication-owner-handoff-v1";
 
     public PostPublicationOwnerHandoffRequest {
@@ -60,13 +58,32 @@ public record PostPublicationOwnerHandoffRequest(
         requireReference(scoredEventId);
         Objects.requireNonNull(scoredCreatedAt);
         requireHash(scoredFingerprint);
-        if (!"initial".equals(runId)) { throw new IllegalArgumentException("POSTPUBLICATION_INITIAL_RUN_REQUIRED"); }
+        if (!SourceOccurrenceRunId.isInitial(runId)) { throw new IllegalArgumentException("POSTPUBLICATION_INITIAL_RUN_REQUIRED"); }
         requireReference(runId);
         engines = List.copyOf(Objects.requireNonNull(engines));
         if (engines.isEmpty() || engines.size() > 16 || engines.stream().distinct().count() != engines.size()) {
             throw new IllegalArgumentException("POSTPUBLICATION_ENGINE_SCOPE_INVALID");
         }
         Objects.requireNonNull(deadline);
+    }
+
+    public static PostPublicationOwnerHandoffRequest from(
+            SourceLineage authorization,
+            SourceOccurrenceAccess.Reference reference,
+            TransactionScoredEvent event,
+            Instant deadline
+    ) {
+        Objects.requireNonNull(authorization);
+        if (authorization.state() != SourceLineage.State.VERIFIED || event == null || event.engineIntelligence() == null) {
+            throw new IllegalArgumentException("POSTPUBLICATION_OWNER_AUTHORITY_REQUIRED");
+        }
+        SourceScope scope = authorization.source();
+        List<SourceScoredOccurrence.EngineIdentity> engines = event.engineIntelligence().engines().stream()
+                .map(engine -> new SourceScoredOccurrence.EngineIdentity(engine.engineId(), engine.engineType())).toList();
+        return new PostPublicationOwnerHandoffRequest(AUDIENCE, PURPOSE, authorization.receiptId(), authorization.eventCommitment(),
+                scope.issuer(), scope.institution(), scope.source(), scope.sourceEpoch(), scope.sourceEventId(),
+                scope.signingKeyVersion(), scope.eventTime(), scope.purpose(), scope.audience(), scope.payloadCommitment(),
+                reference.eventId(), reference.createdAt(), reference.fingerprint(), SourceOccurrenceRunId.INITIAL_RUN, engines, deadline);
     }
 
     public String digest() {

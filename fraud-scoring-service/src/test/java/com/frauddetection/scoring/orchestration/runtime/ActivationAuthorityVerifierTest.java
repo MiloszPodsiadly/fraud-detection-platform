@@ -12,6 +12,8 @@ import com.frauddetection.common.events.source.SourceSignedInput;
 import com.frauddetection.common.events.source.SourceVerificationProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
@@ -31,10 +33,14 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.frauddetection.scoring.orchestration.runtime.ActivationAuthorityProof.EvidenceOrigin.LOCAL_SIMULATION_FIXTURE;
+import static com.frauddetection.scoring.orchestration.runtime.ActivationAuthorityProof.EvidenceOrigin.REAL_OWNER_EVIDENCE;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ActivationAuthorityVerifierTest {
     private static final Instant NOW = Instant.parse("2026-12-21T12:00:00Z");
+    private static final String SCORED_EVENT_ID = "scored-event-a";
+    private static final Instant SCORED_CREATED_AT = NOW.minusSeconds(30);
+    private static final String SCORED_FINGERPRINT = "d".repeat(64);
     private static final EngineActivationPlan.Scope SCOPE = new EngineActivationPlan.Scope(
             "institution-a", "source-a", "epoch-1", EngineActivationPlan.Environment.LOCAL_SIMULATION);
     private static final Duration WINDOW = Duration.ofMinutes(5);
@@ -50,8 +56,15 @@ class ActivationAuthorityVerifierTest {
 
     static SourceScope localFixtureSourceScope(EngineActivationPlan plan) {
         return new SourceScope("fixture-source", plan.scope().institution(), plan.scope().source(), plan.scope().sourceEpoch(),
-                "source-key-1", plan.occurrence().eventId(), NOW.minusSeconds(60),
+                "source-key-1", plan.occurrence().sourceEventId(), NOW.minusSeconds(60),
                 ActivationAuthorityProof.SYNTHETIC_SOURCE_PURPOSE, ActivationAuthorityProof.AUDIENCE,
+                plan.occurrence().eventCommitment());
+    }
+
+    static SourceScope realScopeFixtureSourceScope(EngineActivationPlan plan) {
+        return new SourceScope("fixture-source", plan.scope().institution(), plan.scope().source(), plan.scope().sourceEpoch(),
+                "source-key-1", plan.occurrence().sourceEventId(), NOW.minusSeconds(60),
+                "engine-activation-quality-source", ActivationAuthorityProof.AUDIENCE,
                 plan.occurrence().eventCommitment());
     }
 
@@ -64,6 +77,22 @@ class ActivationAuthorityVerifierTest {
                 .resolve(plan, observed(plan), fixture.proof, fixture.sourceEvidence, NOW);
         if (!resolution.eligible()) {
             throw new IllegalStateException("test synthetic assessment capability was not verified: "
+                    + resolution.denialReason());
+        }
+        return resolution.capability();
+    }
+
+    /** Signed test fixtures exercise the real-origin verifier path; they are not operational live evidence. */
+    static VerifiedActivationCapability verifiedRealScopeFixtureCapability(
+            EngineActivationPlan plan,
+            Map<String, Integer> categoricalMapping
+    ) throws Exception {
+        EngineActivationPlan realScopePlan = withEnvironment(plan, EngineActivationPlan.Environment.DEVELOPMENT);
+        Fixture fixture = new Fixture(realScopePlan, categoricalMapping);
+        EngineActivationPlanResolver.Resolution resolution = new EngineActivationPlanResolver(fixture.verifier())
+                .resolve(realScopePlan, observed(realScopePlan), fixture.proof, fixture.sourceEvidence, NOW);
+        if (!resolution.eligible()) {
+            throw new IllegalStateException("test real-scope authority capability was not verified: "
                     + resolution.denialReason());
         }
         return resolution.capability();
@@ -107,6 +136,19 @@ class ActivationAuthorityVerifierTest {
         assertThat(resolution.capability().evidenceOrigin()).isEqualTo(LOCAL_SIMULATION_FIXTURE);
         assertThat(fixture.verifier().verify(fixture.plan, fixture.proof, fixture.sourceEvidence, NOW)
                 .capability().evidenceOrigin()).isEqualTo(LOCAL_SIMULATION_FIXTURE);
+    }
+
+    @Test
+    void signedDevelopmentFixtureUsesRealOriginAndAuthorizedCategoricalSemantics() throws Exception {
+        Fixture localFixture = new Fixture();
+
+        VerifiedActivationCapability capability = verifiedRealScopeFixtureCapability(
+                localFixture.plan, localFixture.categoricalMapping);
+
+        assertThat(capability.approvedPlan().scope().environment()).isEqualTo(EngineActivationPlan.Environment.DEVELOPMENT);
+        assertThat(capability.evidenceOrigin()).isEqualTo(REAL_OWNER_EVIDENCE);
+        assertThat(capability.contributionPolicy().outcomeSemantics()).isEqualTo("AUTHORIZED_CATEGORICAL_EVIDENCE");
+        assertThat(capability.currentlyValidAt(NOW)).isTrue();
     }
 
     @Test
@@ -254,6 +296,105 @@ class ActivationAuthorityVerifierTest {
                 .isEqualTo(ActivationAuthorityVerifier.DenialReason.APPROVER_NOT_CURRENTLY_AUTHORIZED);
     }
 
+    @Test
+    void signedActivationArtifactProviderLoadsExactOccurrenceAndRejectsTamperingAndRevocation(@TempDir Path tempDirectory)
+            throws Exception {
+        Fixture fixture = new Fixture();
+        Path artifacts = Files.createDirectory(tempDirectory.resolve("artifacts"));
+        Path documentPath = artifacts.resolve(SignedActivationArtifactFileProvider.artifactFileName(
+                fixture.plan.occurrence(), fixture.plan.engineId()));
+        AtomicReference<ActivationAuthorityTrust.Snapshot> current = new AtomicReference<>(fixture.trust());
+        ActivationAuthorityTrustProvider trustProvider = current::get;
+        EngineActivationPlanResolver resolver = new EngineActivationPlanResolver(
+                new ActivationAuthorityVerifier(trustProvider));
+        SignedActivationArtifactFileProvider provider = new SignedActivationArtifactFileProvider(
+                artifacts, trustProvider, resolver);
+        SignedActivationArtifactFileProvider.SignedArtifactDocument document = localDocument(fixture, 7, fixture.proof);
+        var objectMapper = JsonMapper.builder().build();
+        Files.write(documentPath, objectMapper.writeValueAsBytes(document));
+
+        EngineActivationPlan.ObservedExecutionBinding runtimeObservation = localRuntimeObservation();
+        ActivationArtifactProvider.Resolution resolved = provider.resolve(runtimeObservation, NOW);
+        assertThat(resolved.status()).isEqualTo(ActivationArtifactProvider.Status.VERIFIED);
+        assertThat(resolved.capability().approvedPlan()).isEqualTo(fixture.plan);
+        assertThat(resolved.capability().currentlyValidFor(runtimeObservation, NOW)).isTrue();
+
+        EngineActivationPlan.ObservedExecutionBinding wrongRuntimeObservation = new EngineActivationPlan.ObservedExecutionBinding(
+                runtimeObservation.engineId(), runtimeObservation.engineType(), runtimeObservation.scope(),
+                runtimeObservation.executionPhase(), runtimeObservation.informationTimeBasis(),
+                new EngineActivationPlan.EngineIdentity("build-1", "artifact-current-other", "features-a"),
+                runtimeObservation.occurrence(), runtimeObservation.policyEvidence(), runtimeObservation.evidenceWindow(),
+                runtimeObservation.permittedInfluence(), runtimeObservation.contributionMethod(),
+                runtimeObservation.resourceRequirements());
+        assertThat(provider.resolve(wrongRuntimeObservation, NOW).denialReason())
+                .isEqualTo(EngineActivationPlanResolver.DenialReason.CURRENT_EXECUTION_BINDING_MISMATCH);
+        assertThat(resolved.capability().currentlyValidFor(wrongRuntimeObservation, NOW)).isFalse();
+
+        ActivationAuthorityProof.Approval approval = fixture.proof.approval();
+        ActivationAuthorityProof tampered = new ActivationAuthorityProof(new ActivationAuthorityProof.Approval(
+                approval.issuer(), approval.keyId(), approval.audience(), approval.purpose(), approval.approvalReference(),
+                approval.planBinding(), approval.policyBinding(), approval.assessmentBinding(), approval.policyId(),
+                approval.policyRevision(), approval.environment(), approval.institution(), approval.source(),
+                approval.sourceEpoch(), approval.validFrom(), approval.validUntil(), signature("invalid")),
+                fixture.proof.policy(), fixture.proof.assessment());
+        Files.write(documentPath, objectMapper.writeValueAsBytes(localDocument(fixture, 7, tampered)));
+        assertThat(provider.resolve(runtimeObservation, NOW).denialReason())
+                .isEqualTo(EngineActivationPlanResolver.DenialReason.AUTHORITY_EVIDENCE_INVALID);
+
+        current.set(fixture.revokedApproverTrust());
+        Files.write(documentPath, objectMapper.writeValueAsBytes(localDocument(fixture, 8, fixture.proof)));
+        assertThat(provider.resolve(runtimeObservation, NOW).status()).isEqualTo(ActivationArtifactProvider.Status.REVOKED);
+    }
+
+    @Test
+    void signedActivationArtifactProviderReturnsTypedMissingWhenNoOccurrenceBundleExists(@TempDir Path tempDirectory)
+            throws Exception {
+        Fixture fixture = new Fixture();
+        SignedActivationArtifactFileProvider provider = new SignedActivationArtifactFileProvider(
+                tempDirectory, fixture::trust, new EngineActivationPlanResolver(fixture.verifier()));
+
+        assertThat(provider.resolve(localRuntimeObservation(), NOW).status()).isEqualTo(ActivationArtifactProvider.Status.MISSING);
+    }
+
+    @Test
+    void runtimeConfigurationWiresTheSignedArtifactProviderFromAbsoluteExternalPath(@TempDir Path tempDirectory) {
+        new ApplicationContextRunner()
+                .withUserConfiguration(ActivationAuthorityRuntimeConfiguration.class)
+                .withBean(ObjectMapper.class, JsonMapper.builder()::build)
+                .withPropertyValues("fraud.scoring.activation.artifacts-directory=" + tempDirectory.toAbsolutePath())
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(ActivationArtifactProvider.class);
+                    assertThat(context.getBean(ActivationArtifactProvider.class))
+                            .isInstanceOf(SignedActivationArtifactFileProvider.class);
+                });
+    }
+
+    private static EngineActivationPlan.ObservedExecutionBinding localRuntimeObservation() {
+        EngineActivationPlan.PolicyEvidence policy = new EngineActivationPlan.PolicyEvidence(
+                "local-policy", "r1", "fixture-evaluator", "r1", "snapshot-1", "population-1", "cohort-1",
+                "ordinal-method-v1", "quality-report-1");
+        return new EngineActivationPlan.ObservedExecutionBinding(
+                FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID, FraudEngineType.VELOCITY, SCOPE,
+                ExecutionPhase.POST_PUBLICATION, InformationTimeBasis.PRE_SCORE_SNAPSHOT,
+                new EngineActivationPlan.EngineIdentity("build-1", "artifact-a", "features-a"),
+                new EngineActivationPlan.OccurrenceBinding(SCORED_EVENT_ID, SCORED_CREATED_AT, SCORED_FINGERPRINT,
+                        "event-a", "e".repeat(64), SOURCE_COMMITMENT, "initial"),
+                policy,
+                new EngineActivationPlan.EvidenceWindow(NOW.minusSeconds(60), NOW.minusSeconds(5), WINDOW),
+                java.util.Set.of(PermittedInfluence.DIAGNOSTIC_OUTPUT, PermittedInfluence.LATER_RISK_ASSESSMENT),
+                ContributionMethod.CATEGORICAL_EVIDENCE,
+                new EngineActivationPlan.ResourceRequirements(Duration.ofSeconds(2), Duration.ofMillis(500), 1, 1));
+    }
+
+    private static SignedActivationArtifactFileProvider.SignedArtifactDocument localDocument(
+            Fixture fixture, long generation, ActivationAuthorityProof proof) throws Exception {
+        return new SignedActivationArtifactFileProvider.SignedArtifactDocument(
+                SignedActivationArtifactFileProvider.DOCUMENT_VERSION, generation, fixture.plan, proof,
+                Base64.getUrlEncoder().withoutPadding().encodeToString(fixture.sourceProof()),
+                Base64.getUrlEncoder().withoutPadding().encodeToString(fixture.sourcePayload));
+    }
+
     private static EngineActivationPlan.ObservedExecutionBinding observed(EngineActivationPlan plan) {
         return new EngineActivationPlan.ObservedExecutionBinding(
                 plan.engineId(), plan.engineType(), plan.scope(), plan.executionPhase(), plan.informationTimeBasis(),
@@ -300,6 +441,16 @@ class ActivationAuthorityVerifierTest {
         return Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
     }
 
+    private static EngineActivationPlan withEnvironment(EngineActivationPlan plan,
+                                                         EngineActivationPlan.Environment environment) {
+        EngineActivationPlan.Scope scope = new EngineActivationPlan.Scope(plan.scope().institution(),
+                plan.scope().source(), plan.scope().sourceEpoch(), environment);
+        return new EngineActivationPlan(plan.engineId(), plan.engineType(), scope, plan.executionPhase(),
+                plan.informationTimeBasis(), plan.engineIdentity(), plan.occurrence(), plan.policyEvidence(),
+                plan.approvalReference(), plan.validFrom(), plan.validUntil(), plan.evidenceWindow(),
+                plan.permittedInfluence(), plan.contributionMethod(), plan.resourceRequirements());
+    }
+
     private static final class Fixture {
         private final KeyPair approver = keyPair();
         private final KeyPair policyOwner = keyPair();
@@ -319,15 +470,15 @@ class ActivationAuthorityVerifierTest {
         private Fixture(EngineActivationPlan plan, Map<String, Integer> categoricalMapping) throws Exception {
             this.plan = plan;
             this.categoricalMapping = Map.copyOf(categoricalMapping);
-            this.sourcePayload = sourcePayload(plan.occurrence().eventId());
-            sourceScope = localFixtureSourceScope(plan);
+            this.sourcePayload = sourcePayload(plan.occurrence().sourceEventId());
+            sourceScope = plan.scope().environment() == EngineActivationPlan.Environment.LOCAL_SIMULATION
+                    ? localFixtureSourceScope(plan) : realScopeFixtureSourceScope(plan);
             if (!SourceSignedInput.payloadCommitment(sourcePayload).equals(plan.occurrence().eventCommitment())) {
                 throw new IllegalArgumentException("test synthetic source commitment does not match the activation plan");
             }
             SourceSignatureVerifier.Result sourceResult = sourceVerifier().verify(
                     sourceProof(), sourcePayload,
-                    new SourceSignatureVerifier.Context(ActivationAuthorityProof.SYNTHETIC_SOURCE_PURPOSE,
-                            ActivationAuthorityProof.AUDIENCE));
+                    new SourceSignatureVerifier.Context(sourceScope.purpose(), sourceScope.audience()));
             if (!(sourceResult instanceof SourceSignatureVerifier.Verified verified)) {
                 throw new IllegalStateException("test synthetic source evidence was not verified");
             }
@@ -444,7 +595,7 @@ class ActivationAuthorityVerifierTest {
                     plan.policyEvidence().cohortReference(), "signal-correlation-group-a",
                     plan.permittedInfluence(), plan.contributionMethod(),
                     plan.policyEvidence().contributionMethodReference(), plan.policyEvidence().qualityEvidenceReference(),
-                    "SYNTHETIC_ORDINAL_RISK_MAX_V1", categoricalMapping, categoricalMapping.size(),
+                    outcomeSemantics(), categoricalMapping, categoricalMapping.size(),
                     new BigDecimal("0.10"), new BigDecimal("0.05"), null,
                     "EXCLUDE_AND_REPORT", "NO_ZERO_IMPUTATION", NOW.minusSeconds(30), NOW.plusSeconds(90),
                     signature("placeholder"));
@@ -469,20 +620,27 @@ class ActivationAuthorityVerifierTest {
         private ActivationAuthorityProof.Assessment assessment(String evidenceGroupingReference) {
             return new ActivationAuthorityProof.Assessment(
                     "fixture-evaluator", "evaluator-key-1", ActivationAuthorityProof.AUDIENCE,
-                    ActivationAuthorityProof.PURPOSE, LOCAL_SIMULATION_FIXTURE,
+                    ActivationAuthorityProof.PURPOSE,
+                    plan.scope().environment() == EngineActivationPlan.Environment.LOCAL_SIMULATION
+                            ? LOCAL_SIMULATION_FIXTURE : REAL_OWNER_EVIDENCE,
                     ActivationAuthorityProof.planBinding(plan), plan.policyEvidence().policyId(),
                     plan.policyEvidence().policyRevision(), plan.policyEvidence().evaluatorId(),
                     plan.policyEvidence().evaluatorRevision(), plan.policyEvidence().evidenceSnapshotReference(),
                     plan.policyEvidence().contributionMethodReference(), plan.policyEvidence().qualityEvidenceReference(),
                     evidenceGroupingReference,
-                    sourceScope.issuer(), SCOPE.institution(), SCOPE.source(), SCOPE.sourceEpoch(),
+                    sourceScope.issuer(), plan.scope().institution(), plan.scope().source(), plan.scope().sourceEpoch(),
                     sourceScope.payloadCommitment(), plan.policyEvidence().populationReference(),
                     plan.policyEvidence().cohortReference(), ContributionMethod.CATEGORICAL_EVIDENCE,
-                    "SYNTHETIC_ORDINAL_RISK_MAX_V1", categoricalMapping, categoryCounts(),
+                    outcomeSemantics(), categoricalMapping, categoryCounts(),
                     categoricalMapping.size(), categoricalMapping.size(),
                     new BigDecimal("0.10"), BigDecimal.ZERO, new BigDecimal("0.05"), BigDecimal.ZERO,
                     0, null, null, "EXCLUDE_AND_REPORT", "NO_ZERO_IMPUTATION",
                     NOW.minusSeconds(20), NOW.plusSeconds(60), signature("placeholder"));
+        }
+
+        private String outcomeSemantics() {
+            return plan.scope().environment() == EngineActivationPlan.Environment.LOCAL_SIMULATION
+                    ? "SYNTHETIC_ORDINAL_RISK_MAX_V1" : "AUTHORIZED_CATEGORICAL_EVIDENCE";
         }
 
         private byte[] sourceProof() throws Exception {
@@ -515,9 +673,10 @@ class ActivationAuthorityVerifierTest {
         private ActivationAuthorityTrust.TrustedKey trusted(
                 String issuer, String keyId, ActivationAuthorityTrust.Role role, KeyPair pair, boolean revoked) {
             String purpose = role == ActivationAuthorityTrust.Role.SOURCE_EVIDENCE_SIGNER
-                    ? ActivationAuthorityProof.SYNTHETIC_SOURCE_PURPOSE : ActivationAuthorityProof.PURPOSE;
-            return new ActivationAuthorityTrust.TrustedKey(issuer, keyId, role, SCOPE.environment(), SCOPE.institution(),
-                    SCOPE.source(), SCOPE.sourceEpoch(), ActivationAuthorityProof.AUDIENCE,
+                    ? sourceScope.purpose() : ActivationAuthorityProof.PURPOSE;
+            return new ActivationAuthorityTrust.TrustedKey(issuer, keyId, role, plan.scope().environment(),
+                    plan.scope().institution(), plan.scope().source(), plan.scope().sourceEpoch(),
+                    ActivationAuthorityProof.AUDIENCE,
                     purpose, publicKey(pair), NOW.minus(Duration.ofDays(1)),
                     NOW.plus(Duration.ofDays(1)), revoked);
         }
@@ -530,7 +689,8 @@ class ActivationAuthorityVerifierTest {
                     FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID, FraudEngineType.VELOCITY,
                     SCOPE, ExecutionPhase.POST_PUBLICATION, InformationTimeBasis.PRE_SCORE_SNAPSHOT,
                     new EngineActivationPlan.EngineIdentity("build-1", "artifact-a", "features-a"),
-                    new EngineActivationPlan.OccurrenceBinding("event-a", "receipt-a", SOURCE_COMMITMENT, "initial"),
+                    new EngineActivationPlan.OccurrenceBinding(SCORED_EVENT_ID, SCORED_CREATED_AT, SCORED_FINGERPRINT,
+                            "event-a", "e".repeat(64), SOURCE_COMMITMENT, "initial"),
                     policy, "approval-a", NOW.minusSeconds(30), NOW.plusSeconds(90),
                     new EngineActivationPlan.EvidenceWindow(NOW.minusSeconds(60), NOW.minusSeconds(5), WINDOW),
                     java.util.Set.of(PermittedInfluence.DIAGNOSTIC_OUTPUT, PermittedInfluence.LATER_RISK_ASSESSMENT),

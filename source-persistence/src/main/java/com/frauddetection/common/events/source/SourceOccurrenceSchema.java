@@ -98,7 +98,9 @@ final class SourceOccurrenceSchema {
                         .append("postPublicationNextAttemptAt", type("date"))
                         .append("postPublicationDeadline", type("date"))
                         .append("postPublicationLeaseId", reference()).append("postPublicationLeaseUntil", type("date"))
-                        .append("postPublicationRequestDigest", hash());
+                        .append("postPublicationRequestDigest", hash())
+                        .append("postPublicationVerifiedAt", type("date"))
+                        .append("postPublicationValidUntil", type("date"));
             }
             if (includeBaselineFields) {
                 fields.append("baselineKeyId", reference()).append("baselineNonce", type("binData"))
@@ -115,7 +117,8 @@ final class SourceOccurrenceSchema {
                 "leaseId", "leaseUntil", "lastRedriveAt", "redriveReason"));
         if (includePostPublicationFields) {
             required.removeAll(List.of("postPublicationAttempts", "postPublicationNextAttemptAt", "postPublicationDeadline",
-                    "postPublicationLeaseId", "postPublicationLeaseUntil", "postPublicationRequestDigest", "postPublicationState"));
+                    "postPublicationLeaseId", "postPublicationLeaseUntil", "postPublicationRequestDigest", "postPublicationState",
+                    "postPublicationVerifiedAt", "postPublicationValidUntil"));
         }
         if (includeBaselineFields) {
             required.removeAll(List.of("baselineKeyId", "baselineNonce", "baselineCiphertext", "baselineCommitment"));

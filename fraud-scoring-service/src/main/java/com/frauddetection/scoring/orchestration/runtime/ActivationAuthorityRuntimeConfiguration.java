@@ -22,4 +22,17 @@ class ActivationAuthorityRuntimeConfiguration {
     ActivationAuthorityVerifier activationAuthorityVerifier(ActivationAuthorityTrustProvider trustProvider) {
         return new ActivationAuthorityVerifier(trustProvider);
     }
+
+    @Bean
+    EngineActivationPlanResolver engineActivationPlanResolver(ActivationAuthorityVerifier verifier) {
+        return new EngineActivationPlanResolver(verifier);
+    }
+
+    @Bean
+    ActivationArtifactProvider activationArtifactProvider(ActivationAuthorityProperties properties,
+                                                          ActivationAuthorityTrustProvider trustProvider,
+                                                          EngineActivationPlanResolver resolver) {
+        return new SignedActivationArtifactFileProvider(
+                properties.artifactsDirectoryPath(), trustProvider, resolver);
+    }
 }

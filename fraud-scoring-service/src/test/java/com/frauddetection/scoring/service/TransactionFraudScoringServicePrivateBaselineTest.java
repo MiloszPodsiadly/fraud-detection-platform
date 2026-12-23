@@ -39,7 +39,7 @@ import static org.mockito.Mockito.when;
 
 class TransactionFraudScoringServicePrivateBaselineTest {
     @Test
-    void persistsExactRulesAndMlComparisonResultsCapturedByInitialScoringInvocation() {
+    void persistsBothBaselineEvaluationsCapturedByInitialRulesSelectedInvocation() {
         TransactionEnrichedEvent input = TransactionFixtures.enrichedTransaction().build();
         SourceLineage lineage = mock(SourceLineage.class);
         when(lineage.state()).thenReturn(SourceLineage.State.VERIFIED);
@@ -52,7 +52,7 @@ class TransactionFraudScoringServicePrivateBaselineTest {
         SourceLineageAccess lineageAccess = mock(SourceLineageAccess.class);
         when(lineageAccess.enriched(input)).thenReturn(lineage);
 
-        ScoringProperties properties = new ScoringProperties(0.75d, 0.90d, ScoringMode.COMPARE);
+        ScoringProperties properties = new ScoringProperties(0.75d, 0.90d, ScoringMode.RULE_BASED);
         FraudScoreResult rulesResult = new FraudScoreResult(0.81d, RiskLevel.HIGH, "RULE_BASED", "rule-based-engine", "v2", null,
                 Instant.parse("2026-04-20T10:15:31Z"), List.of("COUNTRY_MISMATCH"), Map.of("ruleDetail", "private"),
                 input.featureSnapshot(), Map.of(), true, List.of(), null);
@@ -66,8 +66,9 @@ class TransactionFraudScoringServicePrivateBaselineTest {
         FraudScoringEngine baselineScoring = mock(FraudScoringEngine.class);
         when(baselineScoring.score(any())).thenAnswer(invocation -> {
             FraudScoringRequest request = invocation.getArgument(0);
-            request.scoreRules(rules, ScoringMode.COMPARE, OccurrenceScoringResultReuse.Purpose.RULES_COMPARISON);
-            request.scoreMl(ml, ScoringMode.COMPARE, OccurrenceScoringResultReuse.Purpose.ML_COMPARISON);
+            request.scoreRules(rules, ScoringMode.RULE_BASED, OccurrenceScoringResultReuse.Purpose.RULES_PRIMARY);
+            request.scoreMl(ml, ScoringMode.RULE_BASED,
+                    OccurrenceScoringResultReuse.Purpose.ML_BASELINE_EVALUATION);
             return rulesResult;
         });
         EngineIntelligenceEmissionService emission = mock(EngineIntelligenceEmissionService.class);
@@ -90,14 +91,14 @@ class TransactionFraudScoringServicePrivateBaselineTest {
         service.score(input);
 
         assertThat(captured).hasValueSatisfying(record -> {
-            assertThat(record.scoringMode()).isEqualTo(ScoringMode.COMPARE);
+            assertThat(record.scoringMode()).isEqualTo(ScoringMode.RULE_BASED);
             assertThat(record.selectedEngineId()).isEqualTo(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID);
             assertThat(record.engineEvaluations()).extracting(PrivateBaselineEvaluationRecord.EngineEvaluation::status)
                     .containsExactly(PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED,
                             PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED);
             assertThat(record.engineEvaluations()).extracting(PrivateBaselineEvaluationRecord.EngineEvaluation::purpose)
-                    .containsExactly(OccurrenceScoringResultReuse.Purpose.RULES_COMPARISON,
-                            OccurrenceScoringResultReuse.Purpose.ML_COMPARISON);
+                    .containsExactly(OccurrenceScoringResultReuse.Purpose.RULES_PRIMARY,
+                            OccurrenceScoringResultReuse.Purpose.ML_BASELINE_EVALUATION);
             assertThat(record.engineEvaluations().get(1).output().modelArtifactSha256()).isEqualTo("d".repeat(64));
         });
     }

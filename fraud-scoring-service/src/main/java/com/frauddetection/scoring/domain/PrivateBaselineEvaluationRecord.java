@@ -27,6 +27,7 @@ public record PrivateBaselineEvaluationRecord(
         Instant scoredCreatedAt,
         String scoredFingerprint,
         String inputSnapshotCommitment,
+        Instant inputAvailableAt,
         Instant capturedAt,
         ScoringMode scoringMode,
         String selectedEngineId,
@@ -40,7 +41,8 @@ public record PrivateBaselineEvaluationRecord(
         if (schemaVersion != CURRENT_SCHEMA_VERSION || !SourceOccurrenceRunId.isInitial(runId)
                 || !hash(receiptId) || !hash(enrichedCommitment) || source == null
                 || !reference(scoredEventId) || scoredCreatedAt == null || !hash(scoredFingerprint)
-                || !hash(inputSnapshotCommitment) || capturedAt == null || scoringMode == null
+                || !hash(inputSnapshotCommitment) || inputAvailableAt == null || capturedAt == null
+                || inputAvailableAt.isAfter(scoredCreatedAt) || capturedAt.isBefore(inputAvailableAt) || scoringMode == null
                 || !knownBaselineEngine(selectedEngineId) || selectedBaseline == null
                 || !selectedEngineId.equals(selectedEngineFor(selectedBaseline)) || engineEvaluations == null
                 || engineEvaluations.size() != 2) {
@@ -51,7 +53,9 @@ public record PrivateBaselineEvaluationRecord(
                 FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
                 FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID))
                 || engineEvaluations.stream().anyMatch(value -> !knownBaselineEngine(value.engineId())
-                || !inputSnapshotCommitment.equals(value.inputSnapshotCommitment()))) {
+                || !inputSnapshotCommitment.equals(value.inputSnapshotCommitment())
+                || value.evaluationStartedAt() != null && value.evaluationStartedAt().isBefore(inputAvailableAt)
+                || value.evaluatedAt() != null && value.evaluatedAt().isAfter(capturedAt))) {
             throw new IllegalArgumentException("PRIVATE_BASELINE_ENGINE_SCOPE_INVALID");
         }
     }
@@ -61,6 +65,7 @@ public record PrivateBaselineEvaluationRecord(
             SourceLineage sourceLineage,
             TransactionScoredEvent event,
             String inputSnapshotCommitment,
+            Instant inputAvailableAt,
             Instant capturedAt,
             ScoringMode mode,
             String selectedEngineId,
@@ -75,7 +80,7 @@ public record PrivateBaselineEvaluationRecord(
         }
         return new PrivateBaselineEvaluationRecord(CURRENT_SCHEMA_VERSION, runId, sourceLineage.receiptId(),
                 sourceLineage.eventCommitment(), sourceLineage.source(), event.eventId(), event.createdAt(),
-                SourceScoredOccurrence.fingerprint(event), inputSnapshotCommitment, capturedAt, mode,
+                SourceScoredOccurrence.fingerprint(event), inputSnapshotCommitment, inputAvailableAt, capturedAt, mode,
                 selectedEngineId, selectedBaseline, engineEvaluations);
     }
 
@@ -108,6 +113,7 @@ public record PrivateBaselineEvaluationRecord(
             String implementationId,
             String inputSnapshotCommitment,
             EvaluationStatus status,
+            Instant evaluationStartedAt,
             Instant evaluatedAt,
             BaselineOutput output
     ) {
@@ -117,11 +123,13 @@ public record PrivateBaselineEvaluationRecord(
                 throw new IllegalArgumentException("PRIVATE_BASELINE_ENGINE_RESULT_INVALID");
             }
             if (status == EvaluationStatus.NOT_EXECUTED) {
-                if (purpose != null || implementationId != null || evaluatedAt != null || output != null) {
+                if (purpose != null || implementationId != null || evaluationStartedAt != null
+                        || evaluatedAt != null || output != null) {
                     throw new IllegalArgumentException("PRIVATE_BASELINE_ENGINE_RESULT_INVALID");
                 }
             } else if (purpose != expectedPurpose(engineId, scoringMode) || !validImplementation(implementationId)
-                    || evaluatedAt == null || status == EvaluationStatus.FAILED && output != null
+                    || evaluationStartedAt == null || evaluatedAt == null || evaluatedAt.isBefore(evaluationStartedAt)
+                    || (status == EvaluationStatus.FAILED || status == EvaluationStatus.UNAVAILABLE) && output != null
                     || status == EvaluationStatus.EVALUATED && output == null) {
                 throw new IllegalArgumentException("PRIVATE_BASELINE_ENGINE_RESULT_INVALID");
             }
@@ -141,7 +149,7 @@ public record PrivateBaselineEvaluationRecord(
                 };
             }
             return switch (mode) {
-                case RULE_BASED -> null;
+                case RULE_BASED -> OccurrenceScoringResultReuse.Purpose.ML_BASELINE_EVALUATION;
                 case ML -> OccurrenceScoringResultReuse.Purpose.ML_PRIMARY;
                 case SHADOW -> OccurrenceScoringResultReuse.Purpose.ML_SHADOW;
                 case COMPARE -> OccurrenceScoringResultReuse.Purpose.ML_COMPARISON;
@@ -155,7 +163,7 @@ public record PrivateBaselineEvaluationRecord(
         @Override public String toString() { return "BaselineEngineEvaluation[" + status + ",redacted]"; }
     }
 
-    public enum EvaluationStatus { EVALUATED, NOT_EXECUTED, FAILED }
+    public enum EvaluationStatus { EVALUATED, NOT_EXECUTED, FAILED, UNAVAILABLE }
 
     /** Bounded decision output projection; excludes feature snapshots, explanations and arbitrary score detail maps. */
     public record BaselineOutput(

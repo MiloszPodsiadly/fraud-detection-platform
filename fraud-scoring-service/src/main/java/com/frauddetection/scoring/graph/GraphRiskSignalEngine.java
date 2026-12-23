@@ -53,7 +53,7 @@ final class GraphRiskSignalEngine implements FraudSignalEngine {
             if (read == null) {
                 return unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_PROVIDER_NOT_CONFIGURED);
             }
-            if (read.status() == GraphRiskEvidenceRead.Status.VERIFIED_POSITIVE) {
+            if (read.positive()) {
                 if (!read.isBoundTo(context) || read.binding() == null) {
                     return unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_AUTHORITY_DENIED);
                 }
@@ -62,7 +62,7 @@ final class GraphRiskSignalEngine implements FraudSignalEngine {
                 if (current == null) {
                     return unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_PROVIDER_NOT_CONFIGURED);
                 }
-                if (current.status() == GraphRiskEvidenceRead.Status.VERIFIED_POSITIVE
+                if (current.positive()
                         && (!current.isBoundTo(context)
                         || !read.sameBoundWitnessAtNonRegressingReadTime(current))) {
                     return unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_AUTHORITY_DENIED);
@@ -79,7 +79,8 @@ final class GraphRiskSignalEngine implements FraudSignalEngine {
     }
 
     private static FraudSignalEvaluation map(GraphRiskDiagnosticPolicy.Diagnostic diagnostic) {
-        boolean observed = diagnostic.state() == GraphRiskDiagnosticPolicy.State.OBSERVED;
+        boolean observed = diagnostic.state() == GraphRiskDiagnosticPolicy.State.OBSERVED
+                || diagnostic.state() == GraphRiskDiagnosticPolicy.State.CORROBORATED_RISK_PATTERN;
         String reasonCode = diagnostic.reasonCode().wireValue();
         List<String> reasonCodes = observed
                 ? List.of(reasonCode, NOT_CALIBRATED_REASON)

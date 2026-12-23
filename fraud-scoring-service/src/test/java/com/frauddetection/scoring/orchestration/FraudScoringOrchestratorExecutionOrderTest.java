@@ -1,6 +1,7 @@
 package com.frauddetection.scoring.orchestration;
 
 import com.frauddetection.common.events.engine.FraudEngineType;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract.ExecutionPhase;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.scoring.engine.FraudEngineDescriptor;
 import com.frauddetection.scoring.engine.FraudSignalEngine;
@@ -45,6 +46,20 @@ class FraudScoringOrchestratorExecutionOrderTest {
         assertThat(engineIds(orchestrator.evaluate(context()))).containsExactly("rules.primary", "ml.python.primary");
         assertThat(engineIds(orchestrator.evaluate(context()))).containsExactly("rules.primary", "ml.python.primary");
         assertThat(engineIds(orchestrator.evaluate(context()))).containsExactly("rules.primary", "ml.python.primary");
+    }
+
+    @Test
+    void explicitPostPublicationPhaseRunsVelocityWithoutReinvokingBaselineEngines() {
+        FraudScoringOrchestrator orchestrator = new FraudScoringOrchestrator(new FraudSignalEngineRegistry(List.of(
+                velocityEngine(availableResult(velocityDescriptor(), 0.95d, RiskLevel.CRITICAL)),
+                mlEngine(availableResult(mlDescriptor(), 0.72d, RiskLevel.MEDIUM)),
+                ruleEngine(availableResult(ruleDescriptor(), 0.42d, RiskLevel.LOW))
+        )));
+
+        assertThat(engineIds(orchestrator.evaluate(context(), ExecutionPhase.PRE_SCORE)))
+                .containsExactly("rules.primary", "ml.python.primary");
+        assertThat(engineIds(orchestrator.evaluate(context(), ExecutionPhase.POST_PUBLICATION)))
+                .containsExactly("velocity.primary");
     }
 
     @Test

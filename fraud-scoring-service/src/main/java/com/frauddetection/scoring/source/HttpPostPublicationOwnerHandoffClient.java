@@ -1,5 +1,9 @@
 package com.frauddetection.scoring.source;
 
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffJson;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffRequest;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffResponse;
+import org.springframework.http.MediaType;
 import com.frauddetection.scoring.config.InternalServiceAuthHeaders;
 import org.springframework.web.client.RestClient;
 
@@ -20,12 +24,14 @@ final class HttpPostPublicationOwnerHandoffClient implements PostPublicationOwne
     @Override
     public PostPublicationOwnerHandoffResponse submit(PostPublicationOwnerHandoffRequest request) {
         Objects.requireNonNull(request);
-        return restClient.post()
+        byte[] response = restClient.post()
                 .uri("/internal/engine-assessments/owner-handoff")
                 .headers(headers -> authHeaders.applyForTarget(headers, properties.audience(), properties.authority(),
                         request.purpose(), request.digest()))
-                .body(request)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(PostPublicationOwnerHandoffJson.encodeRequest(request))
                 .retrieve()
-                .body(PostPublicationOwnerHandoffResponse.class);
+                .body(byte[].class);
+        return PostPublicationOwnerHandoffJson.decodeResponse(response);
     }
 }

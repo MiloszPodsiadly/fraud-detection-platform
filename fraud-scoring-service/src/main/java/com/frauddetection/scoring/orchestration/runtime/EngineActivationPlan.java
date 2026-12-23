@@ -143,11 +143,28 @@ record EngineActivationPlan(
         @Override public String toString() { return "EngineIdentity[redacted]"; }
     }
 
-    record OccurrenceBinding(String eventId, String sourceReceiptId, String eventCommitment, String runId) {
+    record OccurrenceBinding(
+            String scoredEventId,
+            Instant scoredCreatedAt,
+            String scoredFingerprint,
+            String sourceEventId,
+            String sourceReceiptId,
+            String eventCommitment,
+            String runId
+    ) {
         OccurrenceBinding {
-            requireReference(eventId, "ACTIVATION_EVENT_ID_INVALID");
-            requireReference(sourceReceiptId, "ACTIVATION_SOURCE_RECEIPT_INVALID");
-            requireReference(eventCommitment, "ACTIVATION_EVENT_COMMITMENT_INVALID");
+            requireReference(scoredEventId, "ACTIVATION_EVENT_ID_INVALID");
+            Objects.requireNonNull(scoredCreatedAt, "ACTIVATION_SCORED_CREATED_AT_REQUIRED");
+            if (scoredFingerprint == null || !scoredFingerprint.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("ACTIVATION_SCORED_FINGERPRINT_INVALID");
+            }
+            requireReference(sourceEventId, "ACTIVATION_SOURCE_EVENT_ID_INVALID");
+            if (sourceReceiptId == null || !sourceReceiptId.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("ACTIVATION_SOURCE_RECEIPT_INVALID");
+            }
+            if (eventCommitment == null || !eventCommitment.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("ACTIVATION_EVENT_COMMITMENT_INVALID");
+            }
             SourceOccurrenceRunId.require(runId);
         }
 

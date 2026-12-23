@@ -40,6 +40,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MerchantRiskSignalEngineTest {
     private static final Instant TIME = Instant.parse("2027-01-15T10:00:00Z");
     private static final Duration WINDOW = Duration.ofHours(1);
+    private static final int MINIMUM_BASELINE_SUPPORT = 2;
     private static final ScopeClaim SCOPE = new ScopeClaim(token(1), token(2), token(3), token(4), token(5), 1);
     private static final OccurrenceClaim OCCURRENCE = new OccurrenceClaim(token(6), token(7), token(8), 10, TIME, token(9));
 
@@ -99,7 +100,9 @@ class MerchantRiskSignalEngineTest {
             }
         };
         try (var engine = candidate(access)) {
-            assertThat(engine.evaluate(context).status()).isEqualTo(FraudEngineStatus.DEGRADED);
+            FraudSignalEvaluation firstRead = engine.evaluate(context);
+            assertThat(firstRead.status()).withFailMessage("statusReason=%s reasons=%s", firstRead.statusReason(), firstRead.reasonCodes())
+                    .isEqualTo(FraudEngineStatus.DEGRADED);
             permitted.set(false);
             for (int attempt = 0; attempt < 20; attempt++) { unavailable(engine.evaluate(context), MERCHANT_NOT_ADMITTED); }
             assertThat(delegate.profileChecks.get()).isEqualTo(1);
@@ -125,10 +128,12 @@ class MerchantRiskSignalEngineTest {
         for (int count : new int[] {0, 1, 25_000}) {
             ScoringContext context = context();
             TransactionEnrichedEvent original = context.transaction();
-            var access = new TestOnlyAuthorizedAccess(context, read(profile(count)));
+            MerchantProfile candidateProfile = profile(count);
+            var access = new TestOnlyAuthorizedAccess(context, read(candidateProfile));
             try (var engine = candidate(access)) {
                 FraudSignalEvaluation result = engine.evaluate(context);
-                assertThat(result.status()).isEqualTo(FraudEngineStatus.DEGRADED);
+                assertThat(result.status()).withFailMessage("statusReason=%s reasons=%s", result.statusReason(), result.reasonCodes())
+                        .isEqualTo(FraudEngineStatus.DEGRADED);
                 assertThat(result.statusReason()).isEqualTo(MERCHANT_SCORE_NOT_CALIBRATED.wireValue());
                 noRisk(result);
                 assertThat(result.evidence()).hasSize(5);
@@ -151,6 +156,23 @@ class MerchantRiskSignalEngineTest {
     }
 
     @Test
+    void completeSupportedHistoryProducesOnlyTheBoundedActivityComparisonFact() {
+        for (int[] counts : new int[][] {{4, 2}, {2, 2}}) {
+            ScoringContext context = context();
+            var access = new TestOnlyAuthorizedAccess(context, read(profile(counts[0], counts[1])));
+            try (var engine = candidate(access)) {
+                FraudSignalEvaluation result = engine.evaluate(context);
+                assertThat(result.status()).isEqualTo(FraudEngineStatus.DEGRADED);
+                assertThat(result.evidence().get(1).status()).isEqualTo(FraudEngineEvidenceStatus.AVAILABLE);
+                assertThat(result.evidence().get(1).reasonCode()).isEqualTo(counts[0] > counts[1]
+                        ? MERCHANT_ACTIVITY_ABOVE_BASELINE.wireValue()
+                        : MERCHANT_ACTIVITY_NOT_ABOVE_BASELINE.wireValue());
+                noRisk(result);
+            }
+        }
+    }
+
+    @Test
     void identicalCallerFieldsCannotReuseAnotherIndependentlyAuthorizedOccurrence() {
         ScoringContext authorized = context();
         var access = new TestOnlyAuthorizedAccess(authorized, read(profile(0)));
@@ -159,7 +181,9 @@ class MerchantRiskSignalEngineTest {
         try (var engine = candidate(access)) {
             unavailable(engine.evaluate(other), MERCHANT_NOT_ADMITTED);
             assertThat(access.profileChecks.get()).isZero();
-            assertThat(engine.evaluate(authorized).status()).isEqualTo(FraudEngineStatus.DEGRADED);
+            FraudSignalEvaluation authorizedResult = engine.evaluate(authorized);
+            assertThat(authorizedResult.status()).withFailMessage("statusReason=%s reasons=%s", authorizedResult.statusReason(), authorizedResult.reasonCodes())
+                    .isEqualTo(FraudEngineStatus.DEGRADED);
         }
     }
 
@@ -218,7 +242,7 @@ class MerchantRiskSignalEngineTest {
             }
         }
         try (var engine = new MerchantRiskSignalEngine(new TestOnlyAuthorizedAccess(context, read(profile(0))),
-                WINDOW.minusMillis(1), WINDOW, Duration.ofSeconds(2))) {
+                WINDOW.minusMillis(1), WINDOW, MINIMUM_BASELINE_SUPPORT, Duration.ofSeconds(2))) {
             unavailable(engine.evaluate(context), MERCHANT_WINDOW_MISMATCH);
         }
     }
@@ -264,7 +288,7 @@ class MerchantRiskSignalEngineTest {
             catch (InterruptedException exception) { interrupted.countDown(); }
             return null;
         };
-        try (var engine = new MerchantRiskSignalEngine(blocking, WINDOW, WINDOW, Duration.ofMillis(250))) {
+        try (var engine = new MerchantRiskSignalEngine(blocking, WINDOW, WINDOW, MINIMUM_BASELINE_SUPPORT, Duration.ofMillis(250))) {
             unavailable(engine.evaluate(context()), MERCHANT_PROFILE_ACCESS_TIMEOUT);
             assertThat(entered.getCount()).isZero();
             assertThat(interrupted.await(2, TimeUnit.SECONDS)).isTrue();
@@ -283,7 +307,7 @@ class MerchantRiskSignalEngineTest {
             }
             return null;
         };
-        try (var engine = new MerchantRiskSignalEngine(nonCooperating, WINDOW, WINDOW, Duration.ofMillis(250))) {
+        try (var engine = new MerchantRiskSignalEngine(nonCooperating, WINDOW, WINDOW, MINIMUM_BASELINE_SUPPORT, Duration.ofMillis(250))) {
             try {
                 unavailable(engine.evaluate(context()), MERCHANT_PROFILE_ACCESS_TIMEOUT);
                 unavailable(engine.evaluate(context()), MERCHANT_PROFILE_ACCESS_TIMEOUT);
@@ -301,13 +325,13 @@ class MerchantRiskSignalEngineTest {
         engine.close();
         unavailable(engine.evaluate(context()), MERCHANT_PROFILE_ACCESS_REJECTED);
         for (Duration invalid : List.of(Duration.ZERO, Duration.ofMillis(-1), Duration.ofSeconds(6))) {
-            assertThatThrownBy(() -> new MerchantRiskSignalEngine(context -> null, WINDOW, WINDOW, invalid))
+            assertThatThrownBy(() -> new MerchantRiskSignalEngine(context -> null, WINDOW, WINDOW, MINIMUM_BASELINE_SUPPORT, invalid))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }
 
     private static MerchantRiskSignalEngine candidate(MerchantProfileAccess access) {
-        return new MerchantRiskSignalEngine(access, WINDOW, WINDOW, Duration.ofSeconds(2));
+        return new MerchantRiskSignalEngine(access, WINDOW, WINDOW, MINIMUM_BASELINE_SUPPORT, Duration.ofSeconds(2));
     }
     private static MerchantProfileAccess.ProfileRead read(MerchantProfile profile) { return new MerchantProfileAccess.ProfileRead(SCOPE, OCCURRENCE, profile); }
     private static void unavailable(FraudSignalEvaluation result, MerchantRiskSignalReasonCode reason) {
@@ -329,7 +353,11 @@ class MerchantRiskSignalEngineTest {
         assertThat(result.modelArtifactSha256()).isNull();
     }
     private static MerchantProfile profile(int recentCount) {
-        return profile(available(TIME.minus(WINDOW), TIME, recentCount), available(TIME.minus(WINDOW).minus(WINDOW), TIME.minus(WINDOW), 0));
+        return profile(recentCount, 0);
+    }
+    private static MerchantProfile profile(int recentCount, int baselineCount) {
+        return profile(available(TIME.minus(WINDOW), TIME, recentCount),
+                available(TIME.minus(WINDOW).minus(WINDOW), TIME.minus(WINDOW), baselineCount));
     }
     private static MerchantProfile profile(WindowCount recent, WindowCount baseline) {
         return new MerchantProfile(MerchantProfile.VERSION, MerchantProfile.COMPUTATION_VERSION,

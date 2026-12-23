@@ -48,14 +48,23 @@ public class CompositeFraudScoringEngine implements FraudScoringEngine {
     @Override
     public FraudScoreResult score(FraudScoringRequest request) {
         return switch (scoringProperties.mode()) {
-            case RULE_BASED -> scoreRules(request, Purpose.RULES_PRIMARY);
+            case RULE_BASED -> scoreRulesAndMlCoverage(request);
             case ML -> scoreWithMlFallback(request);
             case SHADOW -> scoreWithShadow(request);
             case COMPARE -> scoreWithComparison(request);
         };
     }
 
+    private FraudScoreResult scoreRulesAndMlCoverage(FraudScoringRequest request) {
+        FraudScoreResult ruleResult = scoreRules(request, Purpose.RULES_PRIMARY);
+        // Capture the actual ML baseline evaluation even when Rules remains the selected public score.
+        scoreMl(request, Purpose.ML_BASELINE_EVALUATION);
+        return ruleResult;
+    }
+
     private FraudScoreResult scoreWithMlFallback(FraudScoringRequest request) {
+        // Rules is mandatory baseline coverage in the unified path; reuse this result if ML is unavailable.
+        FraudScoreResult ruleResult = scoreRules(request, Purpose.RULES_FALLBACK);
         FraudScoreResult mlResult = scoreMl(request, Purpose.ML_PRIMARY);
         if (isModelAvailable(mlResult)) {
             return mlResult;
@@ -71,7 +80,7 @@ public class CompositeFraudScoringEngine implements FraudScoringEngine {
         diagnostics.put("mlModelName", mlResult.modelName());
         diagnostics.put("mlModelVersion", mlResult.modelVersion());
 
-        return withDiagnostics(scoreRules(request, Purpose.RULES_FALLBACK), diagnostics, mlResult.scoringEvidence());
+        return withDiagnostics(ruleResult, diagnostics, mlResult.scoringEvidence());
     }
 
     private FraudScoreResult scoreWithShadow(FraudScoringRequest request) {

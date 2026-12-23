@@ -1,5 +1,9 @@
 package com.frauddetection.enricher.ownerhandoff;
 
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffJson;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffRequest;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffResponse;
+import org.springframework.http.MediaType;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -25,13 +29,18 @@ final class PostPublicationOwnerHandoffController {
         this.clock = clock;
     }
 
-    @PostMapping("/owner-handoff")
-    ResponseEntity<PostPublicationOwnerHandoffResponse> handoff(
+    @PostMapping(value = "/owner-handoff", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<byte[]> handoff(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @RequestBody PostPublicationOwnerHandoffRequest request
+            @RequestBody byte[] requestBytes
     ) {
+        final PostPublicationOwnerHandoffRequest request;
+        try { request = PostPublicationOwnerHandoffJson.decodeRequest(requestBytes); }
+        catch (IllegalArgumentException invalid) { return ResponseEntity.badRequest().build(); }
         Instant now = clock.instant();
         if (!jwtVerifier.verifies(authorization, request, now)) { return ResponseEntity.status(401).build(); }
-        return ResponseEntity.ok(service.verify(request));
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
+                .body(PostPublicationOwnerHandoffJson.encodeResponse(service.verify(request)));
     }
 }

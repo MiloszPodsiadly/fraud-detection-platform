@@ -5,6 +5,8 @@ import com.frauddetection.common.events.source.SourceLineageAccess;
 import com.frauddetection.common.events.source.MongoSourceOccurrenceStore;
 import com.frauddetection.common.events.source.SourceOccurrenceAccess;
 import com.frauddetection.common.events.source.SourceScoredOccurrence;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffRequest;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffResponse;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -28,7 +30,7 @@ final class PostPublicationOwnerHandoffService {
         String digest = request.digest();
         if (!PostPublicationOwnerHandoffRequest.AUDIENCE.equals(request.audience())
                 || !PostPublicationOwnerHandoffRequest.PURPOSE.equals(request.purpose())
-                || request.deadline().isBefore(now) || request.deadline().isAfter(now.plus(MAX_REQUEST_WINDOW))) {
+                || !request.deadline().isAfter(now) || request.deadline().isAfter(now.plus(MAX_REQUEST_WINDOW))) {
             return response(PostPublicationOwnerHandoffResponse.Status.DENIED, digest);
         }
         final SourceLineage authority;

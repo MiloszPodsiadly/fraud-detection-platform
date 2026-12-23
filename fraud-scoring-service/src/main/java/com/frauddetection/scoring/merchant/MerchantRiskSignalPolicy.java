@@ -17,8 +17,8 @@ import static com.frauddetection.scoring.merchant.MerchantRiskSignalReasonCode.*
 /**
  * Disconnected pure diagnostics. Package access and a default-denied admission seam keep claimed
  * profiles from granting themselves authority. There is no production admission implementation.
- * The only supported predicate is institution/merchant/source-scoped absence in the explicit recent
- * pre-event window. It says nothing about first-ever activity, customer relationships or fraud risk.
+ * Supported predicates are institution/merchant/source-scoped recent-window presence and an exact
+ * same-duration recent-versus-baseline activity comparison. They are categorical observations, not fraud verdicts.
  */
 final class MerchantRiskSignalPolicy {
     static final int VERSION = 1;
@@ -46,12 +46,23 @@ final class MerchantRiskSignalPolicy {
                 case INCOMPLETE_WINDOW -> state == State.UNAVAILABLE
                         && (signal == Signal.MERCHANT_ACTIVITY_SPIKE || signal == Signal.MERCHANT_FIRST_OBSERVED_IN_WINDOW);
                 case COMPLETE_RECENT_WINDOW -> state == State.AVAILABLE && signal == Signal.MERCHANT_FIRST_OBSERVED_IN_WINDOW;
-                case COMPLETE_COMPARISON_WINDOWS -> reason == MERCHANT_SPIKE_METHOD_NOT_VALIDATED;
+                case COMPLETE_COMPARISON_WINDOWS -> signal == Signal.MERCHANT_ACTIVITY_SPIKE
+                        && (reason == MERCHANT_SPIKE_METHOD_NOT_VALIDATED
+                        || reason == MERCHANT_ACTIVITY_SUPPORT_BELOW_MINIMUM
+                        || reason == MERCHANT_ACTIVITY_ABOVE_BASELINE
+                        || reason == MERCHANT_ACTIVITY_NOT_ABOVE_BASELINE);
             };
             require(coherentCoverage, "OUTCOME_COVERAGE");
             if (state == State.AVAILABLE) {
-                require(signal == Signal.MERCHANT_FIRST_OBSERVED_IN_WINDOW && coverage == Coverage.COMPLETE_RECENT_WINDOW
-                        && reason == (observed ? MERCHANT_FIRST_OBSERVED_IN_WINDOW : MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW), "OUTCOME_VALUE");
+                if (signal == Signal.MERCHANT_FIRST_OBSERVED_IN_WINDOW) {
+                    require(coverage == Coverage.COMPLETE_RECENT_WINDOW
+                            && reason == (observed ? MERCHANT_FIRST_OBSERVED_IN_WINDOW : MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW), "OUTCOME_VALUE");
+                } else if (signal == Signal.MERCHANT_ACTIVITY_SPIKE) {
+                    require(coverage == Coverage.COMPLETE_COMPARISON_WINDOWS
+                            && reason == (observed ? MERCHANT_ACTIVITY_ABOVE_BASELINE : MERCHANT_ACTIVITY_NOT_ABOVE_BASELINE), "OUTCOME_VALUE");
+                } else {
+                    require(false, "UNSUPPORTED_AVAILABLE_SIGNAL");
+                }
             }
         }
         String reasonCode() { return reason.wireValue(); }
@@ -71,8 +82,15 @@ final class MerchantRiskSignalPolicy {
             for (SignalOutcome signal : signals) {
                 if (signal.state() == State.AVAILABLE) {
                     require(evidence != null && evidence.recent() != null
-                            && evidence.recent().status() == MerchantProfile.Status.AVAILABLE
-                            && signal.observed() == (evidence.recent().count() == 0), "EVIDENCE");
+                            && evidence.recent().status() == MerchantProfile.Status.AVAILABLE, "EVIDENCE");
+                    if (signal.signal() == Signal.MERCHANT_FIRST_OBSERVED_IN_WINDOW) {
+                        require(signal.observed() == (evidence.recent().count() == 0), "EVIDENCE");
+                    } else if (signal.signal() == Signal.MERCHANT_ACTIVITY_SPIKE) {
+                        require(evidence.baseline() != null && evidence.baseline().status() == MerchantProfile.Status.AVAILABLE
+                                && signal.observed() == (evidence.recent().count() > evidence.baseline().count()), "EVIDENCE");
+                    } else {
+                        require(false, "UNSUPPORTED_AVAILABLE_SIGNAL");
+                    }
                 }
                 require(evidence != null || signal.coverage() == Coverage.NO_USABLE_HISTORY, "EVIDENCE");
             }
@@ -84,17 +102,21 @@ final class MerchantRiskSignalPolicy {
 
     private final Duration recentWindow;
     private final Duration baselineWindow;
+    private final int minimumBaselineSupport;
     private final ProfileAdmission admission;
 
-    /** Explicit software windows, not production defaults or an approved risk methodology. Null admission denies every profile. */
-    MerchantRiskSignalPolicy(Duration recentWindow, Duration baselineWindow, ProfileAdmission admission) {
+    /** Windows and minimum support are explicit inputs; production must resolve them from current approved Merchant policy. */
+    MerchantRiskSignalPolicy(Duration recentWindow, Duration baselineWindow, int minimumBaselineSupport,
+                             ProfileAdmission admission) {
         for (Duration window : new Duration[] {recentWindow, baselineWindow}) {
             require(window != null && !window.isNegative() && !window.isZero()
                     && window.getNano() % 1_000_000 == 0 && window.compareTo(MerchantProfile.MAX_TOTAL_WINDOW) <= 0, "WINDOWS");
         }
         require(recentWindow.plus(baselineWindow).compareTo(MerchantProfile.MAX_TOTAL_WINDOW) <= 0, "WINDOWS");
+        require(minimumBaselineSupport >= 1 && minimumBaselineSupport <= MerchantProfile.MAX_HISTORY_ROWS, "MINIMUM_SUPPORT");
         this.recentWindow = recentWindow;
         this.baselineWindow = baselineWindow;
+        this.minimumBaselineSupport = minimumBaselineSupport;
         this.admission = admission;
     }
 
@@ -127,9 +149,9 @@ final class MerchantRiskSignalPolicy {
         HistoryEvidence evidence = new HistoryEvidence(profile.computationVersion(), profile.recent(), profile.baseline(),
                 provenance.coverageStart(), provenance.watermark(), provenance.retainedFrom(), provenance.evaluatedAt());
         return new Evaluation(VERSION, evidence, List.of(
-                // No adjudicated mature labels, population coverage or selection/minimum-sample policy exists.
+                // Mature labels and merchant-wide denominators remain unsupported until separate signed facts exist.
                 outcome(Signal.MERCHANT_FRAUD_RATE, null, MERCHANT_FRAUD_RATE_LABELS_UNSUPPORTED, Coverage.NO_SUPPORTED_SOURCE),
-                spike(profile),
+                activityComparison(profile),
                 // MCC syntax alone cannot supply a versioned, effective-at taxonomy and approved risk methodology.
                 outcome(Signal.MERCHANT_CATEGORY_CONTEXT, null, MERCHANT_CATEGORY_METHOD_NOT_VALIDATED, Coverage.NO_SUPPORTED_SOURCE),
                 // No verified merchant-wide population denominator; customer-merchant Rules frequency is a different fact.
@@ -147,16 +169,26 @@ final class MerchantRiskSignalPolicy {
         });
     }
 
-    private static SignalOutcome spike(MerchantProfile profile) {
+    private SignalOutcome activityComparison(MerchantProfile profile) {
         for (WindowCount window : new WindowCount[] {profile.recent(), profile.baseline()}) {
             if (window.status() != MerchantProfile.Status.AVAILABLE) {
                 return outcome(Signal.MERCHANT_ACTIVITY_SPIKE, null,
                         MerchantRiskSignalReasonCode.fromProfile(window.reason()), Coverage.INCOMPLETE_WINDOW);
             }
         }
-        // Counts alone do not validate count/volume choice, currency normalization, seasonality,
-        // minimum samples or thresholds. In particular, zero baseline never becomes an infinite ratio.
-        return outcome(Signal.MERCHANT_ACTIVITY_SPIKE, null, MERCHANT_SPIKE_METHOD_NOT_VALIDATED, Coverage.COMPLETE_COMPARISON_WINDOWS);
+        if (!Duration.between(profile.recent().start(), profile.recent().end())
+                .equals(Duration.between(profile.baseline().start(), profile.baseline().end()))) {
+            return outcome(Signal.MERCHANT_ACTIVITY_SPIKE, null, MERCHANT_SPIKE_METHOD_NOT_VALIDATED,
+                    Coverage.COMPLETE_COMPARISON_WINDOWS);
+        }
+        if (profile.baseline().count() < minimumBaselineSupport) {
+            return outcome(Signal.MERCHANT_ACTIVITY_SPIKE, null, MERCHANT_ACTIVITY_SUPPORT_BELOW_MINIMUM,
+                    Coverage.COMPLETE_COMPARISON_WINDOWS);
+        }
+        boolean aboveBaseline = profile.recent().count() > profile.baseline().count();
+        return outcome(Signal.MERCHANT_ACTIVITY_SPIKE, aboveBaseline,
+                aboveBaseline ? MERCHANT_ACTIVITY_ABOVE_BASELINE : MERCHANT_ACTIVITY_NOT_ABOVE_BASELINE,
+                Coverage.COMPLETE_COMPARISON_WINDOWS);
     }
 
     private static SignalOutcome firstObserved(WindowCount recent) {

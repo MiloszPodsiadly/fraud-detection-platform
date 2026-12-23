@@ -5,6 +5,7 @@ import com.frauddetection.common.events.source.SourceLineage;
 import com.frauddetection.common.events.source.SourceScope;
 import com.frauddetection.common.events.source.SourceSignatureVerifier;
 import com.frauddetection.common.events.source.SourceVerificationProperties;
+import com.frauddetection.common.events.source.SourcePurpose;
 import com.frauddetection.enricher.merchant.MerchantObservationStore.CoverageSeal;
 import com.frauddetection.enricher.merchant.MerchantObservationStore.Observation;
 
@@ -44,7 +45,7 @@ final class MerchantAssertionVerifier {
 
     private void requireMerchantKeysDistinctFromTransactionKeys(SourceVerificationProperties sourcePolicy) {
         List<String> transactionKeys = sourcePolicy.keys().stream()
-                .filter(key -> "TRANSACTION_SOURCE_ATTESTATION".equals(key.purpose()))
+                .filter(key -> SourcePurpose.isTransactionAttestation(key.purpose()))
                 .map(MerchantAssertionTrustPolicy::keyCommitment).toList();
         boolean reusedKey = trustPolicy.keys().stream().map(MerchantAssertionTrustPolicy::keyCommitment)
                 .anyMatch(transactionKeys::contains);
@@ -275,7 +276,8 @@ final class MerchantAssertionVerifier {
     }
 
     private boolean validOrigin(SourceSignatureVerifier.Verified origin) {
-        return origin != null && originVerifier.currentDenial(origin) == null;
+        return origin != null && SourcePurpose.isTransactionAttestation(origin.scope().purpose())
+                && originVerifier.currentDenial(origin) == null;
     }
 
     private SourceSignatureVerifier.Verified signature(byte[] proof, byte[] payload, Role role) {

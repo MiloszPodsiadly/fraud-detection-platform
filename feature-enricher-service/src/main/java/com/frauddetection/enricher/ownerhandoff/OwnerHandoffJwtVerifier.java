@@ -1,5 +1,6 @@
 package com.frauddetection.enricher.ownerhandoff;
 
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffRequest;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.crypto.RSASSAVerifier;
 import com.nimbusds.jwt.SignedJWT;

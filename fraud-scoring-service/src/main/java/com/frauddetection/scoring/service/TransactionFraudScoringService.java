@@ -23,6 +23,7 @@ import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEn
 import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEmissionOmissionReason;
 import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEmissionResult;
 import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEmissionService;
+import com.frauddetection.scoring.orchestration.runtime.MonotonicTicker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -30,6 +31,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
+import java.time.Clock;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -48,6 +50,8 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
     private final SourceLineageAccess sourceLineage;
     private final SourceOccurrencePublisher sourceOccurrences;
     private final SourceOriginProofs originProofs;
+    private final Clock clock;
+    private final MonotonicTicker ticker;
 
     public TransactionFraudScoringService(
             FraudScoringEngine fraudScoringEngine,
@@ -67,9 +71,11 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
                                           TransactionScoredEventPublisher publisher, ScoringProperties properties, ScoringMetrics metrics,
                                           EngineIntelligenceEmissionService emission, AnalystRecommendationService recommendations,
                                           ObjectProvider<SourceLineageAccess> lineage, ObjectProvider<SourceOccurrencePublisher> occurrences,
-                                          ObjectProvider<SourceOriginProofs> originProofs) {
+                                          ObjectProvider<SourceOriginProofs> originProofs, ObjectProvider<Clock> clock,
+                                          ObjectProvider<MonotonicTicker> ticker) {
         this(engine, mapper, publisher, properties, metrics, emission, recommendations,
-                lineage.getIfAvailable(SourceLineageAccess::disabled), occurrences.getIfAvailable(), originProofs.getIfAvailable());
+                lineage.getIfAvailable(SourceLineageAccess::disabled), occurrences.getIfAvailable(), originProofs.getIfAvailable(),
+                clock.getIfAvailable(Clock::systemUTC), ticker.getIfAvailable(MonotonicTicker::system));
     }
 
     public TransactionFraudScoringService(FraudScoringEngine fraudScoringEngine, TransactionScoredEventMapper transactionScoredEventMapper,
@@ -94,6 +100,17 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
                                           ScoringMetrics scoringMetrics, EngineIntelligenceEmissionService engineIntelligenceEmissionService,
                                           AnalystRecommendationService analystRecommendationService, SourceLineageAccess lineage,
                                           SourceOccurrencePublisher occurrences, SourceOriginProofs originProofs) {
+        this(fraudScoringEngine, transactionScoredEventMapper, transactionScoredEventPublisher, scoringProperties, scoringMetrics,
+                engineIntelligenceEmissionService, analystRecommendationService, lineage, occurrences, originProofs,
+                Clock.systemUTC(), MonotonicTicker.system());
+    }
+
+    public TransactionFraudScoringService(FraudScoringEngine fraudScoringEngine, TransactionScoredEventMapper transactionScoredEventMapper,
+                                          TransactionScoredEventPublisher transactionScoredEventPublisher, ScoringProperties scoringProperties,
+                                          ScoringMetrics scoringMetrics, EngineIntelligenceEmissionService engineIntelligenceEmissionService,
+                                          AnalystRecommendationService analystRecommendationService, SourceLineageAccess lineage,
+                                          SourceOccurrencePublisher occurrences, SourceOriginProofs originProofs,
+                                          Clock clock, MonotonicTicker ticker) {
         this.fraudScoringEngine = fraudScoringEngine;
         this.transactionScoredEventMapper = transactionScoredEventMapper;
         this.transactionScoredEventPublisher = transactionScoredEventPublisher;
@@ -104,6 +121,8 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
         this.sourceLineage = java.util.Objects.requireNonNull(lineage);
         this.sourceOccurrences = occurrences;
         this.originProofs = originProofs;
+        this.clock = java.util.Objects.requireNonNull(clock);
+        this.ticker = java.util.Objects.requireNonNull(ticker);
     }
 
     @Override
@@ -132,7 +151,7 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
             OriginResolution origin = resolveOrigin(event, proof);
             if (!SourceOccurrenceRunId.isInitial(runId)
                     && (origin.legacy() || sourceOccurrences == null)) { throw new IllegalArgumentException("SOURCE_RESCORE_RUN_REQUIRED"); }
-            FraudScoringRequest scoringRequest = FraudScoringRequest.from(event, origin.authorization(), runId);
+            FraudScoringRequest scoringRequest = FraudScoringRequest.from(event, origin.authorization(), runId, clock, ticker);
             AtomicReference<FraudScoreResult> computed = new AtomicReference<>();
             AtomicReference<byte[]> privateBaseline = new AtomicReference<>();
             Supplier<TransactionScoredEvent> compute = () -> {
@@ -151,7 +170,7 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
                 if (SourceOccurrenceRunId.isInitial(runId) && sourceOccurrences != null
                         && scoringRequest.sourceLineage().state() == SourceLineage.State.VERIFIED) {
                     var baseline = scoringRequest.occurrenceResults().captureBaseline(scoringProperties.mode(), scoreResult,
-                            scoredEvent, java.time.Instant.now());
+                            scoredEvent, scoringRequest.now());
                     privateBaseline.set(PrivateBaselineEvaluationRecordCodec.encode(baseline));
                 }
                 return scoredEvent;

@@ -19,12 +19,17 @@ import java.util.List;
 import java.util.Objects;
 
 /** Immutable, bounded, redacted description of the private Graph read result. */
-record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescription> witnesses, Binding binding) {
+record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescription> witnesses, Binding binding,
+                             Corroboration corroboration) {
     static final int MAX_WITNESSES = 1;
     private static final Duration MAX_WITNESS_WINDOW = Duration.ofDays(30);
 
+    GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescription> witnesses, Binding binding) {
+        this(status, reason, witnesses, binding, null);
+    }
+
     GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescription> witnesses) {
-        this(status, reason, witnesses, null);
+        this(status, reason, witnesses, null, null);
     }
 
     GraphRiskEvidenceRead {
@@ -34,15 +39,24 @@ record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescripti
         if (witnesses.size() > MAX_WITNESSES) {
             throw new IllegalArgumentException("GRAPH_EVIDENCE_WITNESS_LIMIT");
         }
-        boolean positive = status == Status.VERIFIED_POSITIVE;
+        boolean observed = status == Status.VERIFIED_POSITIVE;
+        boolean corroborated = status == Status.VERIFIED_CORROBORATED_RISK_PATTERN;
+        boolean positive = observed || corroborated;
         if (positive != (witnesses.size() == 1)
-                || positive != (reason == Reason.PRIOR_ASSOCIATION_OBSERVED)
-                || (!positive && reason == Reason.PRIOR_ASSOCIATION_OBSERVED)
+                || observed != (reason == Reason.PRIOR_ASSOCIATION_OBSERVED)
+                || corroborated != (reason == Reason.INDEPENDENTLY_CORROBORATED_PRIOR_RISK_PATTERN)
                 || !reason.allowedFor(status)) {
             throw new IllegalArgumentException("GRAPH_EVIDENCE_READ_INCONSISTENT");
         }
         if (positive && binding != null && !witnesses.getFirst().hasStableIdentity()) {
             throw new IllegalArgumentException("GRAPH_WITNESS_COMMITMENT_REQUIRED");
+        }
+        if (corroborated && (binding == null || corroboration == null
+                || !corroboration.matches(witnesses.getFirst()))) {
+            throw new IllegalArgumentException("GRAPH_CORROBORATION_BINDING_REQUIRED");
+        }
+        if (!corroborated && corroboration != null) {
+            throw new IllegalArgumentException("GRAPH_CORROBORATION_STATUS_MISMATCH");
         }
     }
 
@@ -56,6 +70,25 @@ record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescripti
         return new GraphRiskEvidenceRead(Status.VERIFIED_POSITIVE, Reason.PRIOR_ASSOCIATION_OBSERVED,
                 List.of(Objects.requireNonNull(witness, "GRAPH_WITNESS_REQUIRED")),
                 Binding.forContext(context, exactOccurrenceIdentity));
+    }
+
+    static GraphRiskEvidenceRead verifiedCorroborated(WitnessDescription witness, Corroboration corroboration,
+                                                       ScoringContext context, String exactOccurrenceIdentity) {
+        return new GraphRiskEvidenceRead(Status.VERIFIED_CORROBORATED_RISK_PATTERN,
+                Reason.INDEPENDENTLY_CORROBORATED_PRIOR_RISK_PATTERN,
+                List.of(Objects.requireNonNull(witness, "GRAPH_WITNESS_REQUIRED")),
+                Binding.forContext(context, exactOccurrenceIdentity),
+                Objects.requireNonNull(corroboration, "GRAPH_CORROBORATION_REQUIRED"));
+    }
+
+    boolean positive() { return status == Status.VERIFIED_POSITIVE || status == Status.VERIFIED_CORROBORATED_RISK_PATTERN; }
+
+    /** The underlying owner-verified relation is the shared correlation group for Device and Graph. */
+    String correlationGroupCommitment() {
+        if (!positive() || !witnesses.getFirst().hasStableIdentity()) {
+            throw new IllegalStateException("GRAPH_WITNESS_COMMITMENT_REQUIRED");
+        }
+        return witnesses.getFirst().stableWitnessCommitment();
     }
 
     static GraphRiskEvidenceRead pending(Reason reason) {
@@ -80,7 +113,7 @@ record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescripti
 
     /** Compares independently authorized reads of one bound witness while allowing its read clock to advance. */
     boolean sameBoundWitnessAtNonRegressingReadTime(GraphRiskEvidenceRead fresh) {
-        if (status != Status.VERIFIED_POSITIVE || fresh == null || fresh.status != Status.VERIFIED_POSITIVE
+        if (!positive() || fresh == null || !fresh.positive() || status != fresh.status
                 || binding == null || !binding.equals(fresh.binding)
                 || witnesses.size() != 1 || fresh.witnesses.size() != 1) {
             return false;
@@ -91,7 +124,9 @@ record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescripti
                 && previous.rootEventTime().equals(current.rootEventTime())
                 && previous.priorEventTime().equals(current.priorEventTime())
                 && previous.graphAssociationAdmittedAt().equals(current.graphAssociationAdmittedAt())
+                && Objects.equals(previous.priorOccurrenceCommitment(), current.priorOccurrenceCommitment())
                 && previous.stableWitnessCommitment().equals(current.stableWitnessCommitment())
+                && Objects.equals(corroboration, fresh.corroboration)
                 && !current.diagnosticReadAt().isBefore(previous.diagnosticReadAt());
     }
 
@@ -105,6 +140,7 @@ record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescripti
 
     enum Status {
         VERIFIED_POSITIVE,
+        VERIFIED_CORROBORATED_RISK_PATTERN,
         PENDING,
         UNAVAILABLE,
         DENIED,
@@ -114,6 +150,7 @@ record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescripti
 
     enum Reason {
         PRIOR_ASSOCIATION_OBSERVED,
+        INDEPENDENTLY_CORROBORATED_PRIOR_RISK_PATTERN,
         PROVIDER_NOT_CONFIGURED,
         OWNER_PENDING,
         OWNER_UNAVAILABLE,
@@ -125,6 +162,7 @@ record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescripti
         boolean allowedFor(Status status) {
             return switch (status) {
                 case VERIFIED_POSITIVE -> this == PRIOR_ASSOCIATION_OBSERVED;
+                case VERIFIED_CORROBORATED_RISK_PATTERN -> this == INDEPENDENTLY_CORROBORATED_PRIOR_RISK_PATTERN;
                 case PENDING -> this == OWNER_PENDING;
                 case UNAVAILABLE -> this == PROVIDER_NOT_CONFIGURED || this == OWNER_UNAVAILABLE
                         || this == DEADLINE_EXCEEDED;
@@ -132,6 +170,48 @@ record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescripti
                 case CONFLICT -> this == OWNER_CONFLICT;
                 case TRUNCATED_UNVERIFIED -> this == CANDIDATE_SET_INCOMPLETE;
             };
+        }
+    }
+
+    /** Opaque, owner-verified mature outcome for the exact prior occurrence in the Graph witness. */
+    record Corroboration(String priorOccurrenceCommitment, String outcomeEvidenceCommitment,
+                         String independentAuthorityReference, Outcome outcome,
+                         Instant outcomeMatureAt, Instant outcomeAvailableAt, Instant validUntil) {
+        Corroboration {
+            if (!isDigest(priorOccurrenceCommitment) || !isDigest(outcomeEvidenceCommitment)
+                    || independentAuthorityReference == null
+                    || !independentAuthorityReference.matches("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")) {
+                throw new IllegalArgumentException("GRAPH_CORROBORATION_REFERENCE_INVALID");
+            }
+            Objects.requireNonNull(outcome, "GRAPH_CORROBORATION_OUTCOME_REQUIRED");
+            requireMillis(outcomeMatureAt);
+            requireMillis(outcomeAvailableAt);
+            requireMillis(validUntil);
+            if (outcomeMatureAt.isAfter(outcomeAvailableAt) || !validUntil.isAfter(outcomeAvailableAt)) {
+                throw new IllegalArgumentException("GRAPH_CORROBORATION_TIME_ORDER_INVALID");
+            }
+        }
+
+        private boolean matches(WitnessDescription witness) {
+            return outcome == Outcome.CONFIRMED_FRAUD && witness != null
+                    && priorOccurrenceCommitment.equals(witness.priorOccurrenceCommitment())
+                    && !outcomeMatureAt.isBefore(witness.priorEventTime())
+                    && outcomeMatureAt.isBefore(witness.rootEventTime())
+                    && !outcomeAvailableAt.isAfter(witness.rootEventTime())
+                    && validUntil.isAfter(witness.diagnosticReadAt());
+        }
+
+        @Override public String toString() { return "GraphPriorOutcomeCorroboration[redacted]"; }
+    }
+
+    enum Outcome { CONFIRMED_FRAUD }
+
+    private static boolean isDigest(String value) { return value != null && value.matches("[0-9a-f]{64}"); }
+
+    private static void requireMillis(Instant value) {
+        Objects.requireNonNull(value, "GRAPH_CORROBORATION_TIME_REQUIRED");
+        if (value.getNano() % ChronoUnit.MILLIS.getDuration().toNanos() != 0) {
+            throw new IllegalArgumentException("GRAPH_CORROBORATION_TIME_PRECISION_INVALID");
         }
     }
 
@@ -249,10 +329,17 @@ record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescripti
     /** Carries temporal meaning only; source and occurrence identifiers remain inside the authority adapter. */
     record WitnessDescription(Instant rootEventTime, Instant priorEventTime,
                                Instant graphAssociationAdmittedAt, Instant diagnosticReadAt,
-                               String stableWitnessCommitment) {
+                               String stableWitnessCommitment, String priorOccurrenceCommitment) {
+        WitnessDescription(Instant rootEventTime, Instant priorEventTime,
+                           Instant graphAssociationAdmittedAt, Instant diagnosticReadAt,
+                           String stableWitnessCommitment) {
+            this(rootEventTime, priorEventTime, graphAssociationAdmittedAt, diagnosticReadAt,
+                    stableWitnessCommitment, null);
+        }
+
         WitnessDescription(Instant rootEventTime, Instant priorEventTime,
                            Instant graphAssociationAdmittedAt, Instant diagnosticReadAt) {
-            this(rootEventTime, priorEventTime, graphAssociationAdmittedAt, diagnosticReadAt, null);
+            this(rootEventTime, priorEventTime, graphAssociationAdmittedAt, diagnosticReadAt, null, null);
         }
 
         WitnessDescription {
@@ -262,6 +349,9 @@ record GraphRiskEvidenceRead(Status status, Reason reason, List<WitnessDescripti
             requireMillis(diagnosticReadAt);
             if (stableWitnessCommitment != null && !isDigest(stableWitnessCommitment)) {
                 throw new IllegalArgumentException("GRAPH_WITNESS_COMMITMENT_INVALID");
+            }
+            if (priorOccurrenceCommitment != null && !isDigest(priorOccurrenceCommitment)) {
+                throw new IllegalArgumentException("GRAPH_PRIOR_OCCURRENCE_COMMITMENT_INVALID");
             }
             Duration priorWindow = Duration.between(priorEventTime, rootEventTime);
             if (!priorEventTime.isBefore(rootEventTime) || priorWindow.compareTo(MAX_WITNESS_WINDOW) > 0

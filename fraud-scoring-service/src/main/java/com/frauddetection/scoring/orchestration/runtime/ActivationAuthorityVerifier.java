@@ -187,7 +187,7 @@ final class ActivationAuthorityVerifier {
     ) {
         SourceScope source = sourceEvidence.scope();
         if (!source.issuer().equals(assessment.sourceIssuer())
-                || !source.sourceEventId().equals(plan.occurrence().eventId())
+                || !source.sourceEventId().equals(plan.occurrence().sourceEventId())
                 || !source.institution().equals(plan.scope().institution())
                 || !source.institution().equals(assessment.institution())
                 || !source.source().equals(plan.scope().source())

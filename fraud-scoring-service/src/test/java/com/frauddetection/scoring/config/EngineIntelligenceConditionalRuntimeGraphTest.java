@@ -19,6 +19,10 @@ import com.frauddetection.scoring.orchestration.aggregation.NoOpEngineIntelligen
 import com.frauddetection.scoring.orchestration.aggregation.MicrometerEngineIntelligenceEmissionMetrics;
 import com.frauddetection.scoring.orchestration.aggregation.PublicEngineIntelligenceMapper;
 import com.frauddetection.scoring.orchestration.runtime.BoundedFraudEngineExecutor;
+import com.frauddetection.scoring.service.MlFraudScoringEngine;
+import com.frauddetection.scoring.service.RuleBasedFraudScoringEngine;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
@@ -65,14 +69,20 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
             assertThat(context).hasSingleBean(FraudSignalEngineRegistry.class);
             assertThat(context).hasSingleBean(RuleBasedSignalEngine.class);
             assertThat(context).hasSingleBean(PythonMlSignalEngine.class);
-            assertThat(context).doesNotHaveBean(VelocitySignalEngine.class);
+            assertThat(context).hasSingleBean(VelocitySignalEngine.class);
             assertThat(context).doesNotHaveBean(DeviceRiskSignalEngine.class);
             var registeredEngines = context.getBean(FraudSignalEngineRegistry.class).orderedEngines();
             assertThat(registeredEngines)
                     .extracting(engine -> engine.descriptor().engineId())
+                    .containsExactly("rules.primary", "ml.python.primary", "velocity.primary");
+            assertThat(context.getBean(FraudSignalEngineRegistry.class)
+                    .enginesForPhase(FraudEngineIdentityContract.ExecutionPhase.PRE_SCORE))
+                    .extracting(engine -> engine.descriptor().engineId())
                     .containsExactly("rules.primary", "ml.python.primary");
-            assertThat(registeredEngines).extracting(engine -> engine.descriptor().engineId())
-                    .doesNotContain("velocity.primary", "device.primary", "merchant.primary", "graph.primary");
+            assertThat(context.getBean(FraudSignalEngineRegistry.class)
+                    .enginesForPhase(FraudEngineIdentityContract.ExecutionPhase.POST_PUBLICATION))
+                    .extracting(engine -> engine.descriptor().engineId())
+                    .containsExactly("velocity.primary");
             assertThat(context).hasSingleBean(BoundedFraudEngineExecutor.class);
             assertThat(context).hasSingleBean(FraudEngineAggregationService.class);
             assertThat(context).hasSingleBean(PublicEngineIntelligenceMapper.class);
@@ -111,6 +121,22 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
     }
 
     @Test
+    void disabledEmissionKeepsSharedRuntimeWhenScoringAdaptersAreAvailable() {
+        contextRunner()
+                .withPropertyValues(EngineIntelligenceEmissionProperties.PROPERTY_NAME + "=false")
+                .withBean(RuleBasedFraudScoringEngine.class, () -> mock(RuleBasedFraudScoringEngine.class))
+                .withBean(MlFraudScoringEngine.class, () -> mock(MlFraudScoringEngine.class))
+                .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(FraudScoringOrchestrator.class);
+                    assertThat(context).hasSingleBean(FraudSignalEngineRegistry.class);
+                    assertThat(context).hasSingleBean(VelocitySignalEngine.class);
+                    assertThat(context).doesNotHaveBean(EngineIntelligenceDiagnosticEnrichmentPipeline.class);
+                });
+    }
+
+    @Test
     void applicationYmlHasNoIndependentPrepublicationVelocityToggle() {
         YamlPropertiesFactoryBean yaml = new YamlPropertiesFactoryBean();
         yaml.setResources(new ClassPathResource("application.yml"));
@@ -127,10 +153,10 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
         enabledContextRunner()
                 .withPropertyValues("fraud.scoring.engines.velocity.enabled=true")
                 .run(context -> {
-                    assertThat(context).hasNotFailed().doesNotHaveBean(VelocitySignalEngine.class);
+                    assertThat(context).hasNotFailed().hasSingleBean(VelocitySignalEngine.class);
                     assertThat(context.getBean(FraudSignalEngineRegistry.class).orderedEngines())
                             .extracting(engine -> engine.descriptor().engineId())
-                            .containsExactly("rules.primary", "ml.python.primary");
+                            .containsExactly("rules.primary", "ml.python.primary", "velocity.primary");
                 });
     }
 
@@ -139,16 +165,16 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
         enabledContextRunner()
                 .withPropertyValues("fraud.scoring.engines.velocity.enabled=false")
                 .run(context -> {
-                    assertThat(context).doesNotHaveBean(VelocitySignalEngine.class);
+                    assertThat(context).hasSingleBean(VelocitySignalEngine.class);
                     assertThat(context.getBean(FraudSignalEngineRegistry.class).orderedEngines())
                             .extracting(engine -> engine.descriptor().engineId())
-                            .containsExactly("rules.primary", "ml.python.primary");
+                            .containsExactly("rules.primary", "ml.python.primary", "velocity.primary");
                 });
     }
 
     @Test
-    void absentVelocityPropertyKeepsVelocityBeanAbsent() {
-        enabledContextRunner().run(context -> assertThat(context).doesNotHaveBean(VelocitySignalEngine.class));
+    void absentVelocityPropertyDoesNotChangeTheCanonicalRegistry() {
+        enabledContextRunner().run(context -> assertThat(context).hasSingleBean(VelocitySignalEngine.class));
     }
 
     @Test
@@ -205,7 +231,7 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
                     assertThat(context).doesNotHaveBean(DeviceRiskSignalEngine.class);
                     assertThat(context.getBean(FraudSignalEngineRegistry.class).orderedEngines())
                             .extracting(engine -> engine.descriptor().engineId())
-                            .containsExactly("rules.primary", "ml.python.primary");
+                            .containsExactly("rules.primary", "ml.python.primary", "velocity.primary");
                 });
     }
 
@@ -239,7 +265,7 @@ class EngineIntelligenceConditionalRuntimeGraphTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(FraudSignalEngineRegistry.class);
-                    assertThat(context).doesNotHaveBean(VelocitySignalEngine.class);
+                    assertThat(context).hasSingleBean(VelocitySignalEngine.class);
                 });
     }
 

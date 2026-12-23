@@ -9,7 +9,10 @@ import com.frauddetection.common.events.source.SourceOccurrenceRunId;
 import com.frauddetection.scoring.config.ScoringMode;
 import com.frauddetection.scoring.service.MlFraudScoringEngine;
 import com.frauddetection.scoring.service.RuleBasedFraudScoringEngine;
+import com.frauddetection.scoring.orchestration.runtime.MonotonicTicker;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
 
@@ -41,6 +44,17 @@ public final class FraudScoringRequest {
             SourceLineage sourceLineage,
             String runId
     ) {
+        this(event, featureSnapshot, sourceLineage, runId, Clock.systemUTC(), MonotonicTicker.system());
+    }
+
+    public FraudScoringRequest(
+            TransactionEnrichedEvent event,
+            Map<String, Object> featureSnapshot,
+            SourceLineage sourceLineage,
+            String runId,
+            Clock clock,
+            MonotonicTicker ticker
+    ) {
         this.event = Objects.requireNonNull(event, "event");
         this.featureSnapshot = FeatureSnapshotWireValueNormalizer.normalize(
                 Objects.requireNonNull(featureSnapshot, "featureSnapshot")
@@ -52,7 +66,9 @@ public final class FraudScoringRequest {
                 event,
                 this.featureSnapshot,
                 this.sourceLineage,
-                this.runId
+                this.runId,
+                clock,
+                ticker
         );
     }
 
@@ -77,6 +93,10 @@ public final class FraudScoringRequest {
     @JsonIgnore
     public OccurrenceScoringResultReuse occurrenceResults() {
         return occurrenceResults;
+    }
+
+    public Instant now() {
+        return occurrenceResults.now();
     }
 
     public FraudScoreResult scoreRules(
@@ -104,9 +124,19 @@ public final class FraudScoringRequest {
     }
 
     public static FraudScoringRequest from(TransactionEnrichedEvent event, SourceLineage lineage, String runId) {
+        return from(event, lineage, runId, Clock.systemUTC(), MonotonicTicker.system());
+    }
+
+    public static FraudScoringRequest from(
+            TransactionEnrichedEvent event,
+            SourceLineage lineage,
+            String runId,
+            Clock clock,
+            MonotonicTicker ticker
+    ) {
         Objects.requireNonNull(event, "event");
         Map<String, Object> snapshot = event.featureSnapshot() == null ? Map.of() : event.featureSnapshot();
-        return new FraudScoringRequest(event, snapshot, lineage, runId);
+        return new FraudScoringRequest(event, snapshot, lineage, runId, clock, ticker);
     }
 
     @Override

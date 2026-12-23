@@ -36,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MerchantRiskSignalPolicyTest {
     private static final Instant TIME = Instant.parse("2027-01-15T10:00:00Z");
     private static final Duration WINDOW = Duration.ofHours(1);
+    private static final int MINIMUM_BASELINE_SUPPORT = 2;
     private static final ScopeClaim SCOPE = new ScopeClaim(token(1), token(2), token(3), token(4), token(5), 1);
     private static final OccurrenceClaim OCCURRENCE = new OccurrenceClaim(token(6), token(7), token(8), 10, TIME, token(9));
     private static final Provenance PROVENANCE = new Provenance(TIME.plusSeconds(60), TIME.minusSeconds(10800),
@@ -43,10 +44,15 @@ class MerchantRiskSignalPolicyTest {
 
     @ParameterizedTest
     @CsvSource({"0,0,true", "0,5,true", "1,0,false", "1,1,false", "100,1,false", "1,100,false", "25000,0,false", "0,25000,true"})
-    void fiveSignalTruthTableOnlyBoundedNoveltyHasAnInformativePositiveOrNegative(int recent, int baseline, boolean absent) {
+    void completeEqualWindowsSupportOnlyBoundedActivityComparisonAndRecentNovelty(int recent, int baseline, boolean absent) {
         Evaluation result = evaluate(profile(recent, baseline));
         assertOutcome(result, Signal.MERCHANT_FRAUD_RATE, State.UNSUPPORTED, null, MERCHANT_FRAUD_RATE_LABELS_UNSUPPORTED);
-        assertOutcome(result, Signal.MERCHANT_ACTIVITY_SPIKE, State.UNSUPPORTED, null, MERCHANT_SPIKE_METHOD_NOT_VALIDATED);
+        if (baseline < MINIMUM_BASELINE_SUPPORT) {
+            assertOutcome(result, Signal.MERCHANT_ACTIVITY_SPIKE, State.UNAVAILABLE, null, MERCHANT_ACTIVITY_SUPPORT_BELOW_MINIMUM);
+        } else {
+            assertOutcome(result, Signal.MERCHANT_ACTIVITY_SPIKE, State.AVAILABLE, recent > baseline,
+                    recent > baseline ? MERCHANT_ACTIVITY_ABOVE_BASELINE : MERCHANT_ACTIVITY_NOT_ABOVE_BASELINE);
+        }
         assertOutcome(result, Signal.MERCHANT_CATEGORY_CONTEXT, State.UNSUPPORTED, null, MERCHANT_CATEGORY_METHOD_NOT_VALIDATED);
         assertOutcome(result, Signal.MERCHANT_POPULATION_CONCENTRATION, State.UNAVAILABLE, null, MERCHANT_CONCENTRATION_POPULATION_UNAVAILABLE);
         assertOutcome(result, Signal.MERCHANT_FIRST_OBSERVED_IN_WINDOW, State.AVAILABLE, absent,
@@ -69,10 +75,15 @@ class MerchantRiskSignalPolicyTest {
     }
 
     @Test
-    void apparentlyLargeSpikesTinySamplesAndZeroDenominatorsCannotInventAMethodologyOrFraudRate() {
+    void zeroOrUnderSupportedBaselineCannotManufactureAnActivityContribution() {
         for (int[] counts : new int[][] {{0, 0}, {1, 0}, {0, 1}, {1, 1}, {24_999, 1}, {1, 24_999}}) {
             Evaluation result = evaluate(profile(counts[0], counts[1]));
-            assertOutcome(result, Signal.MERCHANT_ACTIVITY_SPIKE, State.UNSUPPORTED, null, MERCHANT_SPIKE_METHOD_NOT_VALIDATED);
+            if (counts[1] < MINIMUM_BASELINE_SUPPORT) {
+                assertOutcome(result, Signal.MERCHANT_ACTIVITY_SPIKE, State.UNAVAILABLE, null, MERCHANT_ACTIVITY_SUPPORT_BELOW_MINIMUM);
+            } else {
+                assertOutcome(result, Signal.MERCHANT_ACTIVITY_SPIKE, State.AVAILABLE, counts[0] > counts[1],
+                        counts[0] > counts[1] ? MERCHANT_ACTIVITY_ABOVE_BASELINE : MERCHANT_ACTIVITY_NOT_ABOVE_BASELINE);
+            }
             assertOutcome(result, Signal.MERCHANT_FRAUD_RATE, State.UNSUPPORTED, null, MERCHANT_FRAUD_RATE_LABELS_UNSUPPORTED);
             assertOutcome(result, Signal.MERCHANT_POPULATION_CONCENTRATION, State.UNAVAILABLE, null, MERCHANT_CONCENTRATION_POPULATION_UNAVAILABLE);
             assertThat(result.score()).isNull();
@@ -80,9 +91,25 @@ class MerchantRiskSignalPolicyTest {
     }
 
     @Test
+    void unequalDurationWindowsDoNotBecomeAnActivityComparison() {
+        Duration shortBaseline = Duration.ofMinutes(30);
+        MerchantProfile profile = profile(available(TIME.minus(WINDOW), TIME, 4),
+                available(TIME.minus(WINDOW).minus(shortBaseline), TIME.minus(WINDOW), 2));
+        MerchantRiskSignalPolicy policy = new MerchantRiskSignalPolicy(WINDOW, shortBaseline,
+                MINIMUM_BASELINE_SUPPORT, admission(profile));
+
+        Evaluation result = policy.evaluate(SCOPE, OCCURRENCE, profile);
+
+        assertOutcome(result, Signal.MERCHANT_ACTIVITY_SPIKE, State.UNSUPPORTED, null,
+                MERCHANT_SPIKE_METHOD_NOT_VALIDATED);
+        assertThat(outcome(result, Signal.MERCHANT_ACTIVITY_SPIKE).coverage())
+                .isEqualTo(Coverage.COMPLETE_COMPARISON_WINDOWS);
+    }
+
+    @Test
     void aWellFormedAvailableProfileAndMatchingTokensAreNotAdmission() {
         MerchantProfile profile = profile(0, 0);
-        allBlocked(new MerchantRiskSignalPolicy(WINDOW, WINDOW, null).evaluate(SCOPE, OCCURRENCE, profile), MERCHANT_NOT_ADMITTED);
+        allBlocked(new MerchantRiskSignalPolicy(WINDOW, WINDOW, MINIMUM_BASELINE_SUPPORT, null).evaluate(SCOPE, OCCURRENCE, profile), MERCHANT_NOT_ADMITTED);
         MerchantRiskSignalPolicy policy = policy(profile);
         allBlocked(policy.evaluate(null, OCCURRENCE, profile), MERCHANT_NOT_ADMITTED);
         allBlocked(policy.evaluate(SCOPE, null, profile), MERCHANT_NOT_ADMITTED);
@@ -93,7 +120,7 @@ class MerchantRiskSignalPolicyTest {
     @Test
     void admissionFailuresCannotLeakIssuerMessagesOrBecomeANegativeRiskFinding() {
         String sensitive = "raw-merchant-bank-secret";
-        var policy = new MerchantRiskSignalPolicy(WINDOW, WINDOW, (scope, occurrence, profile) -> {
+        var policy = new MerchantRiskSignalPolicy(WINDOW, WINDOW, MINIMUM_BASELINE_SUPPORT, (scope, occurrence, profile) -> {
             throw new IllegalStateException(sensitive, new RuntimeException(token(55)));
         });
         Evaluation result = policy.evaluate(SCOPE, OCCURRENCE, profile(0, 0));
@@ -112,7 +139,8 @@ class MerchantRiskSignalPolicyTest {
                 new ScopeClaim(SCOPE.issuerRef(), SCOPE.institutionRef(), SCOPE.sourceRef(), SCOPE.sourceEpochRef(), token(99), 1),
                 new ScopeClaim(SCOPE.issuerRef(), SCOPE.institutionRef(), SCOPE.sourceRef(), SCOPE.sourceEpochRef(), SCOPE.merchantRef(), 2))) {
             // Even an explicitly assumed test authorization cannot bypass the policy's independent binding comparison.
-            var policy = new MerchantRiskSignalPolicy(WINDOW, WINDOW, new TestOnlyProfileAdmission(Set.of(new Binding(expected, OCCURRENCE, profile))));
+            var policy = new MerchantRiskSignalPolicy(WINDOW, WINDOW, MINIMUM_BASELINE_SUPPORT,
+                    new TestOnlyProfileAdmission(Set.of(new Binding(expected, OCCURRENCE, profile))));
             allBlocked(policy.evaluate(expected, OCCURRENCE, profile), MERCHANT_SCOPE_MISMATCH);
         }
     }
@@ -127,7 +155,8 @@ class MerchantRiskSignalPolicyTest {
                 new OccurrenceClaim(token(6), token(7), token(8), 11, TIME, token(9)),
                 new OccurrenceClaim(token(6), token(7), token(8), 10, TIME.plusMillis(1), token(9)),
                 new OccurrenceClaim(token(6), token(7), token(8), 10, TIME, token(99)))) {
-            var policy = new MerchantRiskSignalPolicy(WINDOW, WINDOW, new TestOnlyProfileAdmission(Set.of(new Binding(SCOPE, expected, profile))));
+            var policy = new MerchantRiskSignalPolicy(WINDOW, WINDOW, MINIMUM_BASELINE_SUPPORT,
+                    new TestOnlyProfileAdmission(Set.of(new Binding(SCOPE, expected, profile))));
             allBlocked(policy.evaluate(SCOPE, expected, profile), MERCHANT_OCCURRENCE_MISMATCH);
         }
     }
@@ -136,11 +165,11 @@ class MerchantRiskSignalPolicyTest {
     void exactAnalysisWindowsCannotBeShortenedToManufactureNoveltyOrSilentlyRebased() {
         MerchantProfile profile = profile(0, 0);
         for (Duration recent : List.of(WINDOW.minusMillis(1), WINDOW.plusMillis(1))) {
-            var policy = new MerchantRiskSignalPolicy(recent, WINDOW, admission(profile));
+            var policy = new MerchantRiskSignalPolicy(recent, WINDOW, MINIMUM_BASELINE_SUPPORT, admission(profile));
             allBlocked(policy.evaluate(SCOPE, OCCURRENCE, profile), MERCHANT_WINDOW_MISMATCH);
         }
         for (Duration baseline : List.of(WINDOW.minusMillis(1), WINDOW.plusMillis(1))) {
-            var policy = new MerchantRiskSignalPolicy(WINDOW, baseline, admission(profile));
+            var policy = new MerchantRiskSignalPolicy(WINDOW, baseline, MINIMUM_BASELINE_SUPPORT, admission(profile));
             allBlocked(policy.evaluate(SCOPE, OCCURRENCE, profile), MERCHANT_WINDOW_MISMATCH);
         }
     }
@@ -160,8 +189,8 @@ class MerchantRiskSignalPolicyTest {
                     assertThat(novelty.state()).isEqualTo(recentAvailable ? State.AVAILABLE : State.UNAVAILABLE);
                     SignalOutcome spike = outcome(result, Signal.MERCHANT_ACTIVITY_SPIKE);
                     assertThat(spike.observed()).isNull();
-                    assertThat(spike.state()).isEqualTo(recentAvailable && baselineAvailable ? State.UNSUPPORTED : State.UNAVAILABLE);
-                    assertThat(spike.reason()).isEqualTo(recentAvailable && baselineAvailable ? MERCHANT_SPIKE_METHOD_NOT_VALIDATED
+                    assertThat(spike.state()).isEqualTo(State.UNAVAILABLE);
+                    assertThat(spike.reason()).isEqualTo(recentAvailable && baselineAvailable ? MERCHANT_ACTIVITY_SUPPORT_BELOW_MINIMUM
                             : MerchantRiskSignalReasonCode.fromProfile(reason));
                     assertThat(result.score()).isNull();
                 }
@@ -260,10 +289,11 @@ class MerchantRiskSignalPolicyTest {
     @Test
     void analysisWindowsHaveNoImplicitProductionDefaultsAndRespectSoftwareBounds() {
         for (Duration bad : Arrays.asList(null, Duration.ZERO, Duration.ofMillis(-1), Duration.ofNanos(1), Duration.ofDays(31))) {
-            assertThatThrownBy(() -> new MerchantRiskSignalPolicy(bad, WINDOW, null)).hasMessage("MERCHANT_POLICY_WINDOWS");
-            assertThatThrownBy(() -> new MerchantRiskSignalPolicy(WINDOW, bad, null)).hasMessage("MERCHANT_POLICY_WINDOWS");
+            assertThatThrownBy(() -> new MerchantRiskSignalPolicy(bad, WINDOW, MINIMUM_BASELINE_SUPPORT, null)).hasMessage("MERCHANT_POLICY_WINDOWS");
+            assertThatThrownBy(() -> new MerchantRiskSignalPolicy(WINDOW, bad, MINIMUM_BASELINE_SUPPORT, null)).hasMessage("MERCHANT_POLICY_WINDOWS");
         }
-        assertThatThrownBy(() -> new MerchantRiskSignalPolicy(Duration.ofDays(30), WINDOW, null)).hasMessage("MERCHANT_POLICY_WINDOWS");
+        assertThatThrownBy(() -> new MerchantRiskSignalPolicy(Duration.ofDays(30), WINDOW, MINIMUM_BASELINE_SUPPORT, null)).hasMessage("MERCHANT_POLICY_WINDOWS");
+        assertThatThrownBy(() -> new MerchantRiskSignalPolicy(WINDOW, WINDOW, 0, null)).hasMessage("MERCHANT_POLICY_MINIMUM_SUPPORT");
     }
 
     @Test
@@ -283,7 +313,9 @@ class MerchantRiskSignalPolicyTest {
     }
 
     private static Evaluation evaluate(MerchantProfile profile) { return policy(profile).evaluate(SCOPE, OCCURRENCE, profile); }
-    private static MerchantRiskSignalPolicy policy(MerchantProfile profile) { return new MerchantRiskSignalPolicy(WINDOW, WINDOW, admission(profile)); }
+    private static MerchantRiskSignalPolicy policy(MerchantProfile profile) {
+        return new MerchantRiskSignalPolicy(WINDOW, WINDOW, MINIMUM_BASELINE_SUPPORT, admission(profile));
+    }
     private static TestOnlyProfileAdmission admission(MerchantProfile profile) {
         return new TestOnlyProfileAdmission(Set.of(new Binding(SCOPE, OCCURRENCE, profile)));
     }

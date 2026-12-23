@@ -39,9 +39,10 @@ import static com.mongodb.client.model.Updates.*;
 public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluationAccess {
     public static final String INITIAL_RUN = SourceOccurrenceRunId.INITIAL_RUN;
     private static final JsonMapper JSON = JsonMapper.builder().findAndAddModules().build();
+    static final Duration MAX_POST_PUBLICATION_WINDOW = Duration.ofMinutes(15);
     private static final TransactionOptions TX = TransactionOptions.builder().readConcern(ReadConcern.SNAPSHOT)
             .writeConcern(WriteConcern.MAJORITY).readPreference(ReadPreference.primary()).build();
-    public enum Status { ABSENT, PENDING, PUBLISHING, PUBLISHED, RETRY_EXHAUSTED, UNAVAILABLE, CONFLICT, UNVERIFIED }
+    public enum Status { ABSENT, PENDING, PUBLISHING, PUBLISHED, RETRY_EXHAUSTED, EXPIRED, UNAVAILABLE, CONFLICT, UNVERIFIED }
     public enum RedriveReason { BROKER_RECOVERED, OPERATOR_RECONCILIATION }
     public enum LaterAssessmentWriteStatus { STORED, REPLAY, CONFLICT, DENIED, EXPIRED, UNAVAILABLE }
     public record LaterAssessmentWriteResult(LaterAssessmentWriteStatus status, String commitment) {
@@ -200,9 +201,6 @@ public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluatio
                             ? "WAITING_PUBLICATION" : "NOT_APPLICABLE")
                     .append("postPublicationAttempts", 0)
                     .append("postPublicationNextAttemptAt", Date.from(now));
-            if (INITIAL_RUN.equals(runId) && candidate.engineIntelligence() != null) {
-                row.append("postPublicationDeadline", Date.from(expiry));
-            }
             // The encrypted transport snapshot must survive the actual serializer/deserializer without changing occurrence identity.
             byte[] bytes = SourceScoredOccurrence.bytes(JSON, candidate);
             var decoded = new JacksonKafkaDeserializer<>(TransactionScoredEvent.class).deserialize("private-scored-outbox", bytes);
@@ -290,6 +288,15 @@ public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluatio
         return transaction(session -> {
             Document row = db.getCollection(OCCURRENCES).find(session, eq("_id", id)).first();
             if (row == null) { return result(Status.UNAVAILABLE); }
+            Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
+            Date expiry = row.getDate("expiresAt");
+            if (expiry == null || !expiry.toInstant().isAfter(now)) {
+                db.getCollection(OCCURRENCES).updateOne(session,
+                        and(eq("_id", id), eq("state", "PUBLISHING"), eq("leaseId", claimId)),
+                        combine(set("state", "EXPIRED"), set("postPublicationState", "EXPIRED"),
+                                unset("leaseId"), unset("leaseUntil")));
+                return result(Status.EXPIRED);
+            }
             Result restored = restore(session, row, row.getString("receiptId"), row.getString("enrichedCommitment"));
             if (restored.event == null || !SourceScoredOccurrence.fingerprint(acknowledged).equals(row.getString("fingerprint"))) {
                 return result(Status.CONFLICT);
@@ -297,12 +304,26 @@ public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluatio
             if (restored.status == Status.PUBLISHED) { return restored; }
             if (restored.status != Status.PUBLISHING || row.getInteger("attempts") < 1 || claimId == null
                     || !claimId.equals(row.getString("leaseId"))) { return result(Status.UNAVAILABLE); }
+            var updates = combine(set("state", "PUBLISHED"), unset("leaseId"), unset("leaseUntil"), unset("lastAttemptCode"));
+            if ("WAITING_PUBLICATION".equals(row.getString("postPublicationState"))) {
+                Instant deadline = postPublicationDeadline(now, expiry.toInstant());
+                if (!deadline.isAfter(now)) {
+                    updates = combine(updates, set("postPublicationState", "EXPIRED"));
+                } else {
+                    updates = combine(updates, set("postPublicationState", "PENDING"), set("postPublicationDeadline", Date.from(deadline)));
+                }
+            }
             if (db.getCollection(OCCURRENCES).updateOne(session, and(eq("_id", id), eq("state", "PUBLISHING"), eq("leaseId", claimId)),
-                    combine(set("state", "PUBLISHED"), unset("leaseId"), unset("leaseUntil"), unset("lastAttemptCode"))).getModifiedCount() != 1) { throw invalid(); }
-            db.getCollection(OCCURRENCES).updateOne(session,
-                    and(eq("_id", id), eq("postPublicationState", "WAITING_PUBLICATION")), set("postPublicationState", "PENDING"));
+                    updates).getModifiedCount() != 1) { throw invalid(); }
             return new Result(Status.PUBLISHED, id, restored.event);
         });
+    }
+
+    /** The handoff clock starts at durable broker acknowledgement and is capped by source/row expiry. */
+    static Instant postPublicationDeadline(Instant publishedAt, Instant occurrenceExpiresAt) {
+        if (publishedAt == null || occurrenceExpiresAt == null) { throw invalid(); }
+        Instant ownerDeadline = publishedAt.plus(MAX_POST_PUBLICATION_WINDOW);
+        return occurrenceExpiresAt.isBefore(ownerDeadline) ? occurrenceExpiresAt : ownerDeadline;
     }
 
     /** Returns bounded IDs for work that was made eligible only by durable PUBLISHED confirmation. */
@@ -316,6 +337,38 @@ public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluatio
                                 and(eq("postPublicationState", "LEASED"), lte("postPublicationLeaseUntil", now)))))
                 .sort(new Document("postPublicationNextAttemptAt", 1)).limit(limit)
                 .map(row -> row.getString("_id")).into(new ArrayList<>());
+    }
+
+    /** Terminalizes handoffs whose durable publication-relative lease window has elapsed. */
+    public int expirePostPublicationHandoffs(int limit) {
+        bounded(limit);
+        Date now = Date.from(clock.instant());
+        var rows = db.getCollection(OCCURRENCES).find(and(eq("state", "PUBLISHED"),
+                        in("postPublicationState", List.of("PENDING", "LEASED")),
+                        or(lte("postPublicationDeadline", now), lte("expiresAt", now))))
+                .limit(limit).into(new ArrayList<>());
+        int changed = 0;
+        for (Document row : rows) {
+            changed += (int) db.getCollection(OCCURRENCES).updateOne(
+                    and(eq("_id", row.getString("_id")), eq("state", "PUBLISHED"),
+                            in("postPublicationState", List.of("PENDING", "LEASED")),
+                            or(lte("postPublicationDeadline", now), lte("expiresAt", now))),
+                    combine(set("postPublicationState", "EXPIRED"), unset("postPublicationLeaseId"),
+                            unset("postPublicationLeaseUntil"))).getModifiedCount();
+        }
+        var exhausted = db.getCollection(OCCURRENCES).find(and(eq("state", "PUBLISHED"),
+                        in("postPublicationState", List.of("PENDING", "LEASED")), gt("postPublicationDeadline", now),
+                        gt("expiresAt", now), gte("postPublicationAttempts", 8)))
+                .limit(Math.max(0, limit - changed)).into(new ArrayList<>());
+        for (Document row : exhausted) {
+            changed += (int) db.getCollection(OCCURRENCES).updateOne(
+                    and(eq("_id", row.getString("_id")), eq("state", "PUBLISHED"),
+                            in("postPublicationState", List.of("PENDING", "LEASED")),
+                            gt("postPublicationDeadline", now), gt("expiresAt", now), gte("postPublicationAttempts", 8)),
+                    combine(set("postPublicationState", "EXHAUSTED"), unset("postPublicationLeaseId"),
+                            unset("postPublicationLeaseUntil"))).getModifiedCount();
+        }
+        return changed;
     }
 
     /** Claims only an exact, durable initial occurrence and rechecks its current signed source authority. */
@@ -360,22 +413,56 @@ public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluatio
     }
 
     /** Reconciles an exact owner response; replays with the same digest remain idempotent. */
-    public boolean completePostPublicationHandoff(String id, String leaseId, String requestDigest) {
-        if (id == null || leaseId == null || requestDigest == null || !requestDigest.matches("[0-9a-f]{64}")) { return false; }
+    public boolean completePostPublicationHandoff(
+            String id,
+            String leaseId,
+            String requestDigest,
+            Instant verifiedAt,
+            Instant validUntil
+    ) {
+        if (id == null || leaseId == null || requestDigest == null || !requestDigest.matches("[0-9a-f]{64}")
+                || verifiedAt == null || validUntil == null || !validUntil.isAfter(verifiedAt)) { return false; }
         return transactionValue(session -> {
             Document row = db.getCollection(OCCURRENCES).find(session, eq("_id", id)).first();
             if (row == null) { return false; }
             if ("COMPLETE".equals(row.getString("postPublicationState"))) {
-                return requestDigest.equals(row.getString("postPublicationRequestDigest"));
+                Date storedVerifiedAt = row.getDate("postPublicationVerifiedAt");
+                Date storedValidUntil = row.getDate("postPublicationValidUntil");
+                return requestDigest.equals(row.getString("postPublicationRequestDigest"))
+                        && storedVerifiedAt != null && storedVerifiedAt.toInstant().equals(verifiedAt)
+                        && storedValidUntil != null && storedValidUntil.toInstant().equals(validUntil);
             }
             if (!"LEASED".equals(row.getString("postPublicationState")) || !leaseId.equals(row.getString("postPublicationLeaseId"))) {
                 return false;
             }
+            Instant now = clock.instant();
+            Date deadlineDate = row.getDate("postPublicationDeadline");
+            Date expiryDate = row.getDate("expiresAt");
+            if (deadlineDate == null || expiryDate == null || !now.isBefore(deadlineDate.toInstant())
+                    || !now.isBefore(expiryDate.toInstant()) || !now.isBefore(validUntil)
+                    || verifiedAt.isAfter(now) || verifiedAt.isAfter(deadlineDate.toInstant())
+                    || validUntil.isAfter(deadlineDate.toInstant())) {
+                db.getCollection(OCCURRENCES).updateOne(session,
+                        and(eq("_id", id), eq("postPublicationState", "LEASED"), eq("postPublicationLeaseId", leaseId)),
+                        combine(set("postPublicationState", "EXPIRED"), unset("postPublicationLeaseId"), unset("postPublicationLeaseUntil")));
+                return false;
+            }
+            Result restored = restore(session, row, row.getString("receiptId"), row.getString("enrichedCommitment"));
+            SourceLineage authorization = lineage.recoverEnriched(session, row.getString("receiptId"), row.getString("enrichedCommitment"));
+            if (restored.status() != Status.PUBLISHED || restored.event() == null
+                    || authorization.state() != SourceLineage.State.VERIFIED) { return false; }
+            SourceOccurrenceAccess.Reference reference = new SourceOccurrenceAccess.Reference(restored.event().eventId(),
+                    restored.event().createdAt(), row.getString("fingerprint"));
+            String expectedDigest = PostPublicationOwnerHandoffRequest.from(
+                    authorization, reference, restored.event(), deadlineDate.toInstant()).digest();
+            if (!expectedDigest.equals(requestDigest)) { return false; }
             var updated = db.getCollection(OCCURRENCES).updateOne(session,
                     and(eq("_id", id), eq("state", "PUBLISHED"), eq("postPublicationState", "LEASED"),
-                            eq("postPublicationLeaseId", leaseId), gt("postPublicationLeaseUntil", Date.from(clock.instant())),
-                            gt("postPublicationDeadline", Date.from(clock.instant()))),
+                            eq("postPublicationLeaseId", leaseId), gt("postPublicationLeaseUntil", Date.from(now)),
+                            gt("postPublicationDeadline", Date.from(now)), gt("expiresAt", Date.from(now))),
                     combine(set("postPublicationState", "COMPLETE"), set("postPublicationRequestDigest", requestDigest),
+                            set("postPublicationVerifiedAt", Date.from(verifiedAt)),
+                            set("postPublicationValidUntil", Date.from(validUntil)),
                             unset("postPublicationLeaseId"), unset("postPublicationLeaseUntil")));
             return updated.getModifiedCount() == 1;
         }, false);
@@ -391,9 +478,14 @@ public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluatio
             Instant now = clock.instant();
             int attempts = row.getInteger("postPublicationAttempts", 0);
             Date deadline = row.getDate("postPublicationDeadline");
-            boolean exhausted = attempts >= 8 || deadline == null || !deadline.toInstant().isAfter(now);
+            Date expiry = row.getDate("expiresAt");
+            boolean expired = deadline == null || !deadline.toInstant().isAfter(now)
+                    || expiry == null || !expiry.toInstant().isAfter(now);
+            boolean exhausted = attempts >= 8;
             long delay = Math.min(60, 2L << Math.min(5, Math.max(0, attempts - 1)));
-            var updates = exhausted
+            var updates = expired
+                    ? combine(set("postPublicationState", "EXPIRED"), unset("postPublicationLeaseId"), unset("postPublicationLeaseUntil"))
+                    : exhausted
                     ? combine(set("postPublicationState", "EXHAUSTED"), unset("postPublicationLeaseId"), unset("postPublicationLeaseUntil"))
                     : combine(set("postPublicationState", "PENDING"), set("postPublicationNextAttemptAt", Date.from(now.plusSeconds(delay))),
                             unset("postPublicationLeaseId"), unset("postPublicationLeaseUntil"));
@@ -406,9 +498,18 @@ public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluatio
     /** Caller or exact occurrence conflicts are terminal and cannot be retried under a changed binding. */
     public void denyPostPublicationHandoff(String id, String leaseId, boolean conflict) {
         transaction(session -> {
+            Instant now = clock.instant();
+            Document row = db.getCollection(OCCURRENCES).find(session, eq("_id", id)).first();
+            if (row == null || !"LEASED".equals(row.getString("postPublicationState"))
+                    || !Objects.equals(leaseId, row.getString("postPublicationLeaseId"))) { return null; }
+            Date deadline = row.getDate("postPublicationDeadline");
+            Date expiry = row.getDate("expiresAt");
+            String terminal = deadline == null || expiry == null || !deadline.toInstant().isAfter(now)
+                    || !expiry.toInstant().isAfter(now) ? "EXPIRED" : conflict ? "CONFLICT" : "DENIED";
             db.getCollection(OCCURRENCES).updateOne(session,
-                    and(eq("_id", id), eq("postPublicationState", "LEASED"), eq("postPublicationLeaseId", leaseId)),
-                    combine(set("postPublicationState", conflict ? "CONFLICT" : "DENIED"),
+                    and(eq("_id", id), eq("postPublicationState", "LEASED"), eq("postPublicationLeaseId", leaseId),
+                            gt("postPublicationLeaseUntil", Date.from(now))),
+                    combine(set("postPublicationState", terminal),
                             unset("postPublicationLeaseId"), unset("postPublicationLeaseUntil")));
             return null;
         });
@@ -529,14 +630,36 @@ public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluatio
                 if (!matchesOccurrence(row, current, occurrence) || !INITIAL_RUN.equals(row.getString("runId"))) {
                     return new SourceLaterRiskAssessmentAccess.Resolution(SourceLaterRiskAssessmentAccess.State.CONFLICT, null);
                 }
-                if (!"PUBLISHED".equals(row.getString("state"))) { return SourceLaterRiskAssessmentAccess.Resolution.pending(); }
-                if (!"COMPLETE".equals(row.getString("postPublicationState"))) {
-                    return SourceLaterRiskAssessmentAccess.Resolution.pending();
-                }
                 Date expiry = row.getDate("expiresAt");
-                if (expiry == null || !expiry.toInstant().isAfter(clock.instant())
+                Instant now = clock.instant();
+                if (expiry == null || !expiry.toInstant().isAfter(now) || "EXPIRED".equals(row.getString("state"))
                         || "EXPIRED".equals(row.getString("laterAssessmentState"))) {
                     return new SourceLaterRiskAssessmentAccess.Resolution(SourceLaterRiskAssessmentAccess.State.EXPIRED, null);
+                }
+                if ("RETRY_EXHAUSTED".equals(row.getString("state"))) {
+                    return new SourceLaterRiskAssessmentAccess.Resolution(SourceLaterRiskAssessmentAccess.State.EXHAUSTED, null);
+                }
+                String handoffState = row.getString("postPublicationState");
+                Optional<SourceLaterRiskAssessmentAccess.Resolution> terminal = terminalPostPublicationResolution(handoffState);
+                if (terminal.isPresent()) { return terminal.orElseThrow(); }
+                if ("COMPLETE".equals(handoffState) && !postPublicationAuthorityCurrent(row, now)) {
+                    return new SourceLaterRiskAssessmentAccess.Resolution(SourceLaterRiskAssessmentAccess.State.EXPIRED, null);
+                }
+                Date handoffDeadline = row.getDate("postPublicationDeadline");
+                if (handoffDeadline != null && !handoffDeadline.toInstant().isAfter(now)
+                        && ("PENDING".equals(handoffState) || "LEASED".equals(handoffState))) {
+                    return new SourceLaterRiskAssessmentAccess.Resolution(SourceLaterRiskAssessmentAccess.State.EXPIRED, null);
+                }
+                if (!"PUBLISHED".equals(row.getString("state"))) {
+                    return "PENDING".equals(row.getString("state")) || "PUBLISHING".equals(row.getString("state"))
+                            ? SourceLaterRiskAssessmentAccess.Resolution.pending()
+                            : SourceLaterRiskAssessmentAccess.Resolution.unavailable();
+                }
+                if (!"COMPLETE".equals(handoffState)) {
+                    return "WAITING_PUBLICATION".equals(handoffState) || "PENDING".equals(handoffState)
+                            || "LEASED".equals(handoffState)
+                            ? SourceLaterRiskAssessmentAccess.Resolution.pending()
+                            : new SourceLaterRiskAssessmentAccess.Resolution(SourceLaterRiskAssessmentAccess.State.FAILED, null);
                 }
                 if (!"COMMITTED".equals(row.getString("laterAssessmentState"))) {
                     return SourceLaterRiskAssessmentAccess.Resolution.pending();
@@ -552,6 +675,29 @@ public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluatio
                 return SourceLaterRiskAssessmentAccess.Resolution.of(assessment);
             }, SourceLaterRiskAssessmentAccess.Resolution.unavailable());
         };
+    }
+
+    static Optional<SourceLaterRiskAssessmentAccess.Resolution> terminalPostPublicationResolution(String handoffState) {
+        return switch (handoffState == null ? "" : handoffState) {
+            case "NOT_APPLICABLE" -> Optional.of(SourceLaterRiskAssessmentAccess.Resolution.notApplicable());
+            case "DENIED" -> Optional.of(new SourceLaterRiskAssessmentAccess.Resolution(
+                    SourceLaterRiskAssessmentAccess.State.DENIED, null));
+            case "CONFLICT" -> Optional.of(new SourceLaterRiskAssessmentAccess.Resolution(
+                    SourceLaterRiskAssessmentAccess.State.CONFLICT, null));
+            case "EXHAUSTED" -> Optional.of(new SourceLaterRiskAssessmentAccess.Resolution(
+                    SourceLaterRiskAssessmentAccess.State.EXHAUSTED, null));
+            case "EXPIRED" -> Optional.of(new SourceLaterRiskAssessmentAccess.Resolution(
+                    SourceLaterRiskAssessmentAccess.State.EXPIRED, null));
+            default -> Optional.empty();
+        };
+    }
+
+    static boolean postPublicationAuthorityCurrent(Document row, Instant now) {
+        if (row == null || now == null) { return false; }
+        Date verifiedAt = row.getDate("postPublicationVerifiedAt");
+        Date validUntil = row.getDate("postPublicationValidUntil");
+        return verifiedAt != null && validUntil != null
+                && !verifiedAt.toInstant().isAfter(now) && now.isBefore(validUntil.toInstant());
     }
 
     /** Atomically commits one exact terminal assessment; same-content retries replay and changed content conflicts. */
@@ -577,6 +723,9 @@ public final class MongoSourceOccurrenceStore implements SourceBaselineEvaluatio
                     || !assessmentMatchesRow(assessment, authorization, row)
                     || assessment.assessedAt().isAfter(clock.instant())) {
                 return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.CONFLICT, null);
+            }
+            if (!postPublicationAuthorityCurrent(row, clock.instant())) {
+                return new LaterAssessmentWriteResult(LaterAssessmentWriteStatus.EXPIRED, null);
             }
             Date expiry = row.getDate("expiresAt");
             if (expiry == null || !expiry.toInstant().isAfter(clock.instant())) {

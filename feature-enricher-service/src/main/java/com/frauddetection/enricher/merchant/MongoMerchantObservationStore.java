@@ -730,6 +730,63 @@ final class MongoMerchantObservationStore implements MerchantObservationStore {
         } catch (MongoException unavailable) { throw failure("DIAGNOSTIC_READ_UNAVAILABLE"); }
     }
 
+    /** One bounded, transaction-consistent owner history read spanning both policy-owned windows. */
+    HistoryRead readHistory(Observation observation, java.time.Duration totalWindow, Instant evaluatedAt) {
+        authorize(() -> admission.requireObservation(Objects.requireNonNull(observation)));
+        authorize(() -> admission.requireRead(observation.scope()));
+        if (totalWindow == null || totalWindow.isZero() || totalWindow.isNegative()
+                || totalWindow.compareTo(com.frauddetection.common.events.merchant.MerchantProfile.MAX_TOTAL_WINDOW) > 0
+                || evaluatedAt == null || evaluatedAt.isBefore(observation.eventTime())) {
+            throw failure("HISTORY_WINDOW");
+        }
+        Instant from = observation.eventTime().minus(totalWindow);
+        try (ClientSession session = client.startSession()) {
+            session.startTransaction(TRANSACTION);
+            try {
+                Document source = source(session, observation.scope());
+                requireSource(source, observation.scope());
+                CoverageView coverageView = coverageView(session, observation.scope(), source);
+                Bson query = window(observation, from);
+                List<Document> rows = history.find(session, query).sort(ascending("eventTime", "sequence"))
+                        .hintString(MongoMerchantObservationSchema.HISTORY_WINDOW)
+                        .limit(limits.maxHistoryRows() + 1).into(new ArrayList<>());
+                List<Document> expected = candidates.find(session, and(query, eq("status", "COMMITTED")))
+                        .sort(ascending("eventTime", "sequence")).hintString(MongoMerchantObservationSchema.CANDIDATE_WINDOW)
+                        .limit(limits.maxHistoryRows() + 1).into(new ArrayList<>());
+                List<Document> receipts = manifest.find(session, query).sort(ascending("eventTime", "sequence"))
+                        .hintString(MongoMerchantObservationSchema.MANIFEST_WINDOW)
+                        .limit(limits.maxHistoryRows() + 1).into(new ArrayList<>());
+                List<Document> members = membership.find(session, query).sort(ascending("eventTime", "sequence"))
+                        .hintString(MongoMerchantObservationSchema.MEMBERSHIP_WINDOW)
+                        .limit(limits.maxHistoryRows() + 1).into(new ArrayList<>());
+                Document currentMember = membership.find(session, eq("_id", eventId(observation))).first();
+                if (rows.size() > limits.maxHistoryRows() || expected.size() > limits.maxHistoryRows()
+                        || receipts.size() > limits.maxHistoryRows() || members.size() > limits.maxHistoryRows()
+                        || !matchesEvidence(session, rows, expected, receipts, members, currentMember, observation,
+                        from, source.getLong("compactedThroughSequence"), source.getLong("sealedSequence"))) {
+                    throw failure("HISTORY_MISSING");
+                }
+                MerchantAssertionAnchor currentCoverageAnchor = coverageAnchor(source);
+                CoverageSeal seal = source.getDate("watermark") == null ? null
+                        : new CoverageSeal(observation.scope(), source.getLong("sealedSequence"),
+                        instant(source, "coverageStart"), instant(source, "watermark"),
+                        currentCoverageAnchor == null ? null : currentCoverageAnchor.commitment());
+                List<Observation> observations = rows.stream().map(MerchantObservationDocumentCodec::decodeObservation).toList();
+                List<MerchantAssertionAnchor> anchors = receipts.stream()
+                        .map(MongoMerchantObservationStore::observationAnchor).toList();
+                Instant retainedFrom = later(instant(source, "retainedFrom"), evaluatedAt.minus(limits.historyRetention()));
+                HistoryRead read = new HistoryRead(observation, seal, from, observation.eventTime(), evaluatedAt,
+                        retainedFrom, observations.size(), observations, invalidated(source), anchors,
+                        currentCoverageAnchor, coverageView.fence(), coverageView.activeGenerations());
+                authorize(() -> admission.requireHistoryRead(read));
+                return read;
+            } finally { abort(session); }
+        } catch (IllegalStateException denied) {
+            if (notAdmitted(denied)) { throw failure("NOT_ADMITTED"); }
+            throw denied;
+        } catch (MongoException unavailable) { throw failure("HISTORY_READ_UNAVAILABLE"); }
+    }
+
     @Override
     public Snapshot readSnapshot(Observation observation) {
         authorize(() -> admission.requireObservation(Objects.requireNonNull(observation)));

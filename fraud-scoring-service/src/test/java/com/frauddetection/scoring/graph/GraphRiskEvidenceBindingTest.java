@@ -75,6 +75,75 @@ class GraphRiskEvidenceBindingTest {
                 "b".repeat(64), "e".repeat(64)))).isFalse();
     }
 
+    @Test
+    void corroboratedRiskRequiresMatureIndependentOutcomeForTheExactPriorWitnessBeforeTheRoot() {
+        String priorCommitment = "f".repeat(64);
+        String witnessCommitment = "d".repeat(64);
+        GraphRiskEvidenceRead.WitnessDescription witness = new GraphRiskEvidenceRead.WitnessDescription(
+                ROOT, PRIOR, ROOT.plusSeconds(1), READ_AT, witnessCommitment, priorCommitment);
+        GraphRiskEvidenceRead.Corroboration corroboration = corroboration(priorCommitment,
+                PRIOR.plusSeconds(60), ROOT.minusSeconds(1));
+        var binding = new GraphRiskEvidenceRead.Binding("b".repeat(64), "c".repeat(64));
+
+        GraphRiskEvidenceRead result = new GraphRiskEvidenceRead(
+                GraphRiskEvidenceRead.Status.VERIFIED_CORROBORATED_RISK_PATTERN,
+                GraphRiskEvidenceRead.Reason.INDEPENDENTLY_CORROBORATED_PRIOR_RISK_PATTERN,
+                List.of(witness), binding, corroboration);
+        assertThat(result.positive()).isTrue();
+        assertThat(result.correlationGroupCommitment()).isEqualTo(witnessCommitment);
+        assertThat(result.toString()).doesNotContain(priorCommitment, corroboration.outcomeEvidenceCommitment(),
+                corroboration.independentAuthorityReference());
+
+        assertThatThrownBy(() -> new GraphRiskEvidenceRead(
+                GraphRiskEvidenceRead.Status.VERIFIED_CORROBORATED_RISK_PATTERN,
+                GraphRiskEvidenceRead.Reason.INDEPENDENTLY_CORROBORATED_PRIOR_RISK_PATTERN,
+                List.of(witness), binding, corroboration("e".repeat(64), ROOT.minusSeconds(1), READ_AT.minusSeconds(1))))
+                .hasMessage("GRAPH_CORROBORATION_BINDING_REQUIRED");
+        assertThatThrownBy(() -> new GraphRiskEvidenceRead(
+                GraphRiskEvidenceRead.Status.VERIFIED_CORROBORATED_RISK_PATTERN,
+                GraphRiskEvidenceRead.Reason.INDEPENDENTLY_CORROBORATED_PRIOR_RISK_PATTERN,
+                List.of(witness), binding, corroboration(priorCommitment, ROOT.plusMillis(1), ROOT.plusSeconds(1))))
+                .hasMessage("GRAPH_CORROBORATION_BINDING_REQUIRED");
+        assertThatThrownBy(() -> new GraphRiskEvidenceRead(
+                GraphRiskEvidenceRead.Status.VERIFIED_CORROBORATED_RISK_PATTERN,
+                GraphRiskEvidenceRead.Reason.INDEPENDENTLY_CORROBORATED_PRIOR_RISK_PATTERN,
+                List.of(witness), null, corroboration))
+                .hasMessage("GRAPH_CORROBORATION_BINDING_REQUIRED");
+    }
+
+    @Test
+    void freshCorroboratedReadMustPreserveOutcomeAuthorityAndNonRegressingReadTime() {
+        String priorCommitment = "f".repeat(64);
+        GraphRiskEvidenceRead.Corroboration corroboration = corroboration(priorCommitment,
+                PRIOR.plusSeconds(60), ROOT.minusSeconds(1));
+        GraphRiskEvidenceRead previous = corroborated(witness(READ_AT, "d".repeat(64), priorCommitment),
+                corroboration);
+        GraphRiskEvidenceRead later = corroborated(witness(READ_AT.plusMillis(1), "d".repeat(64), priorCommitment),
+                corroboration);
+        GraphRiskEvidenceRead earlier = corroborated(witness(READ_AT.minusMillis(1), "d".repeat(64), priorCommitment),
+                corroboration);
+        GraphRiskEvidenceRead changedOutcome = corroborated(witness(READ_AT.plusMillis(1), "d".repeat(64),
+                priorCommitment), new GraphRiskEvidenceRead.Corroboration(priorCommitment, "b".repeat(64),
+                corroboration.independentAuthorityReference(), GraphRiskEvidenceRead.Outcome.CONFIRMED_FRAUD,
+                corroboration.outcomeMatureAt(), corroboration.outcomeAvailableAt(), corroboration.validUntil()));
+        GraphRiskEvidenceRead changedAuthority = corroborated(witness(READ_AT.plusMillis(1), "d".repeat(64),
+                priorCommitment), new GraphRiskEvidenceRead.Corroboration(priorCommitment,
+                corroboration.outcomeEvidenceCommitment(), "other-outcome-owner-v1",
+                GraphRiskEvidenceRead.Outcome.CONFIRMED_FRAUD, corroboration.outcomeMatureAt(),
+                corroboration.outcomeAvailableAt(), corroboration.validUntil()));
+
+        assertThat(previous.sameBoundWitnessAtNonRegressingReadTime(later)).isTrue();
+        assertThat(previous.sameBoundWitnessAtNonRegressingReadTime(earlier)).isFalse();
+        assertThat(previous.sameBoundWitnessAtNonRegressingReadTime(changedOutcome)).isFalse();
+        assertThat(previous.sameBoundWitnessAtNonRegressingReadTime(changedAuthority)).isFalse();
+        assertThatThrownBy(() -> corroborated(witness(READ_AT.plusSeconds(1), "d".repeat(64), priorCommitment),
+                new GraphRiskEvidenceRead.Corroboration(priorCommitment,
+                        corroboration.outcomeEvidenceCommitment(), corroboration.independentAuthorityReference(),
+                        GraphRiskEvidenceRead.Outcome.CONFIRMED_FRAUD, corroboration.outcomeMatureAt(),
+                        corroboration.outcomeAvailableAt(), READ_AT.plusMillis(500))))
+                .hasMessage("GRAPH_CORROBORATION_BINDING_REQUIRED");
+    }
+
     private static GraphRiskEvidenceRead bound(GraphRiskEvidenceRead.WitnessDescription witness) {
         return bound(witness, "b".repeat(64));
     }
@@ -95,6 +164,27 @@ class GraphRiskEvidenceBindingTest {
                                                                      String stableCommitment) {
         return new GraphRiskEvidenceRead.WitnessDescription(ROOT, PRIOR, ROOT.plusSeconds(1),
                 diagnosticReadAt, stableCommitment);
+    }
+
+    private static GraphRiskEvidenceRead.WitnessDescription witness(Instant diagnosticReadAt,
+                                                                     String stableCommitment,
+                                                                     String priorCommitment) {
+        return new GraphRiskEvidenceRead.WitnessDescription(ROOT, PRIOR, ROOT.plusSeconds(1),
+                diagnosticReadAt, stableCommitment, priorCommitment);
+    }
+
+    private static GraphRiskEvidenceRead corroborated(GraphRiskEvidenceRead.WitnessDescription witness,
+                                                       GraphRiskEvidenceRead.Corroboration corroboration) {
+        return new GraphRiskEvidenceRead(GraphRiskEvidenceRead.Status.VERIFIED_CORROBORATED_RISK_PATTERN,
+                GraphRiskEvidenceRead.Reason.INDEPENDENTLY_CORROBORATED_PRIOR_RISK_PATTERN, List.of(witness),
+                new GraphRiskEvidenceRead.Binding("b".repeat(64), "c".repeat(64)), corroboration);
+    }
+
+    private static GraphRiskEvidenceRead.Corroboration corroboration(String priorCommitment,
+                                                                       Instant matureAt, Instant availableAt) {
+        return new GraphRiskEvidenceRead.Corroboration(priorCommitment, "a".repeat(64), "local-outcome-owner-v1",
+                GraphRiskEvidenceRead.Outcome.CONFIRMED_FRAUD, matureAt, availableAt,
+                Instant.parse("2026-10-04T10:00:00Z"));
     }
 
     private static ScoringContext context() {

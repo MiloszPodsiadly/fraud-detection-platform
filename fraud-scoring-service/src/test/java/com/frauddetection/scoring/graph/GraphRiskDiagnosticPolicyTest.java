@@ -40,6 +40,33 @@ class GraphRiskDiagnosticPolicyTest {
     }
 
     @Test
+    void onlyAnExactMaturePriorFraudOutcomeCreatesASeparatePolicyEligibleCondition() {
+        String priorCommitment = "1".repeat(64);
+        GraphRiskEvidenceRead.WitnessDescription witness = new GraphRiskEvidenceRead.WitnessDescription(
+                ROOT_EVENT, PRIOR_EVENT, GRAPH_ASSOCIATION_ADMITTED, DIAGNOSTIC_READ,
+                "2".repeat(64), priorCommitment);
+        GraphRiskEvidenceRead.Corroboration corroboration = new GraphRiskEvidenceRead.Corroboration(
+                priorCommitment, "e".repeat(64), "independent-outcome-owner-v1",
+                GraphRiskEvidenceRead.Outcome.CONFIRMED_FRAUD,
+                PRIOR_EVENT.plusSeconds(60), ROOT_EVENT.minusSeconds(30), DIAGNOSTIC_READ.plusSeconds(1_000));
+        GraphRiskEvidenceRead read = new GraphRiskEvidenceRead(
+                Status.VERIFIED_CORROBORATED_RISK_PATTERN,
+                Reason.INDEPENDENTLY_CORROBORATED_PRIOR_RISK_PATTERN,
+                List.of(witness), new GraphRiskEvidenceRead.Binding("c".repeat(64), "0".repeat(64)), corroboration);
+
+        Diagnostic diagnostic = policy.evaluate(read);
+
+        assertThat(diagnostic.state()).isEqualTo(State.CORROBORATED_RISK_PATTERN);
+        assertThat(diagnostic.reasonCode()).isEqualTo(ReasonCode.GRAPH_SHARED_DEVICE_WITH_PRIOR_CONFIRMED_FRAUD);
+        assertThat(diagnostic.predicate()).contains(Predicate.GRAPH_SHARED_DEVICE_WITH_PRIOR_CONFIRMED_FRAUD);
+        assertThat(diagnostic.riskInference()).isEqualTo(RiskInference.CATEGORICAL_POLICY_ELIGIBLE);
+        assertThat(diagnostic.explanation()).contains("independently admitted mature fraud outcome")
+                .doesNotContain("customer", "device token");
+        assertThat(diagnostic.toString()).doesNotContain(priorCommitment, corroboration.outcomeEvidenceCommitment(),
+                corroboration.independentAuthorityReference());
+    }
+
+    @Test
     void acceptsTheExactThirtyDayWindowAndRejectsAnythingOlder() {
         Instant priorAtBoundary = ROOT_EVENT.minus(java.time.Duration.ofDays(30));
         var boundary = new GraphRiskEvidenceRead.WitnessDescription(ROOT_EVENT, priorAtBoundary,

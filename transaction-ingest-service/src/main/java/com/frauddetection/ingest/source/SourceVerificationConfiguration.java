@@ -11,7 +11,7 @@ import org.springframework.context.annotation.Configuration;
 import java.time.Clock;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(SourceVerificationProperties.class)
+@EnableConfigurationProperties({SourceVerificationProperties.class, AttestedSourceIngressProperties.class})
 public class SourceVerificationConfiguration {
     @Bean
     public SourceSignatureVerifier sourceSignatureVerifier(SourceVerificationProperties properties) {

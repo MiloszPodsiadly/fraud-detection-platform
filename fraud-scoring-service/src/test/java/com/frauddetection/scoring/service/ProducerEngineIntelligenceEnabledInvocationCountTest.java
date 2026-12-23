@@ -116,7 +116,7 @@ class ProducerEngineIntelligenceEnabledInvocationCountTest {
     }
 
     @Test
-    void disabledDiagnosticsDoNotInvokeDiagnosticOnlyMlProvider() {
+    void disabledDiagnosticsDoNotDisableMlBaselineEvaluation() {
         TransactionScoredEvent event = assertModePreservesBaselineAndReusesResults(ScoringMode.RULE_BASED, false, true);
 
         assertThat(event.engineIntelligence()).isNull();
@@ -220,8 +220,7 @@ class ProducerEngineIntelligenceEnabledInvocationCountTest {
             verify(publisher).publish(published.capture());
             TransactionScoredEvent event = published.getValue();
             verify(rules, times(1)).scoreValidated(any());
-            assertThat(mlProviderCalls)
-                    .hasValue(mode == ScoringMode.RULE_BASED && !diagnosticsEnabled ? 0 : 1);
+            assertThat(mlProviderCalls).hasValue(1);
             assertThat(event.fraudScore()).isEqualTo(expected.fraudScore());
             assertThat(event.riskLevel()).isEqualTo(expected.riskLevel());
             assertThat(event.scoringStrategy()).isEqualTo(expected.scoringStrategy());

@@ -25,6 +25,7 @@ import static org.mockito.Mockito.when;
 
 class PrivateBaselineEvaluationRecordCodecTest {
     private static final Instant CAPTURED_AT = Instant.parse("2026-04-20T10:16:00Z");
+    private static final Instant INPUT_AVAILABLE_AT = CAPTURED_AT.minusSeconds(30);
     private static final SourceScope SOURCE = new SourceScope("issuer", "institution", "source", "epoch", "key-1",
             "source-event", CAPTURED_AT.minusSeconds(30), "TRANSACTION_SOURCE_ATTESTATION", "transaction-ingest", "a".repeat(64));
 
@@ -43,14 +44,15 @@ class PrivateBaselineEvaluationRecordCodecTest {
         var rules = new PrivateBaselineEvaluationRecord.EngineEvaluation(
                 FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID, FraudEngineType.RULES, ScoringMode.RULE_BASED,
                 OccurrenceScoringResultReuse.Purpose.RULES_PRIMARY, "rules-implementation", inputCommitment,
-                PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED, CAPTURED_AT.minusMillis(2),
+                PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED, CAPTURED_AT.minusSeconds(29),
+                CAPTURED_AT.minusSeconds(28),
                 PrivateBaselineEvaluationRecord.BaselineOutput.from(selected));
         var ml = new PrivateBaselineEvaluationRecord.EngineEvaluation(
                 FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID, FraudEngineType.ML_MODEL, ScoringMode.RULE_BASED,
-                null, null, inputCommitment, PrivateBaselineEvaluationRecord.EvaluationStatus.NOT_EXECUTED, null, null);
+                null, null, inputCommitment, PrivateBaselineEvaluationRecord.EvaluationStatus.NOT_EXECUTED, null, null, null);
 
         PrivateBaselineEvaluationRecord record = PrivateBaselineEvaluationRecord.capture("initial", authorization, event,
-                inputCommitment, CAPTURED_AT, ScoringMode.RULE_BASED,
+                inputCommitment, INPUT_AVAILABLE_AT, CAPTURED_AT, ScoringMode.RULE_BASED,
                 FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
                 PrivateBaselineEvaluationRecord.BaselineOutput.from(selected), List.of(rules, ml));
         byte[] payload = PrivateBaselineEvaluationRecordCodec.encode(record);
@@ -93,12 +95,13 @@ class PrivateBaselineEvaluationRecordCodecTest {
                 Map.of(), event.alertRecommended(), event.scoringEvidence(), null);
         var rules = new PrivateBaselineEvaluationRecord.EngineEvaluation("rules.primary", FraudEngineType.RULES,
                 ScoringMode.RULE_BASED, OccurrenceScoringResultReuse.Purpose.RULES_PRIMARY, "rules-implementation",
-                commitment, PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED, CAPTURED_AT,
+                commitment, PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED,
+                CAPTURED_AT.minusSeconds(29), CAPTURED_AT.minusSeconds(28),
                 PrivateBaselineEvaluationRecord.BaselineOutput.from(selected));
         var ml = new PrivateBaselineEvaluationRecord.EngineEvaluation("ml.python.primary", FraudEngineType.ML_MODEL,
                 ScoringMode.RULE_BASED, null, null, commitment, PrivateBaselineEvaluationRecord.EvaluationStatus.NOT_EXECUTED,
-                null, null);
-        return PrivateBaselineEvaluationRecord.capture("initial", authorization, event, commitment, CAPTURED_AT,
+                null, null, null);
+        return PrivateBaselineEvaluationRecord.capture("initial", authorization, event, commitment, INPUT_AVAILABLE_AT, CAPTURED_AT,
                 ScoringMode.RULE_BASED, "rules.primary", PrivateBaselineEvaluationRecord.BaselineOutput.from(selected),
                 List.of(rules, ml));
     }

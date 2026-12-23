@@ -3,6 +3,8 @@ package com.frauddetection.scoring.source;
 import com.frauddetection.common.events.contract.TransactionEnrichedEvent;
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
 import com.frauddetection.common.events.source.MongoSourceOccurrenceStore;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffRequest;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffResponse;
 import com.frauddetection.common.events.source.SourceBaselineEvaluationAccess;
 import com.frauddetection.common.events.source.SourceOccurrenceAccess;
 import com.frauddetection.common.events.source.SourceScoredOccurrence;
@@ -11,6 +13,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -23,13 +27,19 @@ public final class SourceOccurrencePublisher {
     private final MongoSourceOccurrenceStore store;
     private final TransactionScoredEventPublisher kafka;
     private final PostPublicationOwnerHandoffClient ownerHandoffClient;
+    private final Clock clock;
     public SourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher kafka) {
         this(store, kafka, null);
     }
     public SourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher kafka,
                                      PostPublicationOwnerHandoffClient ownerHandoffClient) {
+        this(store, kafka, ownerHandoffClient, Clock.systemUTC());
+    }
+    public SourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher kafka,
+                                     PostPublicationOwnerHandoffClient ownerHandoffClient, Clock clock) {
         this.store = Objects.requireNonNull(store); this.kafka = Objects.requireNonNull(kafka);
         this.ownerHandoffClient = ownerHandoffClient;
+        this.clock = Objects.requireNonNull(clock);
     }
     public TransactionScoredEvent publish(TransactionEnrichedEvent input, String runId, Supplier<TransactionScoredEvent> compute) {
         return publish(input, runId, compute, () -> null);
@@ -45,7 +55,7 @@ public final class SourceOccurrencePublisher {
             existing = baseline == null ? store.prepare(input, runId, candidate)
                     : store.prepare(input, runId, candidate, baseline);
         }
-        if (existing.status() == PUBLISHED) { dispatchPostPublicationHandoffs(1); return existing.event(); }
+        if (existing.status() == PUBLISHED) { return existing.event(); }
         if (existing.status() != PENDING) { throw unresolved(); }
         return deliver(existing.id());
     }
@@ -61,7 +71,7 @@ public final class SourceOccurrencePublisher {
     }
     private TransactionScoredEvent deliver(String id) {
         var claim = store.claim(id);
-        if (claim.status() == PUBLISHED) { dispatchPostPublicationHandoffs(1); return claim.event(); }
+        if (claim.status() == PUBLISHED) { return claim.event(); }
         if (claim.status() != PUBLISHING) { throw unresolved(); }
         try { kafka.publish(claim.event()); }
         catch (RuntimeException unknownAck) {
@@ -70,7 +80,6 @@ public final class SourceOccurrencePublisher {
         }
         var confirmed = store.confirm(id, claim.event(), claim.claimId());
         if (confirmed.status() != PUBLISHED) { throw unresolved(); }
-        dispatchPostPublicationHandoffs(1);
         return confirmed.event();
     }
     public int recoverPending(int limit) {
@@ -93,6 +102,7 @@ public final class SourceOccurrencePublisher {
     public void recover() {
         try {
             recoverPending(25);
+            store.expirePostPublicationHandoffs(25);
             dispatchPostPublicationHandoffs(25);
             store.compactExpired(25);
         }
@@ -108,17 +118,23 @@ public final class SourceOccurrencePublisher {
                 var request = PostPublicationOwnerHandoffRequest.from(claim.authorization(), claim.reference(),
                         claim.event(), claim.deadline());
                 var response = ownerHandoffClient.submit(request);
+                Instant receivedAt = clock.instant();
                 if (response == null || !request.digest().equals(response.requestDigest())) {
                     store.denyPostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), true);
                     continue;
                 }
                 switch (response.status()) {
                     case VERIFIED -> {
-                        if (response.verifiedAt().isAfter(claim.deadline()) || response.validUntil().isAfter(claim.deadline())
+                        if (response.envelope().kind() != PostPublicationOwnerHandoffResponse.ResultKind.HANDOFF_STATUS
+                                || response.verifiedAt().isAfter(receivedAt)
+                                || !receivedAt.isBefore(response.validUntil()) || !receivedAt.isBefore(claim.deadline())
+                                || response.verifiedAt().isAfter(claim.deadline())
+                                || response.validUntil().isAfter(claim.deadline())
                                 || !response.validUntil().isAfter(response.verifiedAt())) {
                             store.denyPostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), true);
                         } else {
-                            store.completePostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), request.digest());
+                            store.completePostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), request.digest(),
+                                    response.verifiedAt(), response.validUntil());
                         }
                     }
                     case PENDING -> store.retryPostPublicationHandoff(

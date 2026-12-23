@@ -88,7 +88,7 @@ final class EngineActivationPlanResolver {
         };
     }
 
-    private static boolean matches(
+    static boolean matches(
             EngineActivationPlan plan,
             EngineActivationPlan.ObservedExecutionBinding current
     ) {

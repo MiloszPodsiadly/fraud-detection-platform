@@ -75,16 +75,24 @@ class SourceOccurrenceCipherTest {
         for (int index = 0; index < engineIds.size(); index++) {
             String reference = String.format("%064x", index + 1);
             evidenceReferences.add(reference);
+            boolean baseline = index < 2;
+            boolean preScoreEvidence = index < 3;
             outcomes.add(new LaterRiskAssessment.EngineOutcome(engineIds.get(index), LaterRiskAssessment.Outcome.EVALUATED,
                     LaterRiskAssessment.UseReason.POLICY_CONTRIBUTION, "SUPPORTED_OBSERVATION", 1,
-                    CREATED_AT.plusSeconds(1), CREATED_AT.plusSeconds(2), CREATED_AT.plusSeconds(9),
+                    preScoreEvidence ? CREATED_AT.minusSeconds(5) : CREATED_AT.plusSeconds(1),
+                    preScoreEvidence ? CREATED_AT.minusSeconds(4) : CREATED_AT.plusSeconds(2),
+                    baseline ? null : CREATED_AT.plusSeconds(3),
+                    baseline ? CREATED_AT.minusSeconds(3) : CREATED_AT.plusSeconds(4),
+                    baseline ? CREATED_AT.minusSeconds(2) : CREATED_AT.plusSeconds(5),
                     String.format("%064x", index + 20), index == 0 ? null : RiskLevel.LOW, RiskLevel.LOW,
                     index == 0, reference, String.format("%064x", index + 40)));
         }
         return new LaterRiskAssessment("a".repeat(64), "b".repeat(64), "c".repeat(64), "initial",
-                "scored-event", CREATED_AT, "d".repeat(64), "f".repeat(64), true, "e".repeat(64), LaterRiskAssessment.PURPOSE,
-                "policy-local", "revision-1", "f".repeat(64), "1".repeat(64), CREATED_AT.plusSeconds(5),
-                CREATED_AT.plusSeconds(10), LaterRiskAssessment.Status.SUFFICIENT, RiskLevel.LOW, outcomes, evidenceReferences);
+                "scored-event", CREATED_AT.minusSeconds(2), CREATED_AT, "d".repeat(64), "f".repeat(64), true,
+                "e".repeat(64), CREATED_AT.minusSeconds(5), CREATED_AT, LaterRiskAssessment.PURPOSE,
+                "policy-local", "revision-1", "f".repeat(64), "1".repeat(64), CREATED_AT.plusSeconds(6),
+                CREATED_AT.plusSeconds(10), CREATED_AT.plusSeconds(11), LaterRiskAssessment.Status.SUFFICIENT,
+                RiskLevel.LOW, outcomes, evidenceReferences);
     }
 
     private static Document occurrenceRow() {

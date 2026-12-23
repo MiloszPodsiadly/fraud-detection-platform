@@ -56,6 +56,11 @@ final class VerifiedActivationCapability {
     boolean currentlyValidAt(Instant now) {
         return authorityVerifier.verify(approvedPlan, authorityProof, sourceEvidence, now).verified();
     }
+    boolean currentlyValidFor(EngineActivationPlan.ObservedExecutionBinding currentExecution, Instant now) {
+        return currentExecution != null && now != null
+                && EngineActivationPlanResolver.matches(approvedPlan, currentExecution)
+                && currentlyValidAt(now);
+    }
 
     @Override public String toString() { return "VerifiedActivationCapability[redacted]"; }
 }

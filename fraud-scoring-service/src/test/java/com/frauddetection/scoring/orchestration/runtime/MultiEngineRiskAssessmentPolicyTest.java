@@ -4,6 +4,8 @@ import com.frauddetection.common.events.contract.TransactionScoredEvent;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
+import com.frauddetection.common.events.source.LaterRiskAssessment;
+import com.frauddetection.common.events.source.LaterRiskAssessmentJson;
 import com.frauddetection.common.events.source.SourceLineage;
 import com.frauddetection.common.events.source.SourceScope;
 import com.frauddetection.common.events.source.SourceSignedInput;
@@ -57,18 +59,29 @@ class MultiEngineRiskAssessmentPolicyTest {
         Result unchanged = assess(baseline, event, lowEvidence);
         assertThat(unchanged.status()).isEqualTo(AssessmentStatus.DEGRADED);
         assertThat(unchanged.riskLevel()).isEqualTo(RiskLevel.LOW);
+        LaterRiskAssessment converted = unchanged.toLaterRiskAssessment(NOW.plusSeconds(11));
+        assertThat(LaterRiskAssessmentJson.decode(LaterRiskAssessmentJson.encode(converted))).isEqualTo(converted);
+        assertThat(converted.sourceScopeCommitment()).matches("[0-9a-f]{64}");
+        assertThat(converted.engineOutcomes()).filteredOn(outcome -> outcome.engineId().equals(
+                        FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID))
+                .singleElement().satisfies(outcome -> {
+                    assertThat(outcome.evidenceReference()).matches("[0-9a-f]{64}");
+                    assertThat(outcome.correlationGroupDigest()).matches("[0-9a-f]{64}");
+                    assertThat(outcome.evaluationStartedAt()).isBefore(outcome.evaluatedAt());
+                });
 
         for (AssessmentCategory elevatedCategory : List.of(
                 AssessmentCategory.VELOCITY_RAPID_BURST,
                 AssessmentCategory.DEVICE_SWITCH_OBSERVED,
-                AssessmentCategory.MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW)) {
+                AssessmentCategory.MERCHANT_RECENT_ACTIVITY_ABOVE_BASELINE)) {
             String engineId = elevatedCategory.engineId();
             List<SupplementalOutcome> changedEvidence = withCategory(lowEvidence, engineId, elevatedCategory);
 
             Result elevated = assess(baseline, event, changedEvidence);
 
             assertThat(elevated.status()).isEqualTo(AssessmentStatus.DEGRADED);
-            assertThat(elevated.riskLevel()).isEqualTo(RiskLevel.CRITICAL);
+            assertThat(elevated.riskLevel()).isEqualTo(elevatedCategory.engineId().equals(
+                    FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID) ? RiskLevel.MEDIUM : RiskLevel.CRITICAL);
             assertThat(attribution(elevated, engineId).changedAssessment()).isTrue();
             assertThat(attribution(elevated, engineId).observedClassification()).isEqualTo(elevatedCategory.name());
             assertThat(attribution(elevated, engineId).engineIdentityDigest()).matches("[0-9a-f]{64}");
@@ -86,8 +99,8 @@ class MultiEngineRiskAssessmentPolicyTest {
         PrivateBaselineEvaluationRecord rulesHigh = baseline(
                 mlSelectedEvent, ScoringMode.ML, RiskLevel.CRITICAL, RiskLevel.LOW);
 
-        Result rulesUnchanged = assess(rulesLow, mlSelectedEvent, ownerOutcomes(Map.of()));
-        Result rulesElevated = assess(rulesHigh, mlSelectedEvent, ownerOutcomes(Map.of()));
+        Result rulesUnchanged = assess(rulesLow, mlSelectedEvent, ownerOutcomes(Map.of(), mlSelectedEvent));
+        Result rulesElevated = assess(rulesHigh, mlSelectedEvent, ownerOutcomes(Map.of(), mlSelectedEvent));
 
         assertThat(rulesUnchanged.riskLevel()).isEqualTo(RiskLevel.LOW);
         assertThat(rulesElevated.riskLevel()).isEqualTo(RiskLevel.CRITICAL);
@@ -112,6 +125,35 @@ class MultiEngineRiskAssessmentPolicyTest {
     }
 
     @Test
+    void merchantNoveltyCannotContributeAndSignedActivityComparisonHasOnlyModerateInfluence() throws Exception {
+        List<SupplementalOutcome> outcomes = ownerOutcomes(Map.of());
+        TransactionScoredEvent event = event(false);
+        PrivateBaselineEvaluationRecord baseline = baseline(event, ScoringMode.COMPARE, RiskLevel.LOW, RiskLevel.LOW);
+        String merchantId = FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID;
+
+        for (AssessmentCategory novelty : List.of(AssessmentCategory.MERCHANT_FIRST_OBSERVED_IN_WINDOW,
+                AssessmentCategory.MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW)) {
+            List<SupplementalOutcome> unsupported = withCategory(outcomes, merchantId, novelty);
+            assertThatThrownBy(() -> assess(baseline, event, unsupported))
+                    .hasMessage("ASSESSMENT_CATEGORY_NOT_AUTHORIZED_BY_POLICY");
+        }
+
+        List<SupplementalOutcome> elevatedActivity = withCategory(outcomes, merchantId,
+                AssessmentCategory.MERCHANT_RECENT_ACTIVITY_ABOVE_BASELINE);
+        Result assessment = assess(baseline, event, elevatedActivity);
+        assertThat(assessment.status()).isEqualTo(AssessmentStatus.DEGRADED);
+        assertThat(assessment.riskLevel()).isEqualTo(RiskLevel.MEDIUM);
+        assertThat(attribution(assessment, merchantId).observedClassification())
+                .isEqualTo(AssessmentCategory.MERCHANT_RECENT_ACTIVITY_ABOVE_BASELINE.name());
+
+        Result noElevation = assess(baseline, event, withCategory(outcomes, merchantId,
+                AssessmentCategory.MERCHANT_RECENT_ACTIVITY_NOT_ABOVE_BASELINE));
+        assertThat(noElevation.status()).isEqualTo(AssessmentStatus.DEGRADED);
+        assertThat(noElevation.riskLevel()).isEqualTo(RiskLevel.LOW);
+        assertThat(attribution(noElevation, merchantId).useReason()).isEqualTo(UseReason.AUTHORIZED_NO_ELEVATION);
+    }
+
+    @Test
     void identicalReplayIsDeterministicAndKeepsBoundedPerEngineAttribution() throws Exception {
         TransactionScoredEvent event = event(false);
         PrivateBaselineEvaluationRecord baseline = baseline(event, ScoringMode.COMPARE, RiskLevel.LOW, RiskLevel.LOW);
@@ -124,12 +166,13 @@ class MultiEngineRiskAssessmentPolicyTest {
         assertThat(replay).isEqualTo(first);
         assertThat(first.engineAttributions()).extracting(MultiEngineRiskAssessmentPolicy.EngineAttribution::engineId)
                 .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
-        assertThat(first.eligibleEvidenceReferences()).hasSize(3).doesNotHaveDuplicates();
+        assertThat(first.eligibleEvidenceReferences()).hasSize(5).doesNotHaveDuplicates();
         assertThat(first.engineAttributions()).allSatisfy(attribution -> {
             if (attribution.evidenceReference() != null) {
                 assertThat(attribution.evidenceReference()).matches("[0-9a-f]{64}");
                 assertThat(attribution.evidenceAvailableAt()).isNotNull();
                 assertThat(attribution.evidenceObservedAt()).isNotNull();
+                assertThat(attribution.evaluationStartedAt()).isNotNull();
                 assertThat(attribution.evaluatedAt()).isNotNull();
             }
         });
@@ -138,20 +181,19 @@ class MultiEngineRiskAssessmentPolicyTest {
     @Test
     void duplicateSignalsAreCountedOnceAndConflictingCorrelatedEvidenceDeniesAssessment() throws Exception {
         List<SupplementalOutcome> outcomes = ownerOutcomes(Map.of(
-                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID, AssessmentCategory.DEVICE_SWITCH_OBSERVED,
-                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
-                AssessmentCategory.MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW));
+                FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID, AssessmentCategory.VELOCITY_RAPID_BURST,
+                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID, AssessmentCategory.DEVICE_SWITCH_OBSERVED));
         SupplementalOutcome device = outcome(outcomes, FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID);
-        SupplementalOutcome merchant = outcome(outcomes, FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID);
-        EvidenceSignal sameProof = signal(AssessmentCategory.MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW,
-                evidenceReference("shared-proof"), "shared-group", false);
+        SupplementalOutcome velocity = outcome(outcomes, FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID);
         List<SupplementalOutcome> duplicate = replace(replace(outcomes,
                 FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
                 new SupplementalOutcome(device.engineId(), OutcomeStatus.EVALUATED, device.capability(),
                         signal(AssessmentCategory.DEVICE_SWITCH_OBSERVED,
                                 evidenceReference("shared-proof"), "shared-group", false))),
-                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
-                new SupplementalOutcome(merchant.engineId(), OutcomeStatus.EVALUATED, merchant.capability(), sameProof));
+                FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
+                new SupplementalOutcome(velocity.engineId(), OutcomeStatus.EVALUATED, velocity.capability(),
+                        signal(AssessmentCategory.VELOCITY_RAPID_BURST,
+                                evidenceReference("shared-proof"), "shared-group", true)));
 
         TransactionScoredEvent duplicateEvent = event(false);
         Result deduplicated = assess(
@@ -163,9 +205,9 @@ class MultiEngineRiskAssessmentPolicyTest {
                 .filter(evidenceReference("shared-proof")::equals)).hasSize(1);
 
         List<SupplementalOutcome> conflict = replace(duplicate,
-                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
-                new SupplementalOutcome(merchant.engineId(), OutcomeStatus.EVALUATED, merchant.capability(),
-                        signal(AssessmentCategory.MERCHANT_FIRST_OBSERVED_IN_WINDOW,
+                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
+                new SupplementalOutcome(device.engineId(), OutcomeStatus.EVALUATED, device.capability(),
+                        signal(AssessmentCategory.DEVICE_NOVELTY_SEEN_IN_WINDOW,
                                 evidenceReference("another-proof"), "shared-group", false)));
         TransactionScoredEvent event = event(false);
         Result conflicted = assess(baseline(event, ScoringMode.COMPARE, RiskLevel.LOW, RiskLevel.LOW), event, conflict);
@@ -193,8 +235,9 @@ class MultiEngineRiskAssessmentPolicyTest {
         List<SupplementalOutcome> late = ownerOutcomes(Map.of());
         SupplementalOutcome device = outcome(late, FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID);
         late = replace(late, device.engineId(), new SupplementalOutcome(device.engineId(), OutcomeStatus.EVALUATED,
-                device.capability(), signal(AssessmentCategory.DEVICE_SWITCH_OBSERVED,
-                        evidenceReference("late-device"), "device-group", false, NOW.minusSeconds(4))));
+                device.capability(), new EvidenceSignal(AssessmentCategory.DEVICE_SWITCH_OBSERVED,
+                        evidenceReference("late-device"), "device-group", "fixture-source", SOURCE_EVENT_ID,
+                        SOURCE_COMMITMENT, NOW.minusSeconds(20), NOW.minusSeconds(4), NOW.plusSeconds(1), NOW.plusSeconds(2))));
         List<SupplementalOutcome> lateEvidence = late;
         assertThatThrownBy(() -> assess(baseline, event, lateEvidence))
                 .hasMessage("ASSESSMENT_SUPPLEMENTAL_BINDING_INVALID");
@@ -204,14 +247,41 @@ class MultiEngineRiskAssessmentPolicyTest {
         velocityLate = replace(velocityLate, velocity.engineId(), new SupplementalOutcome(velocity.engineId(),
                 OutcomeStatus.EVALUATED, velocity.capability(),
                 signal(AssessmentCategory.VELOCITY_RAPID_BURST, evidenceReference("late-velocity"),
-                        "velocity-group", true, NOW.minusSeconds(20))));
-        List<SupplementalOutcome> lateVelocityEvidence = velocityLate;
-        assertThatThrownBy(() -> assess(baseline, event, lateVelocityEvidence))
+                        "velocity-group", true)));
+        Result postPublicationVelocity = assess(baseline, event, velocityLate);
+        assertThat(attribution(postPublicationVelocity, velocity.engineId()).evaluationStartedAt())
+                .isAfter(event.createdAt());
+        assertThat(attribution(postPublicationVelocity, velocity.engineId()).evaluatedAt()).isAfter(CUTOFF);
+        LaterRiskAssessment velocityAssessment = postPublicationVelocity.toLaterRiskAssessment(NOW.plusSeconds(11));
+        assertThat(LaterRiskAssessmentJson.decode(LaterRiskAssessmentJson.encode(velocityAssessment)))
+                .isEqualTo(velocityAssessment);
+        assertThat(velocityAssessment.engineOutcomes()).filteredOn(outcome -> outcome.engineId().equals(velocity.engineId()))
+                .singleElement().satisfies(outcome -> {
+                    assertThat(outcome.evidenceAvailableAt()).isBefore(velocityAssessment.inputCutoffAt());
+                    assertThat(outcome.evaluationStartedAt()).isAfter(velocityAssessment.scoredCreatedAt());
+                    assertThat(outcome.evaluatedAt()).isAfter(velocityAssessment.cutoffAt());
+                });
+
+        List<SupplementalOutcome> futureVelocity = ownerOutcomes(Map.of());
+        SupplementalOutcome future = outcome(futureVelocity, FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID);
+        Instant futureAvailableAt = event.createdAt().plusSeconds(1);
+        EngineActivationPlan futurePlan = plan(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID, futureAvailableAt);
+        VerifiedActivationCapability futureCapability = ActivationAuthorityVerifierTest.verifiedLocalCapability(
+                futurePlan, mappingFor(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID));
+        EvidenceSignal futureSnapshot = new EvidenceSignal(AssessmentCategory.VELOCITY_RAPID_BURST,
+                evidenceReference("future-velocity"), "velocity-future", "fixture-source", SOURCE_EVENT_ID,
+                SOURCE_COMMITMENT, futureAvailableAt, event.transactionTimestamp(),
+                NOW.plusSeconds(1), NOW.plusSeconds(2));
+        futureVelocity = replace(futureVelocity, future.engineId(), new SupplementalOutcome(future.engineId(),
+                OutcomeStatus.EVALUATED, futureCapability, futureSnapshot));
+        List<SupplementalOutcome> futureEvidence = futureVelocity;
+        assertThatThrownBy(() -> assess(baseline, event, futureEvidence))
                 .hasMessage("ASSESSMENT_SUPPLEMENTAL_BINDING_INVALID");
 
         List<SupplementalOutcome> expiredOutcomes = ownerOutcomes(Map.of());
         assertThatThrownBy(() -> policy.assess(MultiEngineRiskAssessmentPolicy.verifiedInput(
-                baseline, event, POLICY_ID, POLICY_REVISION, CUTOFF, NOW.plusSeconds(90), expiredOutcomes)))
+                baseline, event, POLICY_ID, POLICY_REVISION, CUTOFF, NOW.plusSeconds(90),
+                evidenceReference("handoff-digest"), expiredOutcomes)))
                 .hasMessage("ASSESSMENT_SUPPLEMENTAL_BINDING_INVALID");
 
         EngineActivationPlan devicePlan = plan(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID);
@@ -229,23 +299,87 @@ class MultiEngineRiskAssessmentPolicyTest {
     }
 
     @Test
-    void unsupportedGraphAbsenceMappingIsRejectedInsteadOfInventingAnOrdinal() throws Exception {
+    void graphAssociationHasNoEffectAndOnlyCorroboratedPatternMayRefineItsSharedWitnessGroup() throws Exception {
         String graphId = FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID;
-        Map<String, Integer> unsupportedMapping = Map.of(
-                AssessmentCategory.GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED.name(), 4,
-                "GRAPH_SHARED_DEVICE_OCCURRENCES_NOT_OBSERVED", 0);
+        String sharedWitnessGroup = evidenceReference("one-owner-verified-device-witness");
+        Map<String, Integer> graphMapping = Map.of(
+                AssessmentCategory.GRAPH_SHARED_DEVICE_ASSOCIATION_OBSERVED.name(), 0,
+                AssessmentCategory.GRAPH_SHARED_DEVICE_WITH_INDEPENDENT_PRIOR_FRAUD_CORROBORATION.name(), 2);
         EngineActivationPlan graphPlan = plan(graphId);
         VerifiedActivationCapability graphCapability =
-                ActivationAuthorityVerifierTest.verifiedLocalCapability(graphPlan, unsupportedMapping);
-        List<SupplementalOutcome> outcomes = replace(ownerOutcomes(Map.of()), graphId,
-                new SupplementalOutcome(graphId, OutcomeStatus.EVALUATED, graphCapability,
-                        signal(AssessmentCategory.GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED,
-                                evidenceReference("graph-positive"), "graph-group", false)));
+                ActivationAuthorityVerifierTest.verifiedLocalCapability(graphPlan, graphMapping);
         TransactionScoredEvent event = event(false);
+        PrivateBaselineEvaluationRecord baseline = baseline(event, ScoringMode.COMPARE, RiskLevel.LOW, RiskLevel.LOW);
 
-        assertThatThrownBy(() -> assess(baseline(event, ScoringMode.COMPARE, RiskLevel.LOW, RiskLevel.LOW),
-                event, outcomes))
-                .hasMessage("ASSESSMENT_GRAPH_COMPLETE_NEGATIVE_CATEGORY_UNSUPPORTED");
+        List<SupplementalOutcome> associationOnly = withGraphEvidence(ownerOutcomes(Map.of()), graphId,
+                graphCapability, AssessmentCategory.GRAPH_SHARED_DEVICE_ASSOCIATION_OBSERVED, sharedWitnessGroup);
+        Result noElevation = assess(baseline, event, associationOnly);
+        assertThat(noElevation.riskLevel()).isEqualTo(RiskLevel.LOW);
+        assertThat(attribution(noElevation, graphId).useReason()).isEqualTo(UseReason.CORRELATED_NO_ADDITIONAL_EFFECT);
+        assertThat(attribution(noElevation, graphId).changedAssessment()).isFalse();
+
+        List<SupplementalOutcome> corroborated = withGraphEvidence(ownerOutcomes(Map.of()), graphId,
+                graphCapability, AssessmentCategory.GRAPH_SHARED_DEVICE_WITH_INDEPENDENT_PRIOR_FRAUD_CORROBORATION,
+                sharedWitnessGroup);
+        Result elevated = assess(baseline, event, corroborated);
+        assertThat(elevated.riskLevel()).isEqualTo(RiskLevel.MEDIUM);
+        assertThat(attribution(elevated, graphId).useReason()).isEqualTo(UseReason.POLICY_CONTRIBUTION);
+        assertThat(attribution(elevated, graphId).riskBefore()).isEqualTo(RiskLevel.LOW);
+        assertThat(attribution(elevated, graphId).riskAfter()).isEqualTo(RiskLevel.MEDIUM);
+        assertThat(attribution(elevated, graphId).changedAssessment()).isTrue();
+        assertThat(attribution(elevated, FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID).changedAssessment())
+                .isFalse();
+        assertThat(attribution(elevated, graphId).correlationGroupDigest())
+                .isEqualTo(attribution(elevated, FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID).correlationGroupDigest());
+
+        Map<String, Integer> inventedAbsence = Map.of(
+                AssessmentCategory.GRAPH_SHARED_DEVICE_ASSOCIATION_OBSERVED.name(), 0,
+                "GRAPH_SHARED_DEVICE_ABSENCE_VERIFIED", 2);
+        VerifiedActivationCapability invalidCapability =
+                ActivationAuthorityVerifierTest.verifiedLocalCapability(graphPlan, inventedAbsence);
+        List<SupplementalOutcome> invalidMapping = withGraphEvidence(ownerOutcomes(Map.of()), graphId,
+                invalidCapability, AssessmentCategory.GRAPH_SHARED_DEVICE_ASSOCIATION_OBSERVED, sharedWitnessGroup);
+        assertThatThrownBy(() -> assess(baseline, event, invalidMapping))
+                .hasMessage("ASSESSMENT_CATEGORY_NOT_AUTHORIZED_BY_POLICY");
+    }
+
+    @Test
+    void verifiedDevelopmentOriginUsesAuthorizedCategoricalSemantics() throws Exception {
+        TransactionScoredEvent event = event(false);
+        EngineActivationPlan sourcePlan = plan(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID);
+        SourceScope realScope = ActivationAuthorityVerifierTest.realScopeFixtureSourceScope(sourcePlan);
+        PrivateBaselineEvaluationRecord baseline = baseline(event, ScoringMode.COMPARE,
+                RiskLevel.LOW, RiskLevel.LOW, realScope);
+
+        Result result = assess(baseline, event, realOriginOutcomes());
+
+        assertThat(result.status()).isEqualTo(AssessmentStatus.DEGRADED);
+        assertThat(result.riskLevel()).isEqualTo(RiskLevel.LOW);
+        assertThat(result.policyBinding()).matches("[0-9a-f]{64}");
+        assertThat(result.inputBinding()).matches("[0-9a-f]{64}");
+    }
+
+    private static List<SupplementalOutcome> withGraphEvidence(
+            List<SupplementalOutcome> original,
+            String graphId,
+            VerifiedActivationCapability capability,
+            AssessmentCategory category,
+            String sharedWitnessGroup
+    ) {
+        List<SupplementalOutcome> outcomes = withCategory(original,
+                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
+                AssessmentCategory.DEVICE_NOVELTY_SEEN_IN_WINDOW);
+        SupplementalOutcome device = outcome(outcomes, FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID);
+        EvidenceSignal deviceEvidence = new EvidenceSignal(device.evidence().category(), device.evidence().evidenceReference(),
+                sharedWitnessGroup, device.evidence().sourceIssuer(), device.evidence().sourceEventId(),
+                device.evidence().sourceCommitment(), device.evidence().availableAt(), device.evidence().observedAt(),
+                device.evidence().evaluationStartedAt(), device.evidence().evaluatedAt());
+        outcomes = replace(outcomes, device.engineId(), new SupplementalOutcome(device.engineId(),
+                device.status(), device.capability(), deviceEvidence));
+        EvidenceSignal graphEvidence = signal(category, evidenceReference("graph-" + category.name()),
+                sharedWitnessGroup, false);
+        return replace(outcomes, graphId, new SupplementalOutcome(graphId, OutcomeStatus.EVALUATED,
+                capability, graphEvidence));
     }
 
     private static Result assess(
@@ -254,17 +388,24 @@ class MultiEngineRiskAssessmentPolicyTest {
             List<SupplementalOutcome> outcomes
     ) {
         return new MultiEngineRiskAssessmentPolicy().assess(MultiEngineRiskAssessmentPolicy.verifiedInput(
-                baseline, event, POLICY_ID, POLICY_REVISION, CUTOFF, NOW, outcomes));
+                baseline, event, POLICY_ID, POLICY_REVISION, CUTOFF, NOW.plusSeconds(10),
+                evidenceReference("handoff-digest"), outcomes));
     }
 
     private static List<SupplementalOutcome> ownerOutcomes(Map<String, AssessmentCategory> overrides) throws Exception {
+        return ownerOutcomes(overrides, event(false));
+    }
+
+    private static List<SupplementalOutcome> ownerOutcomes(
+            Map<String, AssessmentCategory> overrides, TransactionScoredEvent event
+    ) throws Exception {
         List<SupplementalOutcome> outcomes = new ArrayList<>();
         for (String engineId : List.of(
                 FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
                 FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
                 FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID)) {
             Map<String, Integer> mapping = mappingFor(engineId);
-            EngineActivationPlan plan = plan(engineId);
+            EngineActivationPlan plan = plan(engineId, event);
             VerifiedActivationCapability capability =
                     ActivationAuthorityVerifierTest.verifiedLocalCapability(plan, mapping);
             AssessmentCategory category = overrides.getOrDefault(engineId, noElevationCategory(engineId));
@@ -277,25 +418,68 @@ class MultiEngineRiskAssessmentPolicyTest {
         return List.copyOf(outcomes);
     }
 
+    private static List<SupplementalOutcome> realOriginOutcomes() throws Exception {
+        return realOriginOutcomes(event(false));
+    }
+
+    private static List<SupplementalOutcome> realOriginOutcomes(TransactionScoredEvent event) throws Exception {
+        List<SupplementalOutcome> outcomes = new ArrayList<>();
+        for (String engineId : List.of(
+                FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID,
+                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID,
+                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID)) {
+            AssessmentCategory category = noElevationCategory(engineId);
+            EngineActivationPlan plan = plan(engineId, event);
+            VerifiedActivationCapability capability = ActivationAuthorityVerifierTest
+                    .verifiedRealScopeFixtureCapability(plan, mappingFor(engineId));
+            outcomes.add(new SupplementalOutcome(engineId, OutcomeStatus.EVALUATED, capability,
+                    signal(category, evidenceReference("real-scope-" + engineId), "group-" + engineId,
+                            engineId.equals(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID))));
+        }
+        outcomes.add(new SupplementalOutcome(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID,
+                OutcomeStatus.NOT_REGISTERED, null, null));
+        return List.copyOf(outcomes);
+    }
+
     private static EngineActivationPlan plan(String engineId) {
+        return plan(engineId, event(false));
+    }
+
+    private static EngineActivationPlan plan(String engineId, TransactionScoredEvent event) {
+        Instant evidenceAvailableAt = FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID.equals(engineId)
+                ? NOW.minusSeconds(60) : NOW.minusSeconds(20);
+        return plan(engineId, evidenceAvailableAt, event);
+    }
+
+    private static EngineActivationPlan plan(String engineId, Instant evidenceAvailableAt) {
+        return plan(engineId, evidenceAvailableAt, event(false));
+    }
+
+    private static EngineActivationPlan plan(
+            String engineId, Instant evidenceAvailableAt, TransactionScoredEvent event
+    ) {
         var definition = FraudEngineIdentityContract.engineDefinitionFor(engineId).orElseThrow();
         EngineActivationPlan.Scope scope = new EngineActivationPlan.Scope(
                 "institution-a", "source-a", "epoch-1", EngineActivationPlan.Environment.LOCAL_SIMULATION);
         EngineActivationPlan.PolicyEvidence evidence = new EngineActivationPlan.PolicyEvidence(
                 POLICY_ID, POLICY_REVISION, "fixture-evaluator", "r1", "snapshot-1", "population-1", "cohort-1",
                 "ordinal-method-v1", "quality-report-1");
-        Instant evidenceAvailableAt = FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID.equals(engineId)
-                ? NOW.minusSeconds(60) : NOW.minusSeconds(20);
         return new EngineActivationPlan(
                 engineId, definition.engineType(), scope, definition.executionPhase(), definition.informationTimeBasis(),
                 new EngineActivationPlan.EngineIdentity("build-1", "artifact-" + engineId, "features-v1"),
-                new EngineActivationPlan.OccurrenceBinding(SOURCE_EVENT_ID, RECEIPT_ID, SOURCE_COMMITMENT, "initial"),
+                occurrenceBinding(event),
                 evidence, "approval-" + engineId, NOW.minusSeconds(30), NOW.plusSeconds(90),
                 new EngineActivationPlan.EvidenceWindow(evidenceAvailableAt, CUTOFF, Duration.ofMinutes(5)),
                 java.util.Set.of(FraudEngineIdentityContract.PermittedInfluence.DIAGNOSTIC_OUTPUT,
                         FraudEngineIdentityContract.PermittedInfluence.LATER_RISK_ASSESSMENT),
                 FraudEngineIdentityContract.ContributionMethod.CATEGORICAL_EVIDENCE,
                 new EngineActivationPlan.ResourceRequirements(Duration.ofSeconds(2), Duration.ofMillis(500), 1, 1));
+    }
+
+    private static EngineActivationPlan.OccurrenceBinding occurrenceBinding(TransactionScoredEvent event) {
+        return new EngineActivationPlan.OccurrenceBinding(event.eventId(), event.createdAt(),
+                com.frauddetection.common.events.source.SourceScoredOccurrence.fingerprint(event),
+                SOURCE_EVENT_ID, RECEIPT_ID, SOURCE_COMMITMENT, "initial");
     }
 
     private static Map<String, Integer> mappingFor(String engineId) {
@@ -308,8 +492,8 @@ class MultiEngineRiskAssessmentPolicyTest {
                     AssessmentCategory.DEVICE_NOVELTY_SEEN_IN_WINDOW.name(), 0);
         }
         if (FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)) {
-            return Map.of(AssessmentCategory.MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW.name(), 4,
-                    AssessmentCategory.MERCHANT_FIRST_OBSERVED_IN_WINDOW.name(), 0);
+            return Map.of(AssessmentCategory.MERCHANT_RECENT_ACTIVITY_ABOVE_BASELINE.name(), 2,
+                    AssessmentCategory.MERCHANT_RECENT_ACTIVITY_NOT_ABOVE_BASELINE.name(), 0);
         }
         throw new IllegalArgumentException("no supported synthetic mapping for engine " + engineId);
     }
@@ -322,7 +506,7 @@ class MultiEngineRiskAssessmentPolicyTest {
             return AssessmentCategory.DEVICE_NOVELTY_SEEN_IN_WINDOW;
         }
         if (FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID.equals(engineId)) {
-            return AssessmentCategory.MERCHANT_FIRST_OBSERVED_IN_WINDOW;
+            return AssessmentCategory.MERCHANT_RECENT_ACTIVITY_NOT_ABOVE_BASELINE;
         }
         throw new IllegalArgumentException("no supported local category for engine " + engineId);
     }
@@ -333,21 +517,11 @@ class MultiEngineRiskAssessmentPolicyTest {
             String groupReference,
             boolean preScore
     ) {
-        return signal(category, evidenceReference, groupReference, preScore,
-                preScore ? NOW.minusSeconds(31) : NOW.minusSeconds(10));
-    }
-
-    private static EvidenceSignal signal(
-            AssessmentCategory category,
-            String evidenceReference,
-            String groupReference,
-            boolean preScore,
-            Instant evaluatedAt
-    ) {
         Instant availableAt = preScore ? NOW.minusSeconds(60) : NOW.minusSeconds(20);
         Instant observedAt = preScore ? NOW.minusSeconds(40) : NOW.minusSeconds(15);
         return new EvidenceSignal(category, evidenceReference, groupReference,
-                "fixture-source", SOURCE_EVENT_ID, SOURCE_COMMITMENT, availableAt, observedAt, evaluatedAt);
+                "fixture-source", SOURCE_EVENT_ID, SOURCE_COMMITMENT, availableAt, observedAt,
+                NOW.plusSeconds(1), NOW.plusSeconds(2));
     }
 
     private static List<SupplementalOutcome> withCategory(
@@ -380,8 +554,18 @@ class MultiEngineRiskAssessmentPolicyTest {
             RiskLevel rulesRisk,
             RiskLevel mlRisk
     ) {
-        SourceScope sourceScope = ActivationAuthorityVerifierTest.localFixtureSourceScope(plan(
-                FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID));
+        SourceScope sourceScope = ActivationAuthorityVerifierTest.localFixtureSourceScope(
+                plan(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID));
+        return baseline(event, mode, rulesRisk, mlRisk, sourceScope);
+    }
+
+    private static PrivateBaselineEvaluationRecord baseline(
+            TransactionScoredEvent event,
+            ScoringMode mode,
+            RiskLevel rulesRisk,
+            RiskLevel mlRisk,
+            SourceScope sourceScope
+    ) {
         SourceLineage lineage = mock(SourceLineage.class);
         when(lineage.state()).thenReturn(SourceLineage.State.VERIFIED);
         when(lineage.receiptId()).thenReturn(RECEIPT_ID);
@@ -403,15 +587,15 @@ class MultiEngineRiskAssessmentPolicyTest {
         PrivateBaselineEvaluationRecord.EngineEvaluation rules = new PrivateBaselineEvaluationRecord.EngineEvaluation(
                 FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID, FraudEngineType.RULES, mode, rulesPurpose,
                 "rules-implementation-v1", SNAPSHOT_COMMITMENT,
-                PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED, NOW.minusSeconds(31),
+                PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED, NOW.minusSeconds(32), NOW.minusSeconds(31),
                 ruleOutput(event, rulesRisk));
         PrivateBaselineEvaluationRecord.EngineEvaluation ml = new PrivateBaselineEvaluationRecord.EngineEvaluation(
                 FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID, FraudEngineType.ML_MODEL, mode, mlPurpose,
                 "ml-implementation-v1", SNAPSHOT_COMMITMENT,
-                PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED, NOW.minusSeconds(31),
+                PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED, NOW.minusSeconds(32), NOW.minusSeconds(31),
                 "ML".equals(event.scoringStrategy()) ? selected : mlOutput(event, mlRisk));
         return PrivateBaselineEvaluationRecord.capture(
-                "initial", lineage, event, SNAPSHOT_COMMITMENT, NOW.minusSeconds(28), mode,
+                "initial", lineage, event, SNAPSHOT_COMMITMENT, NOW.minusSeconds(35), NOW.minusSeconds(28), mode,
                 selectedEngine, selected, List.of(rules, ml));
     }
 
@@ -422,7 +606,7 @@ class MultiEngineRiskAssessmentPolicyTest {
                 .build();
         Instant createdAt = NOW.minusSeconds(30);
         return new TransactionScoredEvent(
-                base.eventId(), base.transactionId(), base.correlationId(), base.customerId(), base.accountId(),
+                "scored-event-a", base.transactionId(), base.correlationId(), base.customerId(), base.accountId(),
                 createdAt, NOW.minusSeconds(35), base.transactionAmount(), base.merchantInfo(), base.deviceInfo(),
                 base.locationInfo(), base.customerContext(), base.fraudScore(), base.riskLevel(),
                 mlSelected ? "ML" : "RULE_BASED",

@@ -3,10 +3,13 @@ package com.frauddetection.scoring.orchestration.runtime;
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.enums.RiskLevel;
+import com.frauddetection.common.events.source.LaterRiskAssessment;
 import com.frauddetection.common.events.source.SourceOccurrenceRunId;
+import com.frauddetection.common.events.source.SourceReceiptIdentity;
 import com.frauddetection.common.events.source.SourceScoredOccurrence;
 import com.frauddetection.common.events.source.SourceScope;
 import com.frauddetection.scoring.domain.PrivateBaselineEvaluationRecord;
+import com.frauddetection.scoring.domain.PrivateBaselineEvaluationRecordCodec;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -24,7 +27,7 @@ import java.util.Set;
 final class MultiEngineRiskAssessmentPolicy {
     private static final List<String> ENGINE_ORDER = FraudEngineIdentityContract.engineOrder();
     private static final List<String> SUPPLEMENTAL_ENGINE_ORDER = ENGINE_ORDER.subList(2, ENGINE_ORDER.size());
-    private static final String AGGREGATION_SEMANTICS = "SYNTHETIC_ORDINAL_RISK_MAX_V1";
+    private static final String AGGREGATION_ALGORITHM_VERSION = "MULTI_ENGINE_ORDINAL_FLOOR_MAX_V1";
 
     Result assess(Input input) {
         Objects.requireNonNull(input, "ASSESSMENT_VERIFIED_INPUT_REQUIRED");
@@ -75,10 +78,30 @@ final class MultiEngineRiskAssessmentPolicy {
                 Integer previousGroupOrdinal = ordinalByCorrelationGroup.putIfAbsent(
                         engine.correlationGroupDigest(), engine.riskFloorOrdinal());
                 if (previousGroupOrdinal != null && previousGroupOrdinal != engine.riskFloorOrdinal()) {
-                    hasConflict = true;
-                    complete = false;
-                    attributions.add(EngineAttribution.notUsed(engine, UseReason.CONFLICT));
-                    continue;
+                    if (canRefineGraphCorrelationGroup(engine, previousGroupOrdinal)) {
+                        ordinalByCorrelationGroup.put(engine.correlationGroupDigest(), engine.riskFloorOrdinal());
+                        eligibleEvidenceReferences.add(engine.evidenceReference());
+                        RiskLevel before = aggregate;
+                        RiskLevel floor = riskLevel(engine.riskFloorOrdinal());
+                        if (floor != null && (aggregate == null || riskRank(floor) > riskRank(aggregate))) {
+                            aggregate = floor;
+                        }
+                        attributions.add(new EngineAttribution(
+                                engine.engineId(), engine.status(),
+                                floor != null && !Objects.equals(before, aggregate)
+                                        ? UseReason.POLICY_CONTRIBUTION : UseReason.CORRELATED_NO_ADDITIONAL_EFFECT,
+                                engine.observedClassification(), engine.riskFloorOrdinal(),
+                                engine.evidenceAvailableAt(), engine.evidenceObservedAt(), engine.authorityVerifiedAt(),
+                                engine.evaluationStartedAt(), engine.evaluatedAt(), engine.engineIdentityDigest(),
+                                before, aggregate, !Objects.equals(before, aggregate),
+                                engine.evidenceReference(), engine.correlationGroupDigest()));
+                        continue;
+                    } else {
+                        hasConflict = true;
+                        complete = false;
+                        attributions.add(EngineAttribution.notUsed(engine, UseReason.CONFLICT));
+                        continue;
+                    }
                 }
                 eligibleEvidenceReferences.add(engine.evidenceReference());
                 if (previousGroupOrdinal != null) {
@@ -97,7 +120,8 @@ final class MultiEngineRiskAssessmentPolicy {
             attributions.add(new EngineAttribution(
                     engine.engineId(), engine.status(), reason, engine.observedClassification(),
                     engine.riskFloorOrdinal(), engine.evidenceAvailableAt(), engine.evidenceObservedAt(),
-                    engine.evaluatedAt(), engine.engineIdentityDigest(), before, aggregate,
+                    engine.authorityVerifiedAt(), engine.evaluationStartedAt(), engine.evaluatedAt(),
+                    engine.engineIdentityDigest(), before, aggregate,
                     !Objects.equals(before, aggregate),
                     engine.evidenceReference(), engine.correlationGroupDigest()));
         }
@@ -115,6 +139,10 @@ final class MultiEngineRiskAssessmentPolicy {
         return new Result(
                 status,
                 status == AssessmentStatus.SUFFICIENT || status == AssessmentStatus.DEGRADED ? aggregate : null,
+                input.baseline,
+                input.postPublicationHandoffDigest,
+                input.businessEventAt,
+                input.inputCutoffAt,
                 input.policyId,
                 input.policyRevision,
                 input.policyBinding,
@@ -134,6 +162,7 @@ final class MultiEngineRiskAssessmentPolicy {
             String policyRevision,
             Instant cutoffAt,
             Instant assessedAt,
+            String postPublicationHandoffDigest,
             List<SupplementalOutcome> supplementalOutcomes
     ) {
         Objects.requireNonNull(baseline, "ASSESSMENT_BASELINE_REQUIRED");
@@ -142,6 +171,9 @@ final class MultiEngineRiskAssessmentPolicy {
         requireReference(policyRevision, "ASSESSMENT_POLICY_REVISION_INVALID");
         Objects.requireNonNull(cutoffAt, "ASSESSMENT_CUTOFF_REQUIRED");
         Objects.requireNonNull(assessedAt, "ASSESSMENT_TIME_REQUIRED");
+        if (!isHash(postPublicationHandoffDigest)) {
+            throw new IllegalArgumentException("ASSESSMENT_HANDOFF_DIGEST_INVALID");
+        }
         Objects.requireNonNull(supplementalOutcomes, "ASSESSMENT_SUPPLEMENTAL_OUTCOMES_REQUIRED");
         if (!SourceOccurrenceRunId.isInitial(baseline.runId())
                 || !baseline.scoredEventId().equals(originalEvent.eventId())
@@ -150,7 +182,7 @@ final class MultiEngineRiskAssessmentPolicy {
                 || !baselineMatches(baseline.selectedBaseline(), originalEvent)
                 || cutoffAt.isBefore(originalEvent.createdAt())
                 || assessedAt.isBefore(cutoffAt)
-                || baseline.capturedAt().isAfter(cutoffAt)) {
+                || baseline.inputAvailableAt().isAfter(originalEvent.createdAt())) {
             throw new IllegalArgumentException("ASSESSMENT_ORIGINAL_OCCURRENCE_BINDING_INVALID");
         }
         if (supplementalOutcomes.size() != SUPPLEMENTAL_ENGINE_ORDER.size()
@@ -177,20 +209,26 @@ final class MultiEngineRiskAssessmentPolicy {
             OutcomeStatus status = executed
                     ? floor == null ? OutcomeStatus.UNAVAILABLE : OutcomeStatus.EVALUATED
                     : evaluation.status() == PrivateBaselineEvaluationRecord.EvaluationStatus.FAILED
-                        ? OutcomeStatus.FAILED : OutcomeStatus.NOT_IN_PHASE;
+                        ? OutcomeStatus.FAILED
+                        : evaluation.status() == PrivateBaselineEvaluationRecord.EvaluationStatus.UNAVAILABLE
+                            ? OutcomeStatus.UNAVAILABLE : OutcomeStatus.NOT_IN_PHASE;
             engineInputs.add(new EngineInput(
                     engineId, status, executed && floor != null ? floor.name() : null,
                     floor == null ? 0 : riskRank(floor),
-                    executed && floor != null ? baseline.capturedAt() : null,
-                    executed && floor != null ? evaluation.evaluatedAt() : null,
+                    executed && floor != null ? baseline.inputAvailableAt() : null,
+                    executed && floor != null ? originalEvent.transactionTimestamp() : null,
+                    null,
+                    executed && floor != null ? evaluation.evaluationStartedAt() : null,
                     executed && floor != null ? evaluation.evaluatedAt() : null,
                     digest(evaluation.scoringMode() + "|" + evaluation.purpose() + "|"
                             + evaluation.implementationId() + "|" + evaluation.inputSnapshotCommitment()),
-                    null, digest("baseline|" + engineId)));
+                    executed && floor != null ? baselineEvidenceReference(baseline, engineId) : null,
+                    executed && floor != null
+                            ? digest("baseline-engine|" + engineId + "|" + baseline.inputSnapshotCommitment()) : null));
         }
 
         List<String> policyBindings = new ArrayList<>(ENGINE_ORDER.size());
-        policyBindings.add(AGGREGATION_SEMANTICS);
+        policyBindings.add(AGGREGATION_ALGORITHM_VERSION);
         for (EngineInput baselineEngine : engineInputs) {
             policyBindings.add(baselineEngine.engineId() + "|" + baselineEngine.status());
         }
@@ -201,9 +239,8 @@ final class MultiEngineRiskAssessmentPolicy {
                 }
                 policyBindings.add(outcome.engineId() + "|" + outcome.status() + "|NO_CONTRIBUTION_POLICY");
                 engineInputs.add(new EngineInput(
-                        outcome.engineId(), outcome.status(), null, 0, null, null, null,
-                        digest("unavailable-identity|" + outcome.engineId()), null,
-                        digest("unavailable|" + outcome.engineId())));
+                        outcome.engineId(), outcome.status(), null, 0, null, null, null, null, null,
+                        digest("unavailable-identity|" + outcome.engineId()), null, null));
                 continue;
             }
 
@@ -216,10 +253,7 @@ final class MultiEngineRiskAssessmentPolicy {
                     baseline, policyId, policyRevision, cutoffAt, assessedAt,
                     outcome.engineId(), plan, contributionPolicy, capability, signal);
             if (!supportedCategoricalMapping(outcome.engineId(), contributionPolicy.categoricalMapping())) {
-                String reason = FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(outcome.engineId())
-                        ? "ASSESSMENT_GRAPH_COMPLETE_NEGATIVE_CATEGORY_UNSUPPORTED"
-                        : "ASSESSMENT_CATEGORY_NOT_AUTHORIZED_BY_POLICY";
-                throw new IllegalArgumentException(reason);
+                throw new IllegalArgumentException("ASSESSMENT_CATEGORY_NOT_AUTHORIZED_BY_POLICY");
             }
             Integer mappedOrdinal = contributionPolicy.categoricalMapping().get(signal.category().name());
             if (mappedOrdinal == null) {
@@ -236,7 +270,8 @@ final class MultiEngineRiskAssessmentPolicy {
                     + "|" + contributionPolicy.digest() + "|" + capability.assessmentBinding());
             engineInputs.add(new EngineInput(
                     outcome.engineId(), OutcomeStatus.EVALUATED, signal.category().name(), mappedOrdinal,
-                    signal.availableAt(), signal.observedAt(), signal.evaluatedAt(),
+                    signal.availableAt(), signal.observedAt(), capability.verifiedAt(),
+                    signal.evaluationStartedAt(), signal.evaluatedAt(),
                     engineIdentityDigest, signal.evidenceReference(), correlationGroupDigest));
         }
 
@@ -251,6 +286,10 @@ final class MultiEngineRiskAssessmentPolicy {
                 inputBinding,
                 originalEvent.eventId(),
                 SourceScoredOccurrence.fingerprint(originalEvent),
+                baseline,
+                postPublicationHandoffDigest,
+                originalEvent.transactionTimestamp(),
+                baseline.scoredCreatedAt(),
                 cutoffAt,
                 assessedAt,
                 engineInputs);
@@ -269,6 +308,12 @@ final class MultiEngineRiskAssessmentPolicy {
             EvidenceSignal signal
     ) {
         var definition = FraudEngineIdentityContract.engineDefinitionFor(engineId).orElse(null);
+        boolean localSimulation = plan != null
+                && plan.scope().environment() == EngineActivationPlan.Environment.LOCAL_SIMULATION;
+        boolean syntheticEvidence = capability != null
+                && capability.evidenceOrigin() == ActivationAuthorityProof.EvidenceOrigin.LOCAL_SIMULATION_FIXTURE;
+        String expectedOutcomeSemantics = localSimulation
+                ? "SYNTHETIC_ORDINAL_RISK_MAX_V1" : "AUTHORIZED_CATEGORICAL_EVIDENCE";
         Instant evidenceCutoff = definition != null
                 && definition.informationTimeBasis() == FraudEngineIdentityContract.InformationTimeBasis.PRE_SCORE_SNAPSHOT
                     ? baseline.scoredCreatedAt() : cutoffAt;
@@ -279,25 +324,25 @@ final class MultiEngineRiskAssessmentPolicy {
                 || plan.informationTimeBasis() != definition.informationTimeBasis()
                 || !plan.permittedInfluence().contains(FraudEngineIdentityContract.PermittedInfluence.LATER_RISK_ASSESSMENT)
                 || plan.contributionMethod() != FraudEngineIdentityContract.ContributionMethod.CATEGORICAL_EVIDENCE
-                || plan.scope().environment() != EngineActivationPlan.Environment.LOCAL_SIMULATION
-                || capability.evidenceOrigin() != ActivationAuthorityProof.EvidenceOrigin.LOCAL_SIMULATION_FIXTURE
+                || localSimulation != syntheticEvidence
                 || capability.verifiedAt().isAfter(assessedAt) || !assessedAt.isBefore(capability.validUntil())
                 || !capability.currentlyValidAt(assessedAt)
                 || capability.trustGeneration() < 1
                 || !isHash(capability.assessmentBinding())
                 || !policy.policyId().equals(policyId) || !policy.policyRevision().equals(policyRevision)
                 || policy.contributionMethod() != FraudEngineIdentityContract.ContributionMethod.CATEGORICAL_EVIDENCE
-                || !AGGREGATION_SEMANTICS.equals(policy.outcomeSemantics())
+                || !expectedOutcomeSemantics.equals(policy.outcomeSemantics())
                 || !policy.permittedInfluences().contains(FraudEngineIdentityContract.PermittedInfluence.LATER_RISK_ASSESSMENT)
                 || !plan.evidenceWindow().cutoffAt().equals(cutoffAt)
                 || !plan.evidenceWindow().inputAvailableAt().equals(signal.availableAt())
                 || assessedAt.isBefore(policy.validFrom()) || !assessedAt.isBefore(policy.validUntil())
                 || !categoryBelongsToEngine(signal.category(), engineId)
-                || signal.availableAt().isAfter(signal.observedAt())
-                || signal.observedAt().isAfter(signal.evaluatedAt())
-                || signal.evaluatedAt().isAfter(evidenceCutoff)
                 || signal.availableAt().isAfter(evidenceCutoff)
                 || signal.observedAt().isAfter(evidenceCutoff)
+                || signal.availableAt().isAfter(signal.evaluationStartedAt())
+                || capability.verifiedAt().isAfter(signal.evaluationStartedAt())
+                || signal.evaluationStartedAt().isAfter(signal.evaluatedAt())
+                || signal.evaluatedAt().isAfter(assessedAt)
                 || !isHash(signal.evidenceReference())
                 || !isReference(signal.correlationGroupReference())) {
             throw new IllegalArgumentException("ASSESSMENT_SUPPLEMENTAL_BINDING_INVALID");
@@ -305,7 +350,10 @@ final class MultiEngineRiskAssessmentPolicy {
         SourceScope source = capability.sourceScope();
         if (source == null
                 || !source.equals(baseline.source())
-                || !plan.occurrence().eventId().equals(source.sourceEventId())
+                || !plan.occurrence().scoredEventId().equals(baseline.scoredEventId())
+                || !plan.occurrence().scoredCreatedAt().equals(baseline.scoredCreatedAt())
+                || !plan.occurrence().scoredFingerprint().equals(baseline.scoredFingerprint())
+                || !plan.occurrence().sourceEventId().equals(source.sourceEventId())
                 || !plan.occurrence().runId().equals(baseline.runId())
                 || !plan.occurrence().sourceReceiptId().equals(baseline.receiptId())
                 || !plan.occurrence().eventCommitment().equals(source.payloadCommitment())
@@ -337,6 +385,13 @@ final class MultiEngineRiskAssessmentPolicy {
         return ordinals.size() > 1;
     }
 
+    private static boolean canRefineGraphCorrelationGroup(EngineInput engine, int previousOrdinal) {
+        return FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID.equals(engine.engineId())
+                && AssessmentCategory.GRAPH_SHARED_DEVICE_WITH_INDEPENDENT_PRIOR_FRAUD_CORROBORATION.name()
+                .equals(engine.observedClassification())
+                && previousOrdinal == 0 && engine.riskFloorOrdinal() > previousOrdinal;
+    }
+
     private static boolean baselineMatches(
             PrivateBaselineEvaluationRecord.BaselineOutput baseline,
             TransactionScoredEvent event
@@ -359,9 +414,16 @@ final class MultiEngineRiskAssessmentPolicy {
     private static String engineInputBinding(EngineInput engine) {
         return engine.engineId() + "|" + engine.status() + "|" + engine.observedClassification() + "|"
                 + engine.riskFloorOrdinal() + "|" + engine.evidenceAvailableAt() + "|"
-                + engine.evidenceObservedAt() + "|" + engine.evaluatedAt() + "|"
+                + engine.evidenceObservedAt() + "|" + engine.authorityVerifiedAt() + "|"
+                + engine.evaluationStartedAt() + "|" + engine.evaluatedAt() + "|"
                 + engine.engineIdentityDigest() + "|" + engine.evidenceReference() + "|"
                 + engine.correlationGroupDigest();
+    }
+
+    private static String baselineEvidenceReference(PrivateBaselineEvaluationRecord baseline, String engineId) {
+        String recordCommitment = PrivateBaselineEvaluationRecordCodec.commitment(
+                PrivateBaselineEvaluationRecordCodec.encode(baseline));
+        return digest("baseline-engine-evidence|" + recordCommitment + "|" + engineId);
     }
 
     private static boolean isDenied(OutcomeStatus status) {
@@ -411,8 +473,8 @@ final class MultiEngineRiskAssessmentPolicy {
         }
     }
 
-    enum AssessmentStatus { SUFFICIENT, DEGRADED, INSUFFICIENT_EVIDENCE, DENIED, CONFLICTED }
-    enum OutcomeStatus { EVALUATED, NOT_IN_PHASE, NOT_REGISTERED, DENIED, UNAVAILABLE, FAILED, EXPIRED, REVOKED, CONFLICT }
+    enum AssessmentStatus { SUFFICIENT, DEGRADED, INSUFFICIENT_EVIDENCE, NOT_APPLICABLE, DENIED, CONFLICTED, EXHAUSTED, EXPIRED, FAILED, PENDING }
+    enum OutcomeStatus { EVALUATED, NOT_IN_PHASE, NOT_REGISTERED, NOT_APPLICABLE, DENIED, UNAVAILABLE, FAILED, EXHAUSTED, PENDING, EXPIRED, REVOKED, CONFLICT }
     enum UseReason {
         POLICY_CONTRIBUTION,
         AUTHORIZED_NO_ELEVATION,
@@ -430,7 +492,10 @@ final class MultiEngineRiskAssessmentPolicy {
         DEVICE_NOVELTY_SEEN_IN_WINDOW(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID),
         MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
         MERCHANT_FIRST_OBSERVED_IN_WINDOW(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
-        GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID);
+        MERCHANT_RECENT_ACTIVITY_ABOVE_BASELINE(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
+        MERCHANT_RECENT_ACTIVITY_NOT_ABOVE_BASELINE(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
+        GRAPH_SHARED_DEVICE_ASSOCIATION_OBSERVED(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID),
+        GRAPH_SHARED_DEVICE_WITH_INDEPENDENT_PRIOR_FRAUD_CORROBORATION(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID);
 
         private final String engineId;
 
@@ -447,6 +512,7 @@ final class MultiEngineRiskAssessmentPolicy {
             String sourceCommitment,
             Instant availableAt,
             Instant observedAt,
+            Instant evaluationStartedAt,
             Instant evaluatedAt
     ) {
         EvidenceSignal {
@@ -458,7 +524,11 @@ final class MultiEngineRiskAssessmentPolicy {
             Objects.requireNonNull(sourceCommitment, "ASSESSMENT_SOURCE_COMMITMENT_REQUIRED");
             Objects.requireNonNull(availableAt, "ASSESSMENT_EVIDENCE_AVAILABLE_AT_REQUIRED");
             Objects.requireNonNull(observedAt, "ASSESSMENT_EVIDENCE_OBSERVED_AT_REQUIRED");
+            Objects.requireNonNull(evaluationStartedAt, "ASSESSMENT_EVALUATION_START_REQUIRED");
             Objects.requireNonNull(evaluatedAt, "ASSESSMENT_EVIDENCE_EVALUATED_AT_REQUIRED");
+            if (evaluationStartedAt.isAfter(evaluatedAt)) {
+                throw new IllegalArgumentException("ASSESSMENT_EVALUATION_TIME_INVALID");
+            }
         }
 
         @Override public String toString() { return "AssessmentEvidenceSignal[" + category + ",redacted]"; }
@@ -483,6 +553,10 @@ final class MultiEngineRiskAssessmentPolicy {
         private final String inputBinding;
         private final String originalEventId;
         private final String originalEventFingerprint;
+        private final PrivateBaselineEvaluationRecord baseline;
+        private final String postPublicationHandoffDigest;
+        private final Instant businessEventAt;
+        private final Instant inputCutoffAt;
         private final Instant cutoffAt;
         private final Instant assessedAt;
         private final List<EngineInput> engines;
@@ -494,6 +568,10 @@ final class MultiEngineRiskAssessmentPolicy {
                 String inputBinding,
                 String originalEventId,
                 String originalEventFingerprint,
+                PrivateBaselineEvaluationRecord baseline,
+                String postPublicationHandoffDigest,
+                Instant businessEventAt,
+                Instant inputCutoffAt,
                 Instant cutoffAt,
                 Instant assessedAt,
                 List<EngineInput> engines
@@ -502,6 +580,8 @@ final class MultiEngineRiskAssessmentPolicy {
             requireReference(policyRevision, "ASSESSMENT_POLICY_REVISION_INVALID");
             requireReference(originalEventId, "ASSESSMENT_ORIGINAL_EVENT_ID_INVALID");
             if (!isHash(policyBinding) || !isHash(inputBinding) || !isHash(originalEventFingerprint)
+                    || baseline == null || !isHash(postPublicationHandoffDigest)
+                    || businessEventAt == null || inputCutoffAt == null
                     || cutoffAt == null || assessedAt == null || assessedAt.isBefore(cutoffAt)) {
                 throw new IllegalArgumentException("ASSESSMENT_VERIFIED_INPUT_INVALID");
             }
@@ -516,6 +596,10 @@ final class MultiEngineRiskAssessmentPolicy {
             this.inputBinding = inputBinding;
             this.originalEventId = originalEventId;
             this.originalEventFingerprint = originalEventFingerprint;
+            this.baseline = baseline;
+            this.postPublicationHandoffDigest = postPublicationHandoffDigest;
+            this.businessEventAt = businessEventAt;
+            this.inputCutoffAt = inputCutoffAt;
             this.cutoffAt = cutoffAt;
             this.assessedAt = assessedAt;
         }
@@ -530,6 +614,8 @@ final class MultiEngineRiskAssessmentPolicy {
             int riskFloorOrdinal,
             Instant evidenceAvailableAt,
             Instant evidenceObservedAt,
+            Instant authorityVerifiedAt,
+            Instant evaluationStartedAt,
             Instant evaluatedAt,
             String engineIdentityDigest,
             String evidenceReference,
@@ -541,10 +627,16 @@ final class MultiEngineRiskAssessmentPolicy {
             if (riskFloorOrdinal < 0 || riskFloorOrdinal > 4
                     || (status == OutcomeStatus.EVALUATED) != (observedClassification != null)
                     || (status == OutcomeStatus.EVALUATED)
-                        != (evidenceAvailableAt != null && evidenceObservedAt != null && evaluatedAt != null)
+                        != (evidenceAvailableAt != null && evidenceObservedAt != null
+                        && evaluationStartedAt != null && evaluatedAt != null)
                     || !isHash(engineIdentityDigest)
                     || evidenceReference != null && !isHash(evidenceReference)
-                    || !isHash(correlationGroupDigest)) {
+                    || correlationGroupDigest != null && !isHash(correlationGroupDigest)
+                    || (evidenceReference == null) != (correlationGroupDigest == null)
+                    || status == OutcomeStatus.EVALUATED && (evaluationStartedAt.isAfter(evaluatedAt)
+                    || evidenceAvailableAt.isAfter(evaluatedAt) || evidenceObservedAt.isAfter(evaluatedAt)
+                    || authorityVerifiedAt != null && authorityVerifiedAt.isAfter(evaluationStartedAt))
+                    || status != OutcomeStatus.EVALUATED && (authorityVerifiedAt != null || riskFloorOrdinal != 0)) {
                 throw new IllegalArgumentException("ASSESSMENT_ENGINE_INPUT_INVALID");
             }
         }
@@ -558,6 +650,8 @@ final class MultiEngineRiskAssessmentPolicy {
             int permittedRiskFloorOrdinal,
             Instant evidenceAvailableAt,
             Instant evidenceObservedAt,
+            Instant authorityVerifiedAt,
+            Instant evaluationStartedAt,
             Instant evaluatedAt,
             String engineIdentityDigest,
             RiskLevel riskBefore,
@@ -581,14 +675,16 @@ final class MultiEngineRiskAssessmentPolicy {
         static EngineAttribution notUsed(EngineInput engine, UseReason reason) {
             return new EngineAttribution(engine.engineId(), engine.status(), reason, engine.observedClassification(),
                     engine.riskFloorOrdinal(), engine.evidenceAvailableAt(), engine.evidenceObservedAt(),
-                    engine.evaluatedAt(), engine.engineIdentityDigest(), null, null, false,
+                    engine.authorityVerifiedAt(), engine.evaluationStartedAt(), engine.evaluatedAt(),
+                    engine.engineIdentityDigest(), null, null, false,
                     engine.evidenceReference(), engine.evidenceReference() == null ? null : engine.correlationGroupDigest());
         }
 
         static EngineAttribution unchanged(EngineInput engine, UseReason reason, RiskLevel aggregate) {
             return new EngineAttribution(engine.engineId(), engine.status(), reason, engine.observedClassification(),
                     engine.riskFloorOrdinal(), engine.evidenceAvailableAt(), engine.evidenceObservedAt(),
-                    engine.evaluatedAt(), engine.engineIdentityDigest(), aggregate, aggregate, false, engine.evidenceReference(),
+                    engine.authorityVerifiedAt(), engine.evaluationStartedAt(), engine.evaluatedAt(),
+                    engine.engineIdentityDigest(), aggregate, aggregate, false, engine.evidenceReference(),
                     engine.correlationGroupDigest());
         }
 
@@ -600,6 +696,10 @@ final class MultiEngineRiskAssessmentPolicy {
     record Result(
             AssessmentStatus status,
             RiskLevel riskLevel,
+            PrivateBaselineEvaluationRecord baseline,
+            String postPublicationHandoffDigest,
+            Instant businessEventAt,
+            Instant inputCutoffAt,
             String policyId,
             String policyRevision,
             String policyBinding,
@@ -618,6 +718,8 @@ final class MultiEngineRiskAssessmentPolicy {
             requireReference(originalEventId, "ASSESSMENT_ORIGINAL_EVENT_ID_INVALID");
             if ((status == AssessmentStatus.SUFFICIENT || status == AssessmentStatus.DEGRADED) != (riskLevel != null)
                     || !isHash(policyBinding) || !isHash(inputBinding) || !isHash(originalEventFingerprint)
+                    || baseline == null || !isHash(postPublicationHandoffDigest)
+                    || businessEventAt == null || inputCutoffAt == null
                     || cutoffAt == null || assessedAt == null || assessedAt.isBefore(cutoffAt)
                     || engineAttributions == null || engineAttributions.size() != ENGINE_ORDER.size()
                     || !engineAttributions.stream().map(EngineAttribution::engineId).toList().equals(ENGINE_ORDER)
@@ -627,6 +729,28 @@ final class MultiEngineRiskAssessmentPolicy {
             }
             engineAttributions = List.copyOf(engineAttributions);
             eligibleEvidenceReferences = List.copyOf(eligibleEvidenceReferences);
+        }
+
+        LaterRiskAssessment toLaterRiskAssessment(Instant committedAt) {
+            String baselineCommitment = PrivateBaselineEvaluationRecordCodec.commitment(
+                    PrivateBaselineEvaluationRecordCodec.encode(baseline));
+            List<LaterRiskAssessment.EngineOutcome> outcomes = engineAttributions.stream()
+                    .map(value -> new LaterRiskAssessment.EngineOutcome(value.engineId(),
+                            LaterRiskAssessment.Outcome.valueOf(value.outcome().name()),
+                            LaterRiskAssessment.UseReason.valueOf(value.useReason().name()),
+                            value.observedClassification(), value.permittedRiskFloorOrdinal(),
+                            value.evidenceAvailableAt(), value.evidenceObservedAt(), value.authorityVerifiedAt(),
+                            value.evaluationStartedAt(), value.evaluatedAt(), value.engineIdentityDigest(),
+                            value.riskBefore(), value.riskAfter(), value.changedAssessment(),
+                            value.evidenceReference(), value.correlationGroupDigest()))
+                    .toList();
+            return new LaterRiskAssessment(baseline.receiptId(), baseline.enrichedCommitment(),
+                    SourceReceiptIdentity.identity(baseline.source()), baseline.runId(), originalEventId,
+                    businessEventAt, baseline.scoredCreatedAt(), originalEventFingerprint,
+                    postPublicationHandoffDigest, true, baselineCommitment, baseline.inputAvailableAt(), inputCutoffAt,
+                    LaterRiskAssessment.PURPOSE, policyId, policyRevision, policyBinding, inputBinding,
+                    cutoffAt, assessedAt, committedAt, LaterRiskAssessment.Status.valueOf(status.name()), riskLevel,
+                    outcomes, eligibleEvidenceReferences);
         }
 
         @Override public String toString() { return "MultiEngineRiskAssessment[" + status + ",redacted]"; }

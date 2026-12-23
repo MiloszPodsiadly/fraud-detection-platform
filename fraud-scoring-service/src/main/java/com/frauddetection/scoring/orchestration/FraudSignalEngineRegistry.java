@@ -1,6 +1,7 @@
 package com.frauddetection.scoring.orchestration;
 
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract.ExecutionPhase;
 import com.frauddetection.scoring.engine.FraudEngineDescriptor;
 import com.frauddetection.scoring.engine.FraudSignalEngine;
 
@@ -61,6 +62,21 @@ public final class FraudSignalEngineRegistry {
     public List<FraudSignalEngine> orderedEngines() {
         return engines.stream()
                 .map(RegisteredEngine::engine)
+                .toList();
+    }
+
+    /** Returns the canonical phase view of the one registry, preserving catalog order. */
+    public List<FraudSignalEngine> enginesForPhase(ExecutionPhase phase) {
+        Objects.requireNonNull(phase, "ENGINE_EXECUTION_PHASE_REQUIRED");
+        return registeredEnginesForPhase(phase).stream().map(RegisteredEngine::engine).toList();
+    }
+
+    List<RegisteredEngine> registeredEnginesForPhase(ExecutionPhase phase) {
+        Objects.requireNonNull(phase, "ENGINE_EXECUTION_PHASE_REQUIRED");
+        return engines.stream()
+                .filter(engine -> FraudEngineIdentityContract.engineDefinitionFor(engine.descriptor().engineId())
+                        .map(definition -> definition.executionPhase() == phase)
+                        .orElse(false))
                 .toList();
     }
 

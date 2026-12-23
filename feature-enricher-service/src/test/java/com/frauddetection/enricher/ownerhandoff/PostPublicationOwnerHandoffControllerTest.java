@@ -6,6 +6,9 @@ import com.frauddetection.common.events.source.SourceLineageAccess;
 import com.frauddetection.common.events.source.SourceOccurrenceAccess;
 import com.frauddetection.common.events.source.SourceScoredOccurrence;
 import com.frauddetection.common.events.source.SourceScope;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffJson;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffRequest;
+import com.frauddetection.common.events.source.PostPublicationOwnerHandoffResponse;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -84,14 +87,15 @@ class PostPublicationOwnerHandoffControllerTest {
         PostPublicationOwnerHandoffService service = new PostPublicationOwnerHandoffService(source, occurrences, clock);
         PostPublicationOwnerHandoffController controller = new PostPublicationOwnerHandoffController(verifier, service, clock);
 
-        var accepted = controller.handoff("Bearer " + bearer, request);
+        var accepted = controller.handoff("Bearer " + bearer, PostPublicationOwnerHandoffJson.encodeRequest(request));
         var altered = request("epoch-2");
-        var rejected = controller.handoff("Bearer " + bearer, altered);
+        var rejected = controller.handoff("Bearer " + bearer, PostPublicationOwnerHandoffJson.encodeRequest(altered));
 
         assertThat(accepted.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(accepted.getBody()).isNotNull();
-        assertThat(accepted.getBody().status()).isEqualTo(PostPublicationOwnerHandoffResponse.Status.VERIFIED);
-        assertThat(accepted.getBody().requestDigest()).isEqualTo(request.digest());
+        var acceptedResponse = PostPublicationOwnerHandoffJson.decodeResponse(accepted.getBody());
+        assertThat(acceptedResponse.status()).isEqualTo(PostPublicationOwnerHandoffResponse.Status.VERIFIED);
+        assertThat(acceptedResponse.requestDigest()).isEqualTo(request.digest());
         assertThat(rejected.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         verify(source).recoverEnriched(RECEIPT, ENRICHED);
         verify(occurrences).resolve(eq(authorization), eq(request.occurrenceReference()), any(Duration.class));

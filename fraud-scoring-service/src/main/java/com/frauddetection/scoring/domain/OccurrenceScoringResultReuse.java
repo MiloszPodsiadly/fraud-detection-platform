@@ -16,8 +16,10 @@ import com.frauddetection.scoring.engine.ml.PythonMlSignalEngine;
 import com.frauddetection.scoring.engine.rules.RuleBasedSignalEngine;
 import com.frauddetection.scoring.service.MlFraudScoringEngine;
 import com.frauddetection.scoring.service.RuleBasedFraudScoringEngine;
+import com.frauddetection.scoring.orchestration.runtime.MonotonicTicker;
 
 import java.util.ArrayList;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +42,7 @@ public final class OccurrenceScoringResultReuse {
         RULES_FALLBACK,
         RULES_SHADOW,
         RULES_COMPARISON,
+        ML_BASELINE_EVALUATION,
         ML_PRIMARY,
         ML_SHADOW,
         ML_COMPARISON
@@ -49,9 +52,12 @@ public final class OccurrenceScoringResultReuse {
     private final Map<String, Object> featureSnapshot;
     private final SourceLineage sourceLineage;
     private final String runId;
+    private final Clock clock;
+    private final MonotonicTicker ticker;
+    private final Instant inputAvailableAt;
     private final ConcurrentHashMap<PrimaryKey, CompletableFuture<FraudScoreResult>> primaryResults =
             new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<PrimaryKey, Instant> primaryEvaluationStartedAt = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<PrimaryKey, EvaluationTimes> primaryEvaluationTimes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<DiagnosticKey, CompletableFuture<FraudSignalEvaluation>> diagnosticResults =
             new ConcurrentHashMap<>();
 
@@ -61,6 +67,17 @@ public final class OccurrenceScoringResultReuse {
             SourceLineage sourceLineage,
             String runId
     ) {
+        this(event, featureSnapshot, sourceLineage, runId, Clock.systemUTC(), MonotonicTicker.system());
+    }
+
+    public OccurrenceScoringResultReuse(
+            TransactionEnrichedEvent event,
+            Map<String, Object> featureSnapshot,
+            SourceLineage sourceLineage,
+            String runId,
+            Clock clock,
+            MonotonicTicker ticker
+    ) {
         this.event = Objects.requireNonNull(event, "event is required");
         this.featureSnapshot = FeatureSnapshotWireValueNormalizer.normalize(
                 Objects.requireNonNull(featureSnapshot, "featureSnapshot is required")
@@ -68,6 +85,9 @@ public final class OccurrenceScoringResultReuse {
         this.sourceLineage = Objects.requireNonNull(sourceLineage, "sourceLineage is required")
                 .forEnriched(event, this.featureSnapshot);
         this.runId = SourceOccurrenceRunId.require(runId);
+        this.clock = Objects.requireNonNull(clock, "clock is required");
+        this.ticker = Objects.requireNonNull(ticker, "ticker is required");
+        this.inputAvailableAt = clock.instant();
     }
 
     public FraudScoreResult evaluateRules(
@@ -143,8 +163,16 @@ public final class OccurrenceScoringResultReuse {
                 notExecuted(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID, mode, inputCommitment)));
         evaluations.add(observed.getOrDefault(FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID,
                 notExecuted(FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID, mode, inputCommitment)));
-        return PrivateBaselineEvaluationRecord.capture(runId, sourceLineage, scoredEvent, inputCommitment, capturedAt,
-                mode, selectedEngineId, PrivateBaselineEvaluationRecord.BaselineOutput.from(selectedBaseline), evaluations);
+        Instant baselineCapturedAt = capturedAt;
+        for (PrivateBaselineEvaluationRecord.EngineEvaluation evaluation : evaluations) {
+            if (evaluation.evaluatedAt() != null && evaluation.evaluatedAt().isAfter(baselineCapturedAt)) {
+                // System clock resolution can lag the monotonic completion timestamp for a short evaluation.
+                baselineCapturedAt = evaluation.evaluatedAt();
+            }
+        }
+        return PrivateBaselineEvaluationRecord.capture(runId, sourceLineage, scoredEvent, inputCommitment,
+                inputAvailableAt, baselineCapturedAt, mode, selectedEngineId,
+                PrivateBaselineEvaluationRecord.BaselineOutput.from(selectedBaseline), evaluations);
     }
 
     public Optional<FraudScoreResult> reusableRulesForDiagnostic(
@@ -171,12 +199,12 @@ public final class OccurrenceScoringResultReuse {
             ScoringContext context,
             MlFraudScoringEngine engine
     ) {
-        if (context == null || engine == null || context.mode() == ScoringMode.RULE_BASED || !matches(
+        if (context == null || engine == null || !matches(
                 context.transaction(), context.featureSnapshot(), context.sourceLineage(), context.runId())) {
             return Optional.empty();
         }
         Purpose purpose = switch (context.mode()) {
-            case RULE_BASED -> throw new IllegalStateException("SCORING_RESULT_REUSE_ML_MODE_INVALID");
+            case RULE_BASED -> Purpose.ML_BASELINE_EVALUATION;
             case ML -> Purpose.ML_PRIMARY;
             case SHADOW -> Purpose.ML_SHADOW;
             case COMPARE -> Purpose.ML_COMPARISON;
@@ -214,6 +242,14 @@ public final class OccurrenceScoringResultReuse {
         return matches(candidateEvent, candidateFeatureSnapshot, candidateSourceLineage, candidateRunId);
     }
 
+    public Instant inputAvailableAt() {
+        return inputAvailableAt;
+    }
+
+    public Instant now() {
+        return clock.instant();
+    }
+
     @Override
     public String toString() {
         return "OccurrenceScoringResultReuse[redacted]";
@@ -237,8 +273,14 @@ public final class OccurrenceScoringResultReuse {
 
     private FraudScoreResult evaluatePrimaryOnce(PrimaryKey key, Supplier<FraudScoreResult> invocation, String capacityError) {
         return evaluateOnce(primaryResults, key, () -> {
-            primaryEvaluationStartedAt.put(key, Instant.now());
-            return invocation.get();
+            Instant startedAt = clock.instant();
+            long startedTick = ticker.readNanos();
+            try {
+                return invocation.get();
+            } finally {
+                long elapsedNanos = Math.max(0L, ticker.readNanos() - startedTick);
+                primaryEvaluationTimes.put(key, new EvaluationTimes(startedAt, startedAt.plusNanos(elapsedNanos)));
+            }
         }, MAX_PRIMARY_INVOCATIONS, capacityError);
     }
 
@@ -247,19 +289,27 @@ public final class OccurrenceScoringResultReuse {
             CompletableFuture<FraudScoreResult> future,
             String inputCommitment
     ) {
-        Instant evaluatedAt = primaryEvaluationStartedAt.get(key);
+        EvaluationTimes times = primaryEvaluationTimes.get(key);
+        if (times == null) {
+            throw new IllegalStateException("SCORING_BASELINE_EVALUATION_TIME_MISSING");
+        }
         Object engine = key.engine().engine;
         String implementation = engine.getClass().getName();
         FraudEngineType type = FraudEngineIdentityContract.expectedTypeFor(key.engineId()).orElseThrow();
         try {
             FraudScoreResult value = await(future);
+            if (!isUsableEvaluation(key.engineId(), value)) {
+                return new PrivateBaselineEvaluationRecord.EngineEvaluation(key.engineId(), type, key.mode(), key.purpose(),
+                        implementation, inputCommitment, PrivateBaselineEvaluationRecord.EvaluationStatus.UNAVAILABLE,
+                        times.startedAt(), times.completedAt(), null);
+            }
             return new PrivateBaselineEvaluationRecord.EngineEvaluation(key.engineId(), type, key.mode(), key.purpose(),
                     implementation, inputCommitment, PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED,
-                    evaluatedAt == null ? Instant.now() : evaluatedAt, PrivateBaselineEvaluationRecord.BaselineOutput.from(value));
+                    times.startedAt(), times.completedAt(), PrivateBaselineEvaluationRecord.BaselineOutput.from(value));
         } catch (RuntimeException failed) {
             return new PrivateBaselineEvaluationRecord.EngineEvaluation(key.engineId(), type, key.mode(), key.purpose(),
                     implementation, inputCommitment, PrivateBaselineEvaluationRecord.EvaluationStatus.FAILED,
-                    evaluatedAt == null ? Instant.now() : evaluatedAt, null);
+                    times.startedAt(), times.completedAt(), null);
         }
     }
 
@@ -267,7 +317,19 @@ public final class OccurrenceScoringResultReuse {
                                                                                 String inputCommitment) {
         FraudEngineType type = FraudEngineIdentityContract.expectedTypeFor(engineId).orElseThrow();
         return new PrivateBaselineEvaluationRecord.EngineEvaluation(engineId, type, mode, null, null, inputCommitment,
-                PrivateBaselineEvaluationRecord.EvaluationStatus.NOT_EXECUTED, null, null);
+                PrivateBaselineEvaluationRecord.EvaluationStatus.NOT_EXECUTED, null, null, null);
+    }
+
+    private static boolean isUsableEvaluation(String engineId, FraudScoreResult result) {
+        if (!FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID.equals(engineId)) {
+            return true;
+        }
+        if (!"ML".equals(result.scoringStrategy()) || result.fraudScore() == null || result.riskLevel() == null
+                || Boolean.FALSE.equals(result.explanationMetadata().get("modelAvailable"))) {
+            return false;
+        }
+        Object diagnosticsValue = result.explanationMetadata().get("mlDiagnostics");
+        return !(diagnosticsValue instanceof Map<?, ?> diagnostics && Boolean.TRUE.equals(diagnostics.get("fallbackUsed")));
     }
 
     private void requireInitialVerifiedOccurrence(TransactionScoredEvent scoredEvent) {
@@ -322,7 +384,7 @@ public final class OccurrenceScoringResultReuse {
 
     private static boolean isMlPurpose(ScoringMode mode, Purpose purpose) {
         return purpose != null && switch (mode) {
-            case RULE_BASED -> false;
+            case RULE_BASED -> purpose == Purpose.ML_BASELINE_EVALUATION;
             case ML -> purpose == Purpose.ML_PRIMARY;
             case SHADOW -> purpose == Purpose.ML_SHADOW;
             case COMPARE -> purpose == Purpose.ML_COMPARISON;
@@ -387,6 +449,16 @@ public final class OccurrenceScoringResultReuse {
     }
 
     private record DiagnosticKey(String engineId, ScoringMode mode, EngineIdentity adapter) {
+    }
+
+    private record EvaluationTimes(Instant startedAt, Instant completedAt) {
+        private EvaluationTimes {
+            Objects.requireNonNull(startedAt);
+            Objects.requireNonNull(completedAt);
+            if (completedAt.isBefore(startedAt)) {
+                throw new IllegalArgumentException("SCORING_BASELINE_EVALUATION_TIME_INVALID");
+            }
+        }
     }
 
     private static final class EngineIdentity {

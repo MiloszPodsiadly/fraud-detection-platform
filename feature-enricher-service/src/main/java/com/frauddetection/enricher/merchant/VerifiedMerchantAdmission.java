@@ -12,16 +12,20 @@ import com.frauddetection.common.events.source.SourceOccurrenceAccess;
 import com.frauddetection.common.events.source.SourceScoredOccurrence;
 import com.frauddetection.common.events.source.SourceSignatureVerifier;
 import com.frauddetection.common.events.source.SourceVerificationProperties;
+import com.frauddetection.common.events.source.SourcePurpose;
+import com.frauddetection.common.events.merchant.MerchantProfile;
 import com.mongodb.client.MongoClient;
 import com.frauddetection.enricher.merchant.MerchantObservationStore.CommitResult;
 import com.frauddetection.enricher.merchant.MerchantObservationStore.CoverageSeal;
 import com.frauddetection.enricher.merchant.MerchantObservationStore.CoverageGeneration;
 import com.frauddetection.enricher.merchant.MerchantObservationStore.DiagnosticSnapshot;
+import com.frauddetection.enricher.merchant.MerchantObservationStore.HistoryRead;
 import com.frauddetection.enricher.merchant.MerchantObservationStore.Limits;
 import com.frauddetection.enricher.merchant.MerchantObservationStore.Observation;
 import com.frauddetection.enricher.merchant.MerchantObservationStore.Scope;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -33,7 +37,7 @@ import java.util.function.Supplier;
 final class VerifiedMerchantAdmission {
     private final MongoSourceLineage source;
     private final SourceSignatureVerifier originVerifier;
-    private final List<String> originAudiences;
+    private final List<SourceSignatureVerifier.Context> originContexts;
     private final MerchantAssertionVerifier verifier;
     private final MerchantPseudonyms pseudonyms;
     private final MongoMerchantObservationStore store;
@@ -47,9 +51,9 @@ final class VerifiedMerchantAdmission {
         this.source = Objects.requireNonNull(source, "MERCHANT_SOURCE_LINEAGE_REQUIRED");
         Objects.requireNonNull(origins, "MERCHANT_SOURCE_POLICY_REQUIRED");
         this.originVerifier = new SourceSignatureVerifier(origins, Objects.requireNonNull(clock));
-        this.originAudiences = origins.keys().stream()
-                .filter(key -> "TRANSACTION_SOURCE_ATTESTATION".equals(key.purpose()))
-                .map(SourceVerificationProperties.TrustedKey::audience).distinct().toList();
+        this.originContexts = origins.keys().stream()
+                .filter(key -> SourcePurpose.isTransactionAttestation(key.purpose()))
+                .map(key -> new SourceSignatureVerifier.Context(key.purpose(), key.audience())).distinct().toList();
         this.verifier = new MerchantAssertionVerifier(origins, grants, clock);
         this.pseudonyms = Objects.requireNonNull(pseudonyms, "MERCHANT_PSEUDONYMS_REQUIRED");
         this.store = new MongoMerchantObservationStore(client, database, clock,
@@ -195,6 +199,26 @@ final class VerifiedMerchantAdmission {
         return result;
     }
 
+    ProfileRead readProfile(Ticket ticket, SourceScoredOccurrence scored, MerchantProfileProjector.Windows windows,
+                            Instant evaluatedAt) {
+        requireCurrent(ticket);
+        DiagnosticSnapshot binding = readDiagnostic(ticket, scored);
+        if (binding.state() != MerchantObservationStore.DiagnosticState.READY || !binding.exactScoredBindingPresent()) {
+            return new ProfileRead(binding, null);
+        }
+        AuthorityContext context = new AuthorityContext(ticket.input, ticket.origin, ticket.raw, ticket.enriched,
+                ticket.observation, null, null);
+        HistoryRead read = withContext(context, () -> store.readHistory(ticket.input,
+                windows.recent().plus(windows.baseline()), evaluatedAt));
+        MerchantProfile profile = withContext(context, () -> new MerchantProfileProjector(windows, admission).project(read));
+        requireCurrent(ticket);
+        return new ProfileRead(binding, profile);
+    }
+
+    record ProfileRead(DiagnosticSnapshot binding, MerchantProfile profile) {
+        ProfileRead { Objects.requireNonNull(binding); }
+    }
+
     boolean matchesReadGrant(Ticket ticket, MerchantObservationStore.Scope scope, String merchant) {
         return ticket != null && ticket.owner == this && ticket.input.scope().equals(scope)
                 && ticket.input.merchant().equals(merchant);
@@ -215,9 +239,8 @@ final class VerifiedMerchantAdmission {
     }
 
     private SourceSignatureVerifier.Verified verifiedOrigin(byte[] proof, byte[] payload) {
-        for (String audience : originAudiences) {
-            SourceSignatureVerifier.Result result = originVerifier.verify(proof, payload,
-                    new SourceSignatureVerifier.Context("TRANSACTION_SOURCE_ATTESTATION", audience));
+        for (SourceSignatureVerifier.Context context : originContexts) {
+            SourceSignatureVerifier.Result result = originVerifier.verify(proof, payload, context);
             if (result instanceof SourceSignatureVerifier.Verified verified) { return verified; }
         }
         throw denied();

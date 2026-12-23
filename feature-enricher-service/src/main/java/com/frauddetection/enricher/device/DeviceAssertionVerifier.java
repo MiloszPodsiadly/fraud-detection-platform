@@ -5,6 +5,7 @@ import com.frauddetection.common.events.source.SourceReceiptIdentity;
 import com.frauddetection.common.events.source.SourceScope;
 import com.frauddetection.common.events.source.SourceSignatureVerifier;
 import com.frauddetection.common.events.source.SourceVerificationProperties;
+import com.frauddetection.common.events.source.SourcePurpose;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -21,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class DeviceAssertionVerifier {
     static final String AUDIENCE = "feature-enricher-device-private";
-    static final String TRANSACTION_PURPOSE = "TRANSACTION_SOURCE_ATTESTATION";
+    static final String TRANSACTION_PURPOSE = SourcePurpose.TRANSACTION_SOURCE_ATTESTATION;
     private final SourceSignatureVerifier originVerifier;
     private final SourceSignatureVerifier assertionVerifier;
     private final Map<KeyId, Grant> grants;
@@ -226,7 +227,8 @@ final class DeviceAssertionVerifier {
     }
 
     private boolean originDenied(SourceSignatureVerifier.Verified origin) {
-        return origin == null || !TRANSACTION_PURPOSE.equals(origin.scope().purpose()) || originVerifier.currentDenial(origin) != null;
+        return origin == null || !SourcePurpose.isTransactionAttestation(origin.scope().purpose())
+                || originVerifier.currentDenial(origin) != null;
     }
 
     private static boolean authorized(Grant grant, Role role, SourceSignatureVerifier.Verified proof,

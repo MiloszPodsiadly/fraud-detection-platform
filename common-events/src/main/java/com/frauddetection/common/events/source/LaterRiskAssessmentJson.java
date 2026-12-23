@@ -72,11 +72,13 @@ public final class LaterRiskAssessmentJson {
                 if (parser.currentToken() != JsonToken.PROPERTY_NAME) { continue; }
                 String name = parser.currentName();
                 boolean required = switch (name) {
-                    case "scoredCreatedAt", "cutoffAt", "assessedAt" -> true;
+                    case "businessEventAt", "scoredCreatedAt", "baselineInputAvailableAt", "inputCutoffAt",
+                            "cutoffAt", "assessedAt", "committedAt" -> true;
                     default -> false;
                 };
                 boolean nullable = switch (name) {
-                    case "evidenceAvailableAt", "evidenceObservedAt", "evaluatedAt" -> true;
+                    case "evidenceAvailableAt", "evidenceObservedAt", "authorityVerifiedAt",
+                            "evaluationStartedAt", "evaluatedAt" -> true;
                     default -> false;
                 };
                 if (required || nullable) {

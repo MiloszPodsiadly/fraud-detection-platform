@@ -23,7 +23,7 @@ class EngineActivationPlanResolverTest {
     private static final EngineActivationPlan.Scope SCOPE = new EngineActivationPlan.Scope(
             "institution-a", "source-a", "epoch-1", EngineActivationPlan.Environment.LOCAL_SIMULATION);
     private static final EngineActivationPlan.OccurrenceBinding OCCURRENCE = new EngineActivationPlan.OccurrenceBinding(
-            "event-a", "receipt-a", "commitment-a", "initial");
+            "scored-event-a", NOW.minusSeconds(30), "a".repeat(64), "event-a", "b".repeat(64), "c".repeat(64), "initial");
     private final EngineActivationPlanResolver resolver = new EngineActivationPlanResolver(
             new ActivationAuthorityVerifier(ActivationAuthorityTrust.Snapshot::empty));
 
@@ -116,7 +116,9 @@ class EngineActivationPlanResolverTest {
                 .hasMessage("ACTIVATION_ENGINE_PHASE_DATA_BASIS_INVALID");
 
         EngineActivationPlan.OccurrenceBinding rescore = new EngineActivationPlan.OccurrenceBinding(
-                "event-a", "receipt-a", "commitment-a", "rescore:second-attempt");
+                OCCURRENCE.scoredEventId(), OCCURRENCE.scoredCreatedAt(), OCCURRENCE.scoredFingerprint(),
+                OCCURRENCE.sourceEventId(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.eventCommitment(),
+                "rescore:second-attempt");
         assertThatThrownBy(() -> plan(
                 device,
                 Set.of(PermittedInfluence.DIAGNOSTIC_OUTPUT),
@@ -184,9 +186,29 @@ class EngineActivationPlanResolverTest {
                 EngineActivationPlanResolver.DenialReason.CURRENT_EXECUTION_BINDING_MISMATCH);
 
         EngineActivationPlan.OccurrenceBinding wrongOccurrence = new EngineActivationPlan.OccurrenceBinding(
-                "event-b", "receipt-a", "commitment-a", "initial");
+                "scored-event-b", OCCURRENCE.scoredCreatedAt(), OCCURRENCE.scoredFingerprint(),
+                OCCURRENCE.sourceEventId(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.eventCommitment(), "initial");
         assertDenied(resolver.resolve(plan, observed(plan, plan.scope(), wrongOccurrence), null, null, NOW),
                 EngineActivationPlanResolver.DenialReason.CURRENT_EXECUTION_BINDING_MISMATCH);
+
+        EngineActivationPlan.OccurrenceBinding wrongFingerprint = new EngineActivationPlan.OccurrenceBinding(
+                OCCURRENCE.scoredEventId(), OCCURRENCE.scoredCreatedAt(), "f".repeat(64),
+                OCCURRENCE.sourceEventId(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.eventCommitment(),
+                OCCURRENCE.runId());
+        assertDenied(resolver.resolve(plan, observed(plan, plan.scope(), wrongFingerprint), null, null, NOW),
+                EngineActivationPlanResolver.DenialReason.CURRENT_EXECUTION_BINDING_MISMATCH);
+    }
+
+    @Test
+    void occurrenceBindingRequiresExactScoredTimeFingerprintAndSourceHashes() {
+        assertThatThrownBy(() -> new EngineActivationPlan.OccurrenceBinding(
+                OCCURRENCE.scoredEventId(), null, OCCURRENCE.scoredFingerprint(), OCCURRENCE.sourceEventId(),
+                OCCURRENCE.sourceReceiptId(), OCCURRENCE.eventCommitment(), OCCURRENCE.runId()))
+                .hasMessage("ACTIVATION_SCORED_CREATED_AT_REQUIRED");
+        assertThatThrownBy(() -> new EngineActivationPlan.OccurrenceBinding(
+                OCCURRENCE.scoredEventId(), OCCURRENCE.scoredCreatedAt(), "not-a-hash", OCCURRENCE.sourceEventId(),
+                OCCURRENCE.sourceReceiptId(), OCCURRENCE.eventCommitment(), OCCURRENCE.runId()))
+                .hasMessage("ACTIVATION_SCORED_FINGERPRINT_INVALID");
     }
 
     @Test
