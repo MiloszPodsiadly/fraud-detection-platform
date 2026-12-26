@@ -2,6 +2,7 @@ package com.frauddetection.scoring.orchestration.runtime;
 
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract.ContributionMethod;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract.PermittedInfluence;
+import com.frauddetection.common.events.source.SourceScope;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -131,11 +132,7 @@ record ActivationAuthorityProof(Approval approval, ContributionPolicy policy, As
             String methodReference,
             String qualityEvidenceReference,
             String evidenceGroupingReference,
-            String sourceIssuer,
-            String institution,
-            String source,
-            String sourceEpoch,
-            String sourcePayloadCommitment,
+            SourceScope qualityEvidenceSource,
             String populationReference,
             String cohortReference,
             ContributionMethod contributionMethod,
@@ -172,11 +169,7 @@ record ActivationAuthorityProof(Approval approval, ContributionPolicy policy, As
             require(methodReference, "ACTIVATION_METHOD_REFERENCE_INVALID");
             require(qualityEvidenceReference, "ACTIVATION_QUALITY_EVIDENCE_REFERENCE_INVALID");
             require(evidenceGroupingReference, "ACTIVATION_EVIDENCE_GROUPING_REFERENCE_REQUIRED");
-            require(sourceIssuer, "ACTIVATION_SOURCE_ISSUER_INVALID");
-            require(institution, "ACTIVATION_INSTITUTION_INVALID");
-            require(source, "ACTIVATION_SOURCE_INVALID");
-            require(sourceEpoch, "ACTIVATION_SOURCE_EPOCH_INVALID");
-            requireDigest(sourcePayloadCommitment, "ACTIVATION_SOURCE_COMMITMENT_INVALID");
+            Objects.requireNonNull(qualityEvidenceSource, "ACTIVATION_QUALITY_SOURCE_SCOPE_REQUIRED");
             require(populationReference, "ACTIVATION_POPULATION_REFERENCE_INVALID");
             require(cohortReference, "ACTIVATION_COHORT_REFERENCE_INVALID");
             Objects.requireNonNull(contributionMethod, "ACTIVATION_CONTRIBUTION_METHOD_REQUIRED");
@@ -270,9 +263,19 @@ record ActivationAuthorityProof(Approval approval, ContributionPolicy policy, As
                 plan.executionPhase().name(), plan.informationTimeBasis().name(),
                 plan.engineIdentity().implementationRevision(), plan.engineIdentity().artifactReference(),
                 plan.engineIdentity().featureSetReference(),
-                plan.occurrence().scoredEventId(), plan.occurrence().scoredCreatedAt().toString(),
-                plan.occurrence().scoredFingerprint(), plan.occurrence().sourceEventId(),
-                plan.occurrence().sourceReceiptId(), plan.occurrence().eventCommitment(),
+                plan.occurrence().transactionSource().issuer(),
+                plan.occurrence().transactionSource().institution(),
+                plan.occurrence().transactionSource().source(),
+                plan.occurrence().transactionSource().sourceEpoch(),
+                plan.occurrence().transactionSource().signingKeyVersion(),
+                plan.occurrence().transactionSource().sourceEventId(),
+                plan.occurrence().transactionSource().eventTime().toString(),
+                plan.occurrence().transactionSource().purpose(),
+                plan.occurrence().transactionSource().audience(),
+                plan.occurrence().transactionSource().payloadCommitment(),
+                plan.occurrence().sourceReceiptId(), plan.occurrence().enrichedCommitment(),
+                plan.occurrence().inputSnapshotCommitment(), plan.occurrence().scoredEventId(),
+                plan.occurrence().scoredCreatedAt().toString(), plan.occurrence().scoredFingerprint(),
                 plan.occurrence().runId(),
                 plan.policyEvidence().policyId(), plan.policyEvidence().policyRevision(),
                 plan.policyEvidence().evaluatorId(), plan.policyEvidence().evaluatorRevision(),
@@ -296,8 +299,12 @@ record ActivationAuthorityProof(Approval approval, ContributionPolicy policy, As
                 value.planBinding(), value.policyId(), value.policyRevision(), value.evaluatorId(), value.evaluatorRevision(),
                 value.evidenceSnapshotReference(), value.methodReference(), value.qualityEvidenceReference(),
                 value.evidenceGroupingReference(),
-                value.sourceIssuer(), value.institution(), value.source(), value.sourceEpoch(),
-                value.sourcePayloadCommitment(), value.populationReference(), value.cohortReference(),
+                value.qualityEvidenceSource().issuer(), value.qualityEvidenceSource().institution(),
+                value.qualityEvidenceSource().source(), value.qualityEvidenceSource().sourceEpoch(),
+                value.qualityEvidenceSource().signingKeyVersion(), value.qualityEvidenceSource().sourceEventId(),
+                value.qualityEvidenceSource().eventTime().toString(), value.qualityEvidenceSource().purpose(),
+                value.qualityEvidenceSource().audience(), value.qualityEvidenceSource().payloadCommitment(),
+                value.populationReference(), value.cohortReference(),
                 value.contributionMethod().name(), value.outcomeSemantics(), canonicalMap(value.categoricalMapping()),
                 canonicalMap(value.categoryCounts()), Integer.toString(value.totalObservations()),
                 Integer.toString(value.supportedObservations()), decimal(value.maximumMissingRate()),

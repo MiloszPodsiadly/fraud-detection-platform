@@ -71,11 +71,10 @@ public final class FraudScoringOrchestrator implements AutoCloseable {
     }
 
     public FraudScoringOrchestrationResult evaluate(ScoringContext context) {
-        return evaluate(context, ExecutionPhase.PRE_SCORE);
+        return evaluatePhase(context, ExecutionPhase.PRE_SCORE);
     }
 
-    /** Runs only engines registered for the requested canonical lifecycle phase. */
-    public FraudScoringOrchestrationResult evaluate(ScoringContext context, ExecutionPhase phase) {
+    private FraudScoringOrchestrationResult evaluatePhase(ScoringContext context, ExecutionPhase phase) {
         Objects.requireNonNull(context, "context is required");
         Objects.requireNonNull(phase, "execution phase is required");
         List<FraudSignalEngineRegistry.RegisteredEngine> phaseEngines =

@@ -13,6 +13,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.ObjectProvider;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
@@ -54,10 +55,18 @@ class PostPublicationOwnerHandoffConfiguration {
     SourceOccurrenceAccess disabledPostPublicationSourceOccurrenceAccess() { return SourceOccurrenceAccess.disabled(); }
 
     @Bean
-    PostPublicationOwnerHandoffService postPublicationOwnerHandoffService(
-            SourceLineageAccess sourceLineage, SourceOccurrenceAccess occurrences, Clock clock
+    PostPublicationEngineEvidenceRouter postPublicationEngineEvidenceRouter(
+            ObjectProvider<PostPublicationEngineEvidenceReader> readers
     ) {
-        return new PostPublicationOwnerHandoffService(sourceLineage, occurrences, clock);
+        return new PostPublicationEngineEvidenceRouter(readers.orderedStream().toList());
+    }
+
+    @Bean
+    PostPublicationOwnerHandoffService postPublicationOwnerHandoffService(
+            SourceLineageAccess sourceLineage, SourceOccurrenceAccess occurrences,
+            PostPublicationEngineEvidenceRouter evidenceRouter, Clock clock
+    ) {
+        return new PostPublicationOwnerHandoffService(sourceLineage, occurrences, evidenceRouter, clock);
     }
 
     @Bean

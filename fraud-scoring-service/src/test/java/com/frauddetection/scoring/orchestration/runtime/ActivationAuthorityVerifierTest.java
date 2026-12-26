@@ -5,7 +5,9 @@ import com.frauddetection.common.events.engine.FraudEngineIdentityContract.Contr
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract.ExecutionPhase;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract.InformationTimeBasis;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract.PermittedInfluence;
+import com.frauddetection.common.events.engine.AssessmentCategory;
 import com.frauddetection.common.events.engine.FraudEngineType;
+import com.frauddetection.common.events.source.SourcePurpose;
 import com.frauddetection.common.events.source.SourceScope;
 import com.frauddetection.common.events.source.SourceSignatureVerifier;
 import com.frauddetection.common.events.source.SourceSignedInput;
@@ -45,27 +47,26 @@ class ActivationAuthorityVerifierTest {
             "institution-a", "source-a", "epoch-1", EngineActivationPlan.Environment.LOCAL_SIMULATION);
     private static final Duration WINDOW = Duration.ofMinutes(5);
     private static final byte[] SOURCE_PAYLOAD =
-            ("{\"event\":\"event-a\",\"population\":\"population-1\",\"cohort\":\"cohort-1\","
+            ("{\"event\":\"quality-event-a\",\"population\":\"population-1\",\"cohort\":\"cohort-1\","
                     + "\"observations\":[\"LOW\",\"MEDIUM\",\"HIGH\"]}")
                     .getBytes(StandardCharsets.UTF_8);
-    private static final String SOURCE_COMMITMENT = SourceSignedInput.payloadCommitment(SOURCE_PAYLOAD);
+    private static final byte[] TRANSACTION_PAYLOAD =
+            "{\"event\":\"event-a\",\"amount\":42.50,\"currency\":\"PLN\"}"
+                    .getBytes(StandardCharsets.UTF_8);
+    private static final String TRANSACTION_COMMITMENT = SourceSignedInput.payloadCommitment(TRANSACTION_PAYLOAD);
 
     static Instant localFixtureNow() { return NOW; }
 
     static String localFixtureReceiptId() { return "c".repeat(64); }
 
     static SourceScope localFixtureSourceScope(EngineActivationPlan plan) {
-        return new SourceScope("fixture-source", plan.scope().institution(), plan.scope().source(), plan.scope().sourceEpoch(),
-                "source-key-1", plan.occurrence().sourceEventId(), NOW.minusSeconds(60),
-                ActivationAuthorityProof.SYNTHETIC_SOURCE_PURPOSE, ActivationAuthorityProof.AUDIENCE,
-                plan.occurrence().eventCommitment());
+        return plan.occurrence().transactionSource();
     }
 
     static SourceScope realScopeFixtureSourceScope(EngineActivationPlan plan) {
-        return new SourceScope("fixture-source", plan.scope().institution(), plan.scope().source(), plan.scope().sourceEpoch(),
-                "source-key-1", plan.occurrence().sourceEventId(), NOW.minusSeconds(60),
-                "engine-activation-quality-source", ActivationAuthorityProof.AUDIENCE,
-                plan.occurrence().eventCommitment());
+        return transactionSource(new EngineActivationPlan.Scope(
+                plan.scope().institution(), plan.scope().source(), plan.scope().sourceEpoch(),
+                EngineActivationPlan.Environment.DEVELOPMENT));
     }
 
     static VerifiedActivationCapability verifiedLocalCapability(
@@ -139,6 +140,47 @@ class ActivationAuthorityVerifierTest {
     }
 
     @Test
+    void transactionAndQualityEvidenceUseSeparatelySignedScopesAndCommitments() throws Exception {
+        Fixture fixture = new Fixture();
+        SourceScope transaction = fixture.transactionEvidence.scope();
+        SourceScope quality = fixture.sourceEvidence.scope();
+
+        assertThat(transaction).isEqualTo(fixture.plan.occurrence().transactionSource());
+        assertThat(quality).isEqualTo(fixture.proof.assessment().qualityEvidenceSource());
+        assertThat(transaction.purpose()).isEqualTo(SourcePurpose.LOCAL_SIMULATION_TRANSACTION_SOURCE_ATTESTATION);
+        assertThat(transaction.audience()).isEqualTo(SourcePurpose.TRANSACTION_INGRESS_AUDIENCE);
+        assertThat(quality.purpose()).isEqualTo(ActivationAuthorityProof.SYNTHETIC_SOURCE_PURPOSE);
+        assertThat(quality.audience()).isEqualTo(ActivationAuthorityProof.AUDIENCE);
+        assertThat(transaction.issuer()).isNotEqualTo(quality.issuer());
+        assertThat(transaction.signingKeyVersion()).isNotEqualTo(quality.signingKeyVersion());
+        assertThat(transaction.sourceEventId()).isNotEqualTo(quality.sourceEventId());
+        assertThat(transaction.payloadCommitment()).isNotEqualTo(quality.payloadCommitment());
+
+        assertThat(fixture.verifier().verify(fixture.plan, fixture.proof, fixture.sourceEvidence, NOW).verified())
+                .isTrue();
+    }
+
+    @Test
+    void qualityEvidenceEventAndCommitmentMustMatchItsIndependentSignedScope() throws Exception {
+        Fixture fixture = new Fixture();
+        byte[] alteredPayload = Fixture.sourcePayload("quality-event-tampered");
+        SourceScope authorizedQualityScope = fixture.sourceEvidence.scope();
+        SourceScope alteredScope = new SourceScope(
+                authorizedQualityScope.issuer(), authorizedQualityScope.institution(), authorizedQualityScope.source(),
+                authorizedQualityScope.sourceEpoch(), authorizedQualityScope.signingKeyVersion(),
+                "quality-event-tampered", authorizedQualityScope.eventTime(), authorizedQualityScope.purpose(),
+                authorizedQualityScope.audience(), SourceSignedInput.payloadCommitment(alteredPayload));
+        SourceSignatureVerifier.Result result = fixture.sourceVerifier().verify(
+                fixture.sourceProof(alteredScope, alteredPayload, fixture.source), alteredPayload,
+                new SourceSignatureVerifier.Context(alteredScope.purpose(), alteredScope.audience()));
+        assertThat(result).isInstanceOf(SourceSignatureVerifier.Verified.class);
+
+        assertThat(fixture.verifier().verify(fixture.plan, fixture.proof,
+                (SourceSignatureVerifier.Verified) result, NOW).denialReason())
+                .isEqualTo(ActivationAuthorityVerifier.DenialReason.SOURCE_EVIDENCE_BINDING_INVALID);
+    }
+
+    @Test
     void signedDevelopmentFixtureUsesRealOriginAndAuthorizedCategoricalSemantics() throws Exception {
         Fixture localFixture = new Fixture();
 
@@ -167,6 +209,25 @@ class ActivationAuthorityVerifierTest {
                 fixture.proof.assessment());
         assertDenied(fixture, tampered, fixture.plan, fixture.sourceEvidence,
                 ActivationAuthorityVerifier.DenialReason.APPROVAL_SIGNATURE_INVALID);
+    }
+
+    @Test
+    void trustKeyWithWrongAuthorityRoleCannotIssuePolicyEvidence() throws Exception {
+        Fixture fixture = new Fixture();
+        ActivationAuthorityTrust.Snapshot wrongRoles = new ActivationAuthorityTrust.Snapshot(1, 7, List.of(
+                fixture.trusted("fixture-approver", "approval-key-1", ActivationAuthorityTrust.Role.ACTIVATION_POLICY_OWNER,
+                        fixture.approver, false),
+                fixture.trusted("fixture-policy-owner", "policy-key-1", ActivationAuthorityTrust.Role.INDEPENDENT_ACTIVATION_APPROVER,
+                        fixture.policyOwner, false),
+                fixture.trusted("fixture-evaluator", "evaluator-key-1", ActivationAuthorityTrust.Role.QUALITY_EVALUATOR,
+                        fixture.evaluator, false),
+                fixture.trusted(fixture.sourceScope.issuer(), fixture.sourceScope.signingKeyVersion(),
+                        ActivationAuthorityTrust.Role.SOURCE_EVIDENCE_SIGNER, fixture.source, false)));
+
+        ActivationAuthorityVerifier verifier = new ActivationAuthorityVerifier(() -> wrongRoles);
+
+        assertThat(verifier.verify(fixture.plan, fixture.proof, fixture.sourceEvidence, NOW).denialReason())
+                .isEqualTo(ActivationAuthorityVerifier.DenialReason.POLICY_OWNER_NOT_CURRENTLY_AUTHORIZED);
     }
 
     @Test
@@ -205,14 +266,7 @@ class ActivationAuthorityVerifierTest {
                 fixture.sourceEvidence, NOW).denialReason())
                 .isEqualTo(EngineActivationPlanResolver.DenialReason.AUTHORITY_REVOKED);
 
-        EngineActivationPlan livePlan = new EngineActivationPlan(
-                fixture.plan.engineId(), fixture.plan.engineType(),
-                new EngineActivationPlan.Scope("institution-a", "source-a", "epoch-1",
-                        EngineActivationPlan.Environment.PRODUCTION),
-                fixture.plan.executionPhase(), fixture.plan.informationTimeBasis(), fixture.plan.engineIdentity(),
-                fixture.plan.occurrence(), fixture.plan.policyEvidence(), fixture.plan.approvalReference(),
-                fixture.plan.validFrom(), fixture.plan.validUntil(), fixture.plan.evidenceWindow(),
-                fixture.plan.permittedInfluence(), fixture.plan.contributionMethod(), fixture.plan.resourceRequirements());
+        EngineActivationPlan livePlan = withEnvironment(fixture.plan, EngineActivationPlan.Environment.PRODUCTION);
         assertThat(fixture.verifier().verify(livePlan, fixture.proof, fixture.sourceEvidence, NOW).verified()).isFalse();
     }
 
@@ -224,8 +278,7 @@ class ActivationAuthorityVerifierTest {
                 a.issuer(), a.keyId(), a.audience(), a.purpose(), a.origin(), a.planBinding(), a.policyId(),
                 a.policyRevision(), a.evaluatorId(), a.evaluatorRevision(), a.evidenceSnapshotReference(),
                 a.methodReference(), a.qualityEvidenceReference(), a.evidenceGroupingReference(),
-                a.sourceIssuer(), a.institution(), a.source(),
-                a.sourceEpoch(), a.sourcePayloadCommitment(), a.populationReference(), a.cohortReference(),
+                a.qualityEvidenceSource(), a.populationReference(), a.cohortReference(),
                 a.contributionMethod(), a.outcomeSemantics(), a.categoricalMapping(), Map.of("LOW", 2),
                 a.totalObservations(), a.supportedObservations(), a.maximumMissingRate(), a.observedMissingRate(),
                 a.maximumOperationalFailureRate(), a.observedOperationalFailureRate(), a.calibrationSampleCount(),
@@ -234,6 +287,75 @@ class ActivationAuthorityVerifierTest {
         ActivationAuthorityProof invalidAssessment = fixture.signApprovalFor(fixture.proof.policy(), unsupported);
         assertDenied(fixture, invalidAssessment, fixture.plan, fixture.sourceEvidence,
                 ActivationAuthorityVerifier.DenialReason.CATEGORICAL_MAPPING_INVALID);
+    }
+
+    @Test
+    void signedNeutralCategoriesCannotReceivePositiveRiskFloors() throws Exception {
+        for (var entry : Map.of(
+                FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID, AssessmentCategory.DEVICE_NOVELTY_SEEN_IN_WINDOW,
+                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID, AssessmentCategory.MERCHANT_FIRST_OBSERVED_IN_WINDOW,
+                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID + ":previous", AssessmentCategory.MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW,
+                FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID + ":not-above", AssessmentCategory.MERCHANT_RECENT_ACTIVITY_NOT_ABOVE_BASELINE,
+                FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID, AssessmentCategory.GRAPH_SHARED_DEVICE_ASSOCIATION_OBSERVED
+        ).entrySet()) {
+            String engineId = entry.getKey().split(":", 2)[0];
+            EngineActivationPlan plan = planFor(engineId);
+            Fixture fixture = new Fixture(plan, Map.of(entry.getValue().name(), 3));
+
+            assertThat(fixture.verifier().verify(plan, fixture.proof, fixture.sourceEvidence, NOW).denialReason())
+                    .as("signed positive floor for %s", entry.getValue())
+                    .isEqualTo(ActivationAuthorityVerifier.DenialReason.CATEGORICAL_MAPPING_INVALID);
+        }
+    }
+
+    @Test
+    void neutralOnlyCategoricalPolicyCanBeVerifiedWithoutInventingAnElevatingCategory() throws Exception {
+        EngineActivationPlan merchantPlan = planFor(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID);
+        Fixture fixture = new Fixture(merchantPlan,
+                Map.of(AssessmentCategory.MERCHANT_FIRST_OBSERVED_IN_WINDOW.name(), 0));
+
+        assertThat(fixture.verifier().verify(merchantPlan, fixture.proof, fixture.sourceEvidence, NOW).verified())
+                .isTrue();
+    }
+
+    @Test
+    void positiveFloorsRespectTheCanonicalBoundForMerchantGraphAndVelocityCategories() throws Exception {
+        List<Map.Entry<String, AssessmentCategory>> overBound = List.of(
+                Map.entry(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID,
+                        AssessmentCategory.MERCHANT_RECENT_ACTIVITY_ABOVE_BASELINE),
+                Map.entry(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID,
+                        AssessmentCategory.GRAPH_SHARED_DEVICE_WITH_INDEPENDENT_PRIOR_FRAUD_CORROBORATION),
+                Map.entry(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID, AssessmentCategory.VELOCITY_HIGH_RATE));
+        for (Map.Entry<String, AssessmentCategory> entry : overBound) {
+            EngineActivationPlan plan = planFor(entry.getKey());
+            Fixture fixture = new Fixture(plan, Map.of(entry.getValue().name(), 3));
+
+            assertThat(fixture.verifier().verify(plan, fixture.proof, fixture.sourceEvidence, NOW).denialReason())
+                    .as("over-bound floor for %s", entry.getValue())
+                    .isEqualTo(ActivationAuthorityVerifier.DenialReason.CATEGORICAL_MAPPING_INVALID);
+        }
+    }
+
+    @Test
+    void positiveMappedCategoryMustHaveItsOwnIndependentlySupportedCount() throws Exception {
+        Fixture fixture = new Fixture();
+        ActivationAuthorityProof.Assessment a = fixture.proof.assessment();
+        ActivationAuthorityProof.Assessment unsupportedPositiveCategory = fixture.signAssessment(
+                new ActivationAuthorityProof.Assessment(
+                        a.issuer(), a.keyId(), a.audience(), a.purpose(), a.origin(), a.planBinding(), a.policyId(),
+                        a.policyRevision(), a.evaluatorId(), a.evaluatorRevision(), a.evidenceSnapshotReference(),
+                        a.methodReference(), a.qualityEvidenceReference(), a.evidenceGroupingReference(),
+                        a.qualityEvidenceSource(), a.populationReference(), a.cohortReference(),
+                        a.contributionMethod(), a.outcomeSemantics(), a.categoricalMapping(),
+                        Map.of(AssessmentCategory.VELOCITY_HIGH_RATE.name(), 2), 2, 2,
+                        a.maximumMissingRate(), a.observedMissingRate(), a.maximumOperationalFailureRate(),
+                        a.observedOperationalFailureRate(), a.calibrationSampleCount(), a.maximumCalibrationError(),
+                        a.observedCalibrationError(), a.missingnessTreatment(), a.fallbackTreatment(), a.assessedAt(),
+                        a.validUntil(), signature("placeholder")));
+        ActivationAuthorityProof proof = fixture.signApprovalFor(fixture.proof.policy(), unsupportedPositiveCategory);
+
+        assertThat(fixture.verifier().verify(fixture.plan, proof, fixture.sourceEvidence, NOW).denialReason())
+                .isEqualTo(ActivationAuthorityVerifier.DenialReason.CATEGORICAL_MAPPING_INVALID);
     }
 
     @Test
@@ -301,17 +423,21 @@ class ActivationAuthorityVerifierTest {
             throws Exception {
         Fixture fixture = new Fixture();
         Path artifacts = Files.createDirectory(tempDirectory.resolve("artifacts"));
-        Path documentPath = artifacts.resolve(SignedActivationArtifactFileProvider.artifactFileName(
-                fixture.plan.occurrence(), fixture.plan.engineId()));
-        AtomicReference<ActivationAuthorityTrust.Snapshot> current = new AtomicReference<>(fixture.trust());
-        ActivationAuthorityTrustProvider trustProvider = current::get;
+        Path trustFile = tempDirectory.resolve("activation-trust.json");
+        var objectMapper = JsonMapper.builder().build();
+        Files.write(trustFile, objectMapper.writeValueAsBytes(fixture.trust()));
+        ActivationAuthorityTrustProvider trustProvider = new ActivationAuthorityTrustFileProvider(
+                objectMapper, trustFile);
         EngineActivationPlanResolver resolver = new EngineActivationPlanResolver(
                 new ActivationAuthorityVerifier(trustProvider));
         SignedActivationArtifactFileProvider provider = new SignedActivationArtifactFileProvider(
                 artifacts, trustProvider, resolver);
         SignedActivationArtifactFileProvider.SignedArtifactDocument document = localDocument(fixture, 7, fixture.proof);
-        var objectMapper = JsonMapper.builder().build();
-        Files.write(documentPath, objectMapper.writeValueAsBytes(document));
+        Path documentPath = ActivationArtifactFilePublisher.publish(artifacts, document, objectMapper);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                ActivationArtifactFilePublisher.publish(artifacts, document, objectMapper))
+                .isInstanceOf(java.io.IOException.class)
+                .hasMessage("ACTIVATION_ARTIFACT_ALREADY_PUBLISHED");
 
         EngineActivationPlan.ObservedExecutionBinding runtimeObservation = localRuntimeObservation();
         ActivationArtifactProvider.Resolution resolved = provider.resolve(runtimeObservation, NOW);
@@ -341,7 +467,7 @@ class ActivationAuthorityVerifierTest {
         assertThat(provider.resolve(runtimeObservation, NOW).denialReason())
                 .isEqualTo(EngineActivationPlanResolver.DenialReason.AUTHORITY_EVIDENCE_INVALID);
 
-        current.set(fixture.revokedApproverTrust());
+        Files.write(trustFile, objectMapper.writeValueAsBytes(fixture.revokedApproverTrust()));
         Files.write(documentPath, objectMapper.writeValueAsBytes(localDocument(fixture, 8, fixture.proof)));
         assertThat(provider.resolve(runtimeObservation, NOW).status()).isEqualTo(ActivationArtifactProvider.Status.REVOKED);
     }
@@ -378,8 +504,7 @@ class ActivationAuthorityVerifierTest {
                 FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID, FraudEngineType.VELOCITY, SCOPE,
                 ExecutionPhase.POST_PUBLICATION, InformationTimeBasis.PRE_SCORE_SNAPSHOT,
                 new EngineActivationPlan.EngineIdentity("build-1", "artifact-a", "features-a"),
-                new EngineActivationPlan.OccurrenceBinding(SCORED_EVENT_ID, SCORED_CREATED_AT, SCORED_FINGERPRINT,
-                        "event-a", "e".repeat(64), SOURCE_COMMITMENT, "initial"),
+                occurrenceBinding(SCOPE.environment()),
                 policy,
                 new EngineActivationPlan.EvidenceWindow(NOW.minusSeconds(60), NOW.minusSeconds(5), WINDOW),
                 java.util.Set.of(PermittedInfluence.DIAGNOSTIC_OUTPUT, PermittedInfluence.LATER_RISK_ASSESSMENT),
@@ -409,10 +534,15 @@ class ActivationAuthorityVerifierTest {
                 old.policyId(), old.policyRevision(), old.evaluatorId(), old.evaluatorRevision(),
                 old.evidenceSnapshotReference(), old.populationReference(), old.cohortReference(),
                 methodReference, old.qualityEvidenceReference());
+        EngineActivationPlan.OccurrenceBinding oldOccurrence = plan.occurrence();
+        EngineActivationPlan.OccurrenceBinding occurrence = new EngineActivationPlan.OccurrenceBinding(
+                transactionSource(scope), oldOccurrence.sourceReceiptId(), oldOccurrence.enrichedCommitment(),
+                oldOccurrence.inputSnapshotCommitment(), oldOccurrence.scoredEventId(), oldOccurrence.scoredCreatedAt(),
+                oldOccurrence.scoredFingerprint(), oldOccurrence.runId());
         return new EngineActivationPlan(plan.engineId(), plan.engineType(), scope, plan.executionPhase(),
                 plan.informationTimeBasis(), new EngineActivationPlan.EngineIdentity(
                         plan.engineIdentity().implementationRevision(), artifact, plan.engineIdentity().featureSetReference()),
-                plan.occurrence(), policy, plan.approvalReference(), plan.validFrom(), plan.validUntil(),
+                occurrence, policy, plan.approvalReference(), plan.validFrom(), plan.validUntil(),
                 plan.evidenceWindow(), plan.permittedInfluence(), plan.contributionMethod(), plan.resourceRequirements());
     }
 
@@ -445,10 +575,29 @@ class ActivationAuthorityVerifierTest {
                                                          EngineActivationPlan.Environment environment) {
         EngineActivationPlan.Scope scope = new EngineActivationPlan.Scope(plan.scope().institution(),
                 plan.scope().source(), plan.scope().sourceEpoch(), environment);
+        EngineActivationPlan.OccurrenceBinding old = plan.occurrence();
+        EngineActivationPlan.OccurrenceBinding occurrence = new EngineActivationPlan.OccurrenceBinding(
+                transactionSource(scope), old.sourceReceiptId(), old.enrichedCommitment(), old.inputSnapshotCommitment(),
+                old.scoredEventId(), old.scoredCreatedAt(), old.scoredFingerprint(), old.runId());
         return new EngineActivationPlan(plan.engineId(), plan.engineType(), scope, plan.executionPhase(),
-                plan.informationTimeBasis(), plan.engineIdentity(), plan.occurrence(), plan.policyEvidence(),
+                plan.informationTimeBasis(), plan.engineIdentity(), occurrence, plan.policyEvidence(),
                 plan.approvalReference(), plan.validFrom(), plan.validUntil(), plan.evidenceWindow(),
                 plan.permittedInfluence(), plan.contributionMethod(), plan.resourceRequirements());
+    }
+
+    private static EngineActivationPlan planFor(String engineId) {
+        var definition = FraudEngineIdentityContract.engineDefinitionFor(engineId).orElseThrow();
+        EngineActivationPlan.PolicyEvidence policy = new EngineActivationPlan.PolicyEvidence(
+                "local-policy", "r1", "fixture-evaluator", "r1", "snapshot-1", "population-1", "cohort-1",
+                "ordinal-method-v1", "quality-report-1");
+        return new EngineActivationPlan(
+                engineId, definition.engineType(), SCOPE, definition.executionPhase(), definition.informationTimeBasis(),
+                new EngineActivationPlan.EngineIdentity("build-1", "artifact-a", "features-a"),
+                occurrenceBinding(SCOPE.environment()), policy, "approval-a", NOW.minusSeconds(30), NOW.plusSeconds(90),
+                new EngineActivationPlan.EvidenceWindow(NOW.minusSeconds(60), NOW.minusSeconds(5), WINDOW),
+                java.util.Set.of(PermittedInfluence.DIAGNOSTIC_OUTPUT, PermittedInfluence.LATER_RISK_ASSESSMENT),
+                ContributionMethod.CATEGORICAL_EVIDENCE,
+                new EngineActivationPlan.ResourceRequirements(Duration.ofSeconds(2), Duration.ofMillis(500), 1, 1));
     }
 
     private static final class Fixture {
@@ -456,25 +605,31 @@ class ActivationAuthorityVerifierTest {
         private final KeyPair policyOwner = keyPair();
         private final KeyPair evaluator = keyPair();
         private final KeyPair source = keyPair();
+        private final KeyPair transactionSource = keyPair();
         private final EngineActivationPlan plan;
         private final SourceScope sourceScope;
         private final byte[] sourcePayload;
         private final Map<String, Integer> categoricalMapping;
         private final SourceSignatureVerifier.Verified sourceEvidence;
+        private final SourceSignatureVerifier.Verified transactionEvidence;
         private final ActivationAuthorityProof proof;
 
         private Fixture() throws Exception {
-            this(plan(), Map.of("LOW", 0, "MEDIUM", 2, "HIGH", 4));
+            this(plan(), Map.of(AssessmentCategory.VELOCITY_RAPID_BURST.name(), 4,
+                    AssessmentCategory.VELOCITY_HIGH_RATE.name(), 0));
         }
 
         private Fixture(EngineActivationPlan plan, Map<String, Integer> categoricalMapping) throws Exception {
             this.plan = plan;
             this.categoricalMapping = Map.copyOf(categoricalMapping);
-            this.sourcePayload = sourcePayload(plan.occurrence().sourceEventId());
-            sourceScope = plan.scope().environment() == EngineActivationPlan.Environment.LOCAL_SIMULATION
-                    ? localFixtureSourceScope(plan) : realScopeFixtureSourceScope(plan);
-            if (!SourceSignedInput.payloadCommitment(sourcePayload).equals(plan.occurrence().eventCommitment())) {
-                throw new IllegalArgumentException("test synthetic source commitment does not match the activation plan");
+            this.sourcePayload = sourcePayload("quality-event-a");
+            sourceScope = new SourceScope("fixture-quality-source", plan.scope().institution(), plan.scope().source(),
+                    plan.scope().sourceEpoch(), "quality-key-1", "quality-event-a", NOW.minusSeconds(60),
+                    plan.scope().environment() == EngineActivationPlan.Environment.LOCAL_SIMULATION
+                            ? ActivationAuthorityProof.SYNTHETIC_SOURCE_PURPOSE : "engine-activation-quality-source",
+                    ActivationAuthorityProof.AUDIENCE, SourceSignedInput.payloadCommitment(sourcePayload));
+            if (sourceScope.payloadCommitment().equals(plan.occurrence().transactionSource().payloadCommitment())) {
+                throw new IllegalArgumentException("test quality and transaction commitments must be distinct");
             }
             SourceSignatureVerifier.Result sourceResult = sourceVerifier().verify(
                     sourceProof(), sourcePayload,
@@ -483,6 +638,15 @@ class ActivationAuthorityVerifierTest {
                 throw new IllegalStateException("test synthetic source evidence was not verified");
             }
             sourceEvidence = verified;
+            SourceScope transactionScope = plan.occurrence().transactionSource();
+            SourceSignatureVerifier.Result transactionResult = sourceVerifier(
+                    transactionScope, transactionSource, false).verify(
+                    sourceProof(transactionScope, TRANSACTION_PAYLOAD, transactionSource), TRANSACTION_PAYLOAD,
+                    new SourceSignatureVerifier.Context(transactionScope.purpose(), transactionScope.audience()));
+            if (!(transactionResult instanceof SourceSignatureVerifier.Verified verifiedTransaction)) {
+                throw new IllegalStateException("test transaction source evidence was not verified");
+            }
+            transactionEvidence = verifiedTransaction;
             ActivationAuthorityProof.ContributionPolicy policy = signPolicy(policy());
             ActivationAuthorityProof.Assessment assessment = signAssessment(assessment());
             proof = signApprovalFor(policy, assessment);
@@ -512,19 +676,26 @@ class ActivationAuthorityVerifierTest {
                             policyOwner, false),
                     trusted("fixture-evaluator", "evaluator-key-1", ActivationAuthorityTrust.Role.QUALITY_EVALUATOR,
                             evaluator, false),
-                    trusted("fixture-source", sourceScope.signingKeyVersion(),
+                    trusted(sourceScope.issuer(), sourceScope.signingKeyVersion(),
                             ActivationAuthorityTrust.Role.SOURCE_EVIDENCE_SIGNER, source, revokedSource)));
         }
 
         SourceSignatureVerifier sourceVerifier() { return sourceVerifier(false); }
 
         SourceSignatureVerifier sourceVerifier(boolean revoked) {
+            return sourceVerifier(sourceScope, source, revoked);
+        }
+
+        private SourceSignatureVerifier sourceVerifier(SourceScope scope, KeyPair pair, boolean revoked) {
+            boolean localSimulation = SourcePurpose.LOCAL_SIMULATION_TRANSACTION_SOURCE_ATTESTATION
+                    .equals(scope.purpose());
             SourceVerificationProperties properties = new SourceVerificationProperties(List.of(
                     new SourceVerificationProperties.TrustedKey(
-                            sourceScope.issuer(), sourceScope.institution(), sourceScope.source(), sourceScope.sourceEpoch(),
-                            sourceScope.signingKeyVersion(), "Ed25519", publicKey(source), NOW.minus(Duration.ofDays(1)),
-                            NOW.plus(Duration.ofDays(1)), revoked, sourceScope.purpose(), sourceScope.audience(),
-                            "activation-trust-g7")));
+                            scope.issuer(), scope.institution(), scope.source(), scope.sourceEpoch(),
+                            scope.signingKeyVersion(), "Ed25519", publicKey(pair), NOW.minus(Duration.ofDays(1)),
+                            NOW.plus(Duration.ofDays(1)), revoked, scope.purpose(), scope.audience(),
+                            "activation-trust-g7")),
+                    localSimulation ? "LOCAL_SIMULATION" : "PRODUCTION", localSimulation);
             return new SourceSignatureVerifier(properties, Clock.fixed(NOW, ZoneOffset.UTC));
         }
 
@@ -535,8 +706,7 @@ class ActivationAuthorityVerifierTest {
                     input.policyId(), input.policyRevision(), input.evaluatorId(), input.evaluatorRevision(),
                     input.evidenceSnapshotReference(), input.methodReference(), input.qualityEvidenceReference(),
                     input.evidenceGroupingReference(),
-                    input.sourceIssuer(), input.institution(), input.source(), input.sourceEpoch(),
-                    input.sourcePayloadCommitment(), input.populationReference(), input.cohortReference(),
+                    input.qualityEvidenceSource(), input.populationReference(), input.cohortReference(),
                     input.contributionMethod(), input.outcomeSemantics(), input.categoricalMapping(), input.categoryCounts(),
                     input.totalObservations(), input.supportedObservations(), input.maximumMissingRate(),
                     input.observedMissingRate(), input.maximumOperationalFailureRate(), input.observedOperationalFailureRate(),
@@ -595,7 +765,7 @@ class ActivationAuthorityVerifierTest {
                     plan.policyEvidence().cohortReference(), "signal-correlation-group-a",
                     plan.permittedInfluence(), plan.contributionMethod(),
                     plan.policyEvidence().contributionMethodReference(), plan.policyEvidence().qualityEvidenceReference(),
-                    outcomeSemantics(), categoricalMapping, categoricalMapping.size(),
+                    outcomeSemantics(), categoricalMapping, 1,
                     new BigDecimal("0.10"), new BigDecimal("0.05"), null,
                     "EXCLUDE_AND_REPORT", "NO_ZERO_IMPUTATION", NOW.minusSeconds(30), NOW.plusSeconds(90),
                     signature("placeholder"));
@@ -628,8 +798,7 @@ class ActivationAuthorityVerifierTest {
                     plan.policyEvidence().evaluatorRevision(), plan.policyEvidence().evidenceSnapshotReference(),
                     plan.policyEvidence().contributionMethodReference(), plan.policyEvidence().qualityEvidenceReference(),
                     evidenceGroupingReference,
-                    sourceScope.issuer(), plan.scope().institution(), plan.scope().source(), plan.scope().sourceEpoch(),
-                    sourceScope.payloadCommitment(), plan.policyEvidence().populationReference(),
+                    sourceScope, plan.policyEvidence().populationReference(),
                     plan.policyEvidence().cohortReference(), ContributionMethod.CATEGORICAL_EVIDENCE,
                     outcomeSemantics(), categoricalMapping, categoryCounts(),
                     categoricalMapping.size(), categoricalMapping.size(),
@@ -644,17 +813,21 @@ class ActivationAuthorityVerifierTest {
         }
 
         private byte[] sourceProof() throws Exception {
+            return sourceProof(sourceScope, sourcePayload, source);
+        }
+
+        private byte[] sourceProof(SourceScope scope, byte[] payload, KeyPair pair) throws Exception {
             Signature signer = Signature.getInstance("Ed25519");
-            signer.initSign(source.getPrivate());
-            signer.update(SourceSignedInput.encode(sourceScope, sourcePayload));
+            signer.initSign(pair.getPrivate());
+            signer.update(SourceSignedInput.encode(scope, payload));
             String signed = Base64.getUrlEncoder().withoutPadding().encodeToString(signer.sign());
-            String json = "{\"protocolVersion\":1,\"algorithm\":\"Ed25519\",\"issuer\":\"" + sourceScope.issuer()
-                    + "\",\"institution\":\"" + sourceScope.institution() + "\",\"source\":\"" + sourceScope.source()
-                    + "\",\"sourceEpoch\":\"" + sourceScope.sourceEpoch() + "\",\"signingKeyVersion\":\""
-                    + sourceScope.signingKeyVersion() + "\",\"sourceEventId\":\"" + sourceScope.sourceEventId()
-                    + "\",\"eventTime\":\"" + sourceScope.eventTime() + "\",\"purpose\":\"" + sourceScope.purpose()
-                    + "\",\"audience\":\"" + sourceScope.audience() + "\",\"payloadCommitment\":\""
-                    + sourceScope.payloadCommitment() + "\",\"signature\":\"" + signed + "\"}";
+            String json = "{\"protocolVersion\":1,\"algorithm\":\"Ed25519\",\"issuer\":\"" + scope.issuer()
+                    + "\",\"institution\":\"" + scope.institution() + "\",\"source\":\"" + scope.source()
+                    + "\",\"sourceEpoch\":\"" + scope.sourceEpoch() + "\",\"signingKeyVersion\":\""
+                    + scope.signingKeyVersion() + "\",\"sourceEventId\":\"" + scope.sourceEventId()
+                    + "\",\"eventTime\":\"" + scope.eventTime() + "\",\"purpose\":\"" + scope.purpose()
+                    + "\",\"audience\":\"" + scope.audience() + "\",\"payloadCommitment\":\""
+                    + scope.payloadCommitment() + "\",\"signature\":\"" + signed + "\"}";
             return json.getBytes(StandardCharsets.UTF_8);
         }
 
@@ -689,14 +862,30 @@ class ActivationAuthorityVerifierTest {
                     FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID, FraudEngineType.VELOCITY,
                     SCOPE, ExecutionPhase.POST_PUBLICATION, InformationTimeBasis.PRE_SCORE_SNAPSHOT,
                     new EngineActivationPlan.EngineIdentity("build-1", "artifact-a", "features-a"),
-                    new EngineActivationPlan.OccurrenceBinding(SCORED_EVENT_ID, SCORED_CREATED_AT, SCORED_FINGERPRINT,
-                            "event-a", "e".repeat(64), SOURCE_COMMITMENT, "initial"),
+                    occurrenceBinding(SCOPE.environment()),
                     policy, "approval-a", NOW.minusSeconds(30), NOW.plusSeconds(90),
                     new EngineActivationPlan.EvidenceWindow(NOW.minusSeconds(60), NOW.minusSeconds(5), WINDOW),
                     java.util.Set.of(PermittedInfluence.DIAGNOSTIC_OUTPUT, PermittedInfluence.LATER_RISK_ASSESSMENT),
                     ContributionMethod.CATEGORICAL_EVIDENCE,
                     new EngineActivationPlan.ResourceRequirements(Duration.ofSeconds(2), Duration.ofMillis(500), 1, 1));
         }
+    }
+
+    private static EngineActivationPlan.OccurrenceBinding occurrenceBinding(
+            EngineActivationPlan.Environment environment) {
+        return new EngineActivationPlan.OccurrenceBinding(
+                transactionSource(new EngineActivationPlan.Scope("institution-a", "source-a", "epoch-1", environment)),
+                "e".repeat(64), TRANSACTION_COMMITMENT, "f".repeat(64),
+                SCORED_EVENT_ID, SCORED_CREATED_AT, SCORED_FINGERPRINT, "initial");
+    }
+
+    private static SourceScope transactionSource(EngineActivationPlan.Scope scope) {
+        return new SourceScope("fixture-transaction-source", scope.institution(), scope.source(), scope.sourceEpoch(),
+                "transaction-key-1", "event-a", NOW.minusSeconds(60),
+                scope.environment() == EngineActivationPlan.Environment.LOCAL_SIMULATION
+                        ? SourcePurpose.LOCAL_SIMULATION_TRANSACTION_SOURCE_ATTESTATION
+                        : SourcePurpose.TRANSACTION_SOURCE_ATTESTATION,
+                SourcePurpose.TRANSACTION_INGRESS_AUDIENCE, TRANSACTION_COMMITMENT);
     }
 
     private static KeyPair keyPair() {

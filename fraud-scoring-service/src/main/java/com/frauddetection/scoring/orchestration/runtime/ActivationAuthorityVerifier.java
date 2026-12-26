@@ -1,5 +1,6 @@
 package com.frauddetection.scoring.orchestration.runtime;
 
+import com.frauddetection.common.events.engine.CategoricalEvidenceSemantics;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract.ContributionMethod;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract.PermittedInfluence;
 import com.frauddetection.common.events.source.SourceSignatureVerifier;
@@ -186,23 +187,20 @@ final class ActivationAuthorityVerifier {
             Instant now
     ) {
         SourceScope source = sourceEvidence.scope();
-        if (!source.issuer().equals(assessment.sourceIssuer())
-                || !source.sourceEventId().equals(plan.occurrence().sourceEventId())
+        SourceScope transactionSource = plan.occurrence().transactionSource();
+        if (!source.equals(assessment.qualityEvidenceSource())
                 || !source.institution().equals(plan.scope().institution())
-                || !source.institution().equals(assessment.institution())
                 || !source.source().equals(plan.scope().source())
-                || !source.source().equals(assessment.source())
                 || !source.sourceEpoch().equals(plan.scope().sourceEpoch())
-                || !source.sourceEpoch().equals(assessment.sourceEpoch())
-                || !source.payloadCommitment().equals(plan.occurrence().eventCommitment())
-                || !source.payloadCommitment().equals(assessment.sourcePayloadCommitment())
+                || (source.issuer().equals(transactionSource.issuer())
+                    && source.signingKeyVersion().equals(transactionSource.signingKeyVersion()))
                 || source.eventTime().isAfter(plan.evidenceWindow().cutoffAt())
                 || source.eventTime().isAfter(now)) {
             return DenialReason.SOURCE_EVIDENCE_BINDING_INVALID;
         }
         String expectedPurpose = assessment.origin() == ActivationAuthorityProof.EvidenceOrigin.LOCAL_SIMULATION_FIXTURE
                 ? ActivationAuthorityProof.SYNTHETIC_SOURCE_PURPOSE : "engine-activation-quality-source";
-        if (!expectedPurpose.equals(source.purpose())) {
+        if (!expectedPurpose.equals(source.purpose()) || !ActivationAuthorityProof.AUDIENCE.equals(source.audience())) {
             return DenialReason.SOURCE_EVIDENCE_PURPOSE_INVALID;
         }
         try {
@@ -241,7 +239,7 @@ final class ActivationAuthorityVerifier {
             return DenialReason.QUALITY_FALLBACK_UNSAFE;
         }
         if (plan.contributionMethod() == ContributionMethod.CATEGORICAL_EVIDENCE) {
-            if (!categoricalSemanticsValid(assessment)
+            if (!categoricalSemanticsValid(plan.engineId(), policy, assessment)
                     || !assessment.categoricalMapping().equals(policy.categoricalMapping())
                     || !assessment.missingnessTreatment().equals(policy.missingnessTreatment())
                     || !assessment.fallbackTreatment().equals(policy.fallbackTreatment())
@@ -273,34 +271,22 @@ final class ActivationAuthorityVerifier {
         return DenialReason.QUALITY_METHOD_UNSUPPORTED;
     }
 
-    private boolean categoricalSemanticsValid(ActivationAuthorityProof.Assessment assessment) {
+    private boolean categoricalSemanticsValid(
+            String engineId,
+            ActivationAuthorityProof.ContributionPolicy policy,
+            ActivationAuthorityProof.Assessment assessment
+    ) {
         if (assessment.contributionMethod() != ContributionMethod.CATEGORICAL_EVIDENCE
-                || assessment.categoricalMapping().size() < 2 || assessment.categoricalMapping().size() > 16
-                || assessment.categoryCounts().isEmpty() || assessment.categoryCounts().size() > 16
                 || assessment.calibrationSampleCount() != 0
                 || assessment.maximumCalibrationError() != null || assessment.observedCalibrationError() != null) {
             return false;
         }
-        var ordinals = new java.util.HashSet<Integer>();
-        int support = 0;
-        for (var mapping : assessment.categoricalMapping().entrySet()) {
-            if (mapping.getKey() == null || !mapping.getKey().matches("[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}")
-                    || mapping.getValue() == null || mapping.getValue() < 0 || mapping.getValue() > 4) {
-                return false;
-            }
-            ordinals.add(mapping.getValue());
-        }
-        if (ordinals.size() < 2) {
-            return false;
-        }
-        for (var count : assessment.categoryCounts().entrySet()) {
-            if (!assessment.categoricalMapping().containsKey(count.getKey())
-                    || count.getValue() == null || count.getValue() < 1) {
-                return false;
-            }
-            support += count.getValue();
-        }
-        return support == assessment.supportedObservations();
+        return CategoricalEvidenceSemantics.validQualitySupport(
+                engineId,
+                assessment.categoricalMapping(),
+                assessment.categoryCounts(),
+                assessment.supportedObservations(),
+                policy.minimumSupport());
     }
 
     private ActivationAuthorityTrust.TrustedKey trustedKey(
@@ -400,7 +386,7 @@ final class ActivationAuthorityVerifier {
         private final Instant validUntil;
         private final long trustGeneration;
         private final ActivationAuthorityProof.ContributionPolicy contributionPolicy;
-        private final SourceScope sourceScope;
+        private final SourceScope qualityEvidenceSource;
         private final String assessmentBinding;
         private final ActivationAuthorityVerifier verifier;
         private final ActivationAuthorityProof authorityProof;
@@ -409,7 +395,7 @@ final class ActivationAuthorityVerifier {
         private VerifiedClaim(EngineActivationPlan plan, String approvalReference, String issuerReference,
                 ActivationAuthorityProof.EvidenceOrigin evidenceOrigin, Instant verifiedAt, Instant validUntil,
                 long trustGeneration, ActivationAuthorityProof.ContributionPolicy contributionPolicy,
-                SourceScope sourceScope, String assessmentBinding, ActivationAuthorityVerifier verifier,
+                SourceScope qualityEvidenceSource, String assessmentBinding, ActivationAuthorityVerifier verifier,
                 ActivationAuthorityProof authorityProof, SourceSignatureVerifier.Verified sourceEvidence) {
             this.plan = plan;
             this.approvalReference = approvalReference;
@@ -419,7 +405,7 @@ final class ActivationAuthorityVerifier {
             this.validUntil = validUntil;
             this.trustGeneration = trustGeneration;
             this.contributionPolicy = Objects.requireNonNull(contributionPolicy);
-            this.sourceScope = sourceScope;
+            this.qualityEvidenceSource = qualityEvidenceSource;
             this.assessmentBinding = assessmentBinding;
             this.verifier = Objects.requireNonNull(verifier);
             this.authorityProof = Objects.requireNonNull(authorityProof);
@@ -434,7 +420,7 @@ final class ActivationAuthorityVerifier {
         Instant validUntil() { return validUntil; }
         long trustGeneration() { return trustGeneration; }
         ActivationAuthorityProof.ContributionPolicy contributionPolicy() { return contributionPolicy; }
-        SourceScope sourceScope() { return sourceScope; }
+        SourceScope qualityEvidenceSource() { return qualityEvidenceSource; }
         String assessmentBinding() { return assessmentBinding; }
         ActivationAuthorityVerifier verifier() { return verifier; }
         ActivationAuthorityProof authorityProof() { return authorityProof; }

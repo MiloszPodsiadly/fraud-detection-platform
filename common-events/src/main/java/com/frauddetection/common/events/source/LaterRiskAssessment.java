@@ -1,6 +1,7 @@
 package com.frauddetection.common.events.source;
 
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
+import com.frauddetection.common.events.engine.CategoricalEvidenceSemantics;
 import com.frauddetection.common.events.enums.RiskLevel;
 
 import java.time.Instant;
@@ -113,8 +114,16 @@ public record LaterRiskAssessment(
                     && !outcome.evaluationStartedAt().isAfter(scoredCreatedAt)
                     && !outcome.evaluatedAt().isAfter(scoredCreatedAt);
         }
-        return outcome.authorityVerifiedAt() != null
-                && outcome.evaluationStartedAt().isAfter(scoredCreatedAt);
+        if (outcome.authorityVerifiedAt() == null || !outcome.evaluationStartedAt().isAfter(scoredCreatedAt)
+                || !CategoricalEvidenceSemantics.validObservedCategory(
+                        outcome.engineId(), outcome.observedClassification(), outcome.permittedRiskFloorOrdinal())) {
+            return false;
+        }
+        if (outcome.useReason() == UseReason.AUTHORIZED_NO_ELEVATION
+                && (outcome.permittedRiskFloorOrdinal() != 0 || !Objects.equals(outcome.riskBefore(), outcome.riskAfter()))) {
+            return false;
+        }
+        return outcome.useReason() != UseReason.POLICY_CONTRIBUTION || outcome.permittedRiskFloorOrdinal() > 0;
     }
 
     private static void requireHash(String value) { if (!isHash(value)) { throw invalid(); } }

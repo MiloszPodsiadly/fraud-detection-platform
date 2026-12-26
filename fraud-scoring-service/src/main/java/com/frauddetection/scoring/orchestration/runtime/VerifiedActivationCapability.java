@@ -16,7 +16,7 @@ final class VerifiedActivationCapability {
     private final Instant validUntil;
     private final long trustGeneration;
     private final ActivationAuthorityProof.ContributionPolicy contributionPolicy;
-    private final SourceScope sourceScope;
+    private final SourceScope qualityEvidenceSource;
     private final String assessmentBinding;
     private final ActivationAuthorityVerifier authorityVerifier;
     private final ActivationAuthorityProof authorityProof;
@@ -32,7 +32,7 @@ final class VerifiedActivationCapability {
         this.validUntil = claim.validUntil();
         this.trustGeneration = claim.trustGeneration();
         this.contributionPolicy = claim.contributionPolicy();
-        this.sourceScope = claim.sourceScope();
+        this.qualityEvidenceSource = claim.qualityEvidenceSource();
         this.assessmentBinding = claim.assessmentBinding();
         this.authorityVerifier = claim.verifier();
         this.authorityProof = claim.authorityProof();
@@ -51,7 +51,7 @@ final class VerifiedActivationCapability {
     Instant validUntil() { return validUntil; }
     long trustGeneration() { return trustGeneration; }
     ActivationAuthorityProof.ContributionPolicy contributionPolicy() { return contributionPolicy; }
-    SourceScope sourceScope() { return sourceScope; }
+    SourceScope qualityEvidenceSource() { return qualityEvidenceSource; }
     String assessmentBinding() { return assessmentBinding; }
     boolean currentlyValidAt(Instant now) {
         return authorityVerifier.verify(approvedPlan, authorityProof, sourceEvidence, now).verified();

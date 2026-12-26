@@ -41,7 +41,7 @@ class AttestedTransactionIngestServiceTest {
                    "emailDomain":"example.test","accountAgeDays":200,"emailVerified":true,"phoneVerified":true,
                    "homeCountryCode":"PL","preferredCurrency":"USD","knownDeviceIds":["local-device-1"],"attributes":{}},
                  "transactionType":"PURCHASE","authorizationMethod":"CARD","sourceSystem":"LOCAL_SIMULATION",
-                 "traceId":"local-trace-1","attributes":{"independentScenarioLabel":"LEGITIMATE"}}
+                 "traceId":"local-trace-1","attributes":{"environment":"LOCAL_SIMULATION"}}
                 """.getBytes(StandardCharsets.UTF_8);
         String sourceEventId = "local-source-event-1";
         byte[] proof = TestSourceIssuer.proof(payload, Map.of("sourceEventId", sourceEventId), 0);

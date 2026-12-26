@@ -42,11 +42,13 @@ class PostPublicationOwnerHandoffControllerTest {
     private static final String ENRICHED = "c".repeat(64);
     private static final SourceScoredOccurrence.EngineIdentity RULES =
             new SourceScoredOccurrence.EngineIdentity("rules.primary", FraudEngineType.RULES);
+    private static final SourceScoredOccurrence.EngineIdentity VELOCITY =
+            new SourceScoredOccurrence.EngineIdentity("velocity.primary", FraudEngineType.VELOCITY);
 
     @TempDir Path temp;
 
     @Test
-    void realJwtVerifierAndOwnerReadCompleteAnExactBoundedRoundtrip() throws Exception {
+    void realJwtVerifierAndMissingOwnerAdapterReturnUnavailableWithoutInventingEvidence() throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
         generator.initialize(2048);
         KeyPair keyPair = generator.generateKeyPair();
@@ -81,7 +83,7 @@ class PostPublicationOwnerHandoffControllerTest {
         when(occurrence.scoredCreatedAt()).thenReturn(NOW.minusSeconds(5));
         when(occurrence.scoredFingerprint()).thenReturn("d".repeat(64));
         when(occurrence.source()).thenReturn(sourceScope);
-        when(occurrence.engineIdentityCommitment()).thenReturn(SourceScoredOccurrence.engineIdentityCommitment(List.of(RULES)));
+        when(occurrence.engineIdentityCommitment()).thenReturn(SourceScoredOccurrence.engineIdentityCommitment(request.engines()));
 
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         PostPublicationOwnerHandoffService service = new PostPublicationOwnerHandoffService(source, occurrences, clock);
@@ -94,19 +96,74 @@ class PostPublicationOwnerHandoffControllerTest {
         assertThat(accepted.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(accepted.getBody()).isNotNull();
         var acceptedResponse = PostPublicationOwnerHandoffJson.decodeResponse(accepted.getBody());
-        assertThat(acceptedResponse.status()).isEqualTo(PostPublicationOwnerHandoffResponse.Status.VERIFIED);
+        assertThat(acceptedResponse.status()).isEqualTo(PostPublicationOwnerHandoffResponse.Status.UNAVAILABLE);
         assertThat(acceptedResponse.requestDigest()).isEqualTo(request.digest());
+        assertThat(acceptedResponse.envelope().kind()).isEqualTo(PostPublicationOwnerHandoffResponse.ResultKind.HANDOFF_STATUS);
         assertThat(rejected.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         verify(source).recoverEnriched(RECEIPT, ENRICHED);
         verify(occurrences).resolve(eq(authorization), eq(request.occurrenceReference()), any(Duration.class));
         verifyNoMoreInteractions(source, occurrences);
     }
 
+    @Test
+    void verifiedOwnerReadIsReturnedOnlyAfterExactOccurrenceAndSourceAreRechecked() {
+        PostPublicationOwnerHandoffRequest request = request("epoch-1");
+        SourceLineageAccess source = mock(SourceLineageAccess.class);
+        SourceOccurrenceAccess occurrences = mock(SourceOccurrenceAccess.class);
+        SourceLineage authorization = mock(SourceLineage.class);
+        SourceScoredOccurrence occurrence = mock(SourceScoredOccurrence.class);
+        SourceScope scope = sourceScope("epoch-1");
+        when(source.recoverEnriched(RECEIPT, ENRICHED)).thenReturn(authorization);
+        when(authorization.state()).thenReturn(SourceLineage.State.VERIFIED);
+        when(authorization.receiptId()).thenReturn(RECEIPT);
+        when(authorization.eventCommitment()).thenReturn(ENRICHED);
+        when(authorization.source()).thenReturn(scope);
+        when(occurrences.resolve(eq(authorization), eq(request.occurrenceReference()), any(Duration.class)))
+                .thenReturn(SourceOccurrenceAccess.Resolution.verified(occurrence));
+        when(occurrence.runId()).thenReturn("initial");
+        when(occurrence.receiptId()).thenReturn(RECEIPT);
+        when(occurrence.enrichedCommitment()).thenReturn(ENRICHED);
+        when(occurrence.scoredEventId()).thenReturn("scored-event-1");
+        when(occurrence.scoredCreatedAt()).thenReturn(NOW.minusSeconds(5));
+        when(occurrence.scoredFingerprint()).thenReturn("d".repeat(64));
+        when(occurrence.source()).thenReturn(scope);
+        when(occurrence.engineIdentityCommitment()).thenReturn(SourceScoredOccurrence.engineIdentityCommitment(request.engines()));
+
+        PostPublicationEngineEvidenceReader reader = new PostPublicationEngineEvidenceReader() {
+            @Override public boolean supports(PostPublicationOwnerHandoffRequest.EngineReadRequest candidate) {
+                return candidate.equals(request.readRequests().get(0));
+            }
+            @Override public ReadOutcome read(SourceLineage currentAuthorization, SourceScoredOccurrence exactOccurrence,
+                                              PostPublicationOwnerHandoffRequest.EngineReadRequest readRequest,
+                                              Instant now, Instant deadline) {
+                assertThat(currentAuthorization).isSameAs(authorization);
+                assertThat(exactOccurrence).isSameAs(occurrence);
+                return ReadOutcome.available(new PostPublicationOwnerHandoffResponse.EngineReadResult(
+                        readRequest.engineId(), readRequest.engineType(), readRequest.diagnosticType(), readRequest.grantReference(),
+                        readRequest.evidenceReference(), readRequest.windowStart(), readRequest.windowEnd(), readRequest.cutoffAt(),
+                        NOW.minusSeconds(2), NOW, NOW.plusSeconds(60), 4, 3, true, "VELOCITY_RAPID_BURST", "e".repeat(64)));
+            }
+        };
+        var router = new PostPublicationEngineEvidenceRouter(List.of(reader));
+        var service = new PostPublicationOwnerHandoffService(source, occurrences, router, Clock.fixed(NOW, ZoneOffset.UTC));
+
+        var response = service.verify(request);
+
+        assertThat(response.status()).isEqualTo(PostPublicationOwnerHandoffResponse.Status.VERIFIED);
+        assertThat(response.envelope().kind()).isEqualTo(PostPublicationOwnerHandoffResponse.ResultKind.ENGINE_RESULT);
+        assertThat(response.envelope().engineResults()).hasSize(1);
+        verify(source, times(2)).recoverEnriched(RECEIPT, ENRICHED);
+        verify(occurrences, times(2)).resolve(eq(authorization), eq(request.occurrenceReference()), any(Duration.class));
+    }
+
     private static PostPublicationOwnerHandoffRequest request(String epoch) {
         return new PostPublicationOwnerHandoffRequest(PostPublicationOwnerHandoffRequest.AUDIENCE,
                 PostPublicationOwnerHandoffRequest.PURPOSE, RECEIPT, ENRICHED, "issuer", "institution", "source", epoch,
                 "source-event", "source-key-1", NOW.minusSeconds(60), "TRANSACTION_SOURCE_ATTESTATION", "transaction-ingest",
-                "a".repeat(64), "scored-event-1", NOW.minusSeconds(5), "d".repeat(64), "initial", List.of(RULES), NOW.plusSeconds(300));
+                "a".repeat(64), "scored-event-1", NOW.minusSeconds(5), "d".repeat(64), "initial", List.of(RULES, VELOCITY),
+                List.of(new PostPublicationOwnerHandoffRequest.EngineReadRequest("velocity.primary", FraudEngineType.VELOCITY,
+                        PostPublicationOwnerHandoffRequest.DiagnosticType.VELOCITY_SNAPSHOT, "f".repeat(64), "e".repeat(64),
+                        NOW.minusSeconds(20), NOW.minusSeconds(2), NOW, 2, true)), NOW.plusSeconds(300));
     }
 
     private static SourceScope sourceScope(String epoch) {

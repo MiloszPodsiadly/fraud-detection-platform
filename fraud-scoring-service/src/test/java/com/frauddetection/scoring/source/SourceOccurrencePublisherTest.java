@@ -208,9 +208,39 @@ class SourceOccurrencePublisherTest {
 
         verifyNoInteractions(kafka);
         verify(store).claimPostPublicationHandoff("occurrence-key");
-        verify(store).completePostPublicationHandoff(eq("occurrence-key"), eq(handoff.leaseId()), anyString(),
-                any(Instant.class), any(Instant.class));
+        verify(store).authorizePostPublicationHandoff(eq("occurrence-key"), eq(handoff.leaseId()), any(), any());
         verify(store).compactExpired(25);
+    }
+
+    @Test
+    void persistsOnlyAnExactTypedOwnerResultAsCompleteEvidence() {
+        Instant now = Instant.parse("2026-12-23T10:00:00Z");
+        var store = mock(MongoSourceOccurrenceStore.class);
+        var event = eventWithEngineIdentities();
+        var handoff = handoffClaim(event, now, now.plusSeconds(300));
+        var client = mock(PostPublicationOwnerHandoffClient.class);
+        when(store.pending(25)).thenReturn(List.of());
+        when(store.pendingPostPublicationHandoffs(25)).thenReturn(List.of("occurrence-key"));
+        when(store.claimPostPublicationHandoff("occurrence-key")).thenReturn(handoff);
+        when(client.submit(any())).thenAnswer(invocation -> {
+            PostPublicationOwnerHandoffRequest request = invocation.getArgument(0);
+            var read = request.readRequests().getFirst();
+            var result = new PostPublicationOwnerHandoffResponse.EngineReadResult(read.engineId(), read.engineType(),
+                    read.diagnosticType(), read.grantReference(), read.evidenceReference(), read.windowStart(), read.windowEnd(),
+                    read.cutoffAt(), now.minusSeconds(2), now, now.plusSeconds(30), 4, 3, true,
+                    "VELOCITY_RAPID_BURST", "1".repeat(64));
+            return new PostPublicationOwnerHandoffResponse(PostPublicationOwnerHandoffResponse.Status.VERIFIED,
+                    request.digest(), now, now.plusSeconds(30), PostPublicationOwnerHandoffResponse.ResultEnvelope.engineResults(List.of(result)));
+        });
+        PostPublicationOwnerReadRequestProvider requestProvider = (authorization, reference, scored, deadline) -> List.of(
+                new PostPublicationOwnerHandoffRequest.EngineReadRequest("velocity.primary", FraudEngineType.VELOCITY,
+                        PostPublicationOwnerHandoffRequest.DiagnosticType.VELOCITY_SNAPSHOT, "f".repeat(64), "e".repeat(64),
+                        now.minusSeconds(20), now.minusSeconds(2), now, 2, true));
+
+        new SourceOccurrencePublisher(store, eventValue -> { }, client, Clock.fixed(now, ZoneOffset.UTC), requestProvider).recover();
+
+        verify(store).completePostPublicationHandoff(eq("occurrence-key"), eq(handoff.leaseId()), any(), any());
+        verify(store, never()).authorizePostPublicationHandoff(anyString(), anyString(), any(), any());
     }
 
     @Test
@@ -290,8 +320,8 @@ class SourceOccurrencePublisherTest {
         publisher.recover();
 
         verify(store).denyPostPublicationHandoff("occurrence-key", handoff.leaseId(), true);
-        verify(store, never()).completePostPublicationHandoff(anyString(), anyString(), anyString(),
-                any(Instant.class), any(Instant.class));
+        verify(store, never()).completePostPublicationHandoff(anyString(), anyString(), any(), any());
+        verify(store, never()).authorizePostPublicationHandoff(anyString(), anyString(), any(), any());
     }
 
     private static MongoSourceOccurrenceStore.PostPublicationHandoffClaim handoffClaim(TransactionScoredEvent event) {
@@ -321,7 +351,11 @@ class SourceOccurrencePublisherTest {
                 com.frauddetection.common.events.engine.FraudEngineStatus.AVAILABLE,
                 com.frauddetection.common.events.enums.RiskLevel.HIGH,
                 com.frauddetection.common.events.intelligence.EngineIntelligenceScoreBucket.HIGH, List.of("HIGH_VELOCITY"));
-        when(summary.engines()).thenReturn(List.of(rulesEngine));
+        var velocityEngine = new EngineIntelligenceEngineResult("velocity.primary", FraudEngineType.VELOCITY,
+                com.frauddetection.common.events.engine.FraudEngineStatus.AVAILABLE,
+                com.frauddetection.common.events.enums.RiskLevel.MEDIUM,
+                com.frauddetection.common.events.intelligence.EngineIntelligenceScoreBucket.MEDIUM, List.of("VELOCITY_FEATURES_INCONSISTENT"));
+        when(summary.engines()).thenReturn(List.of(rulesEngine, velocityEngine));
         TransactionScoredEvent withIntelligence = new TransactionScoredEvent(event.eventId(), event.transactionId(), event.correlationId(),
                 event.customerId(), event.accountId(), event.createdAt(), event.transactionTimestamp(), event.transactionAmount(),
                 event.merchantInfo(), event.deviceInfo(), event.locationInfo(), event.customerContext(), event.fraudScore(), event.riskLevel(),

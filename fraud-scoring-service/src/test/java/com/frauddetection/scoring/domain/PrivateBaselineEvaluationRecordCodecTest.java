@@ -61,7 +61,10 @@ class PrivateBaselineEvaluationRecordCodecTest {
         PrivateBaselineEvaluationRecord restored = PrivateBaselineEvaluationRecordCodec.decode(snapshot, input, authorization, event);
 
         assertThat(restored).isEqualTo(record);
+        assertThat(restored.velocityInputSnapshot())
+                .isEqualTo(PrivateBaselineEvaluationRecord.VelocityInputSnapshot.capture(input.featureSnapshot()));
         assertThat(new String(payload, StandardCharsets.UTF_8)).doesNotContain("must-not-be-persisted");
+        assertThat(new String(payload, StandardCharsets.UTF_8)).doesNotContain("txn-secret");
         assertThat(restored.engineEvaluations()).extracting(PrivateBaselineEvaluationRecord.EngineEvaluation::status)
                 .containsExactly(PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED,
                         PrivateBaselineEvaluationRecord.EvaluationStatus.NOT_EXECUTED);

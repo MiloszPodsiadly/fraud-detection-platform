@@ -44,7 +44,8 @@ final class SourceOccurrenceSchema {
             if (name.equals(OCCURRENCES) && owner && options != null
                     && (validator(name, false, false).equals(options.get("validator"))
                     || validator(name, true, false).equals(options.get("validator"))
-                    || validator(name, true, true, false).equals(options.get("validator")))) {
+                    || validator(name, true, true, false).equals(options.get("validator"))
+                    || validator(name, true, true, true, false).equals(options.get("validator")))) {
                 db.runCommand(new Document("collMod", OCCURRENCES).append("validator", validator(name))
                         .append("validationLevel", "strict").append("validationAction", "error"));
                 existing = db.listCollections().filter(eq("name", name)).first();
@@ -67,7 +68,7 @@ final class SourceOccurrenceSchema {
         }
     }
     private static Document validator(String name) {
-        return validator(name, true, true, true);
+        return validator(name, true, true, true, true);
     }
     private static Document validator(String name, boolean includePostPublicationFields) {
         return validator(name, includePostPublicationFields, false);
@@ -77,6 +78,10 @@ final class SourceOccurrenceSchema {
     }
     private static Document validator(String name, boolean includePostPublicationFields, boolean includeBaselineFields,
                                       boolean includeLaterAssessmentFields) {
+        return validator(name, includePostPublicationFields, includeBaselineFields, includeLaterAssessmentFields, false);
+    }
+    private static Document validator(String name, boolean includePostPublicationFields, boolean includeBaselineFields,
+                                      boolean includeLaterAssessmentFields, boolean includeAssessmentLifecycleFields) {
         Document fields = new Document("_id", hash()).append("schemaVersion", type("int").append("enum", name.equals(COUNTS) ? List.of(1) : List.of(1, 2)));
         if (name.equals(COUNTS)) { fields.append("count", type("int").append("minimum", 1).append("maximum", MAX_RUNS)); }
         else {
@@ -91,23 +96,39 @@ final class SourceOccurrenceSchema {
                     .append("lastRedriveAt", type("date"))
                     .append("redriveReason", type("string").append("enum", List.of("BROKER_RECOVERED", "OPERATOR_RECONCILIATION")))
                     .append("keyId", reference()).append("nonce", type("binData")).append("ciphertext", type("binData"));
+            if (includeLaterAssessmentFields) {
+                fields.append("inputKeyId", reference()).append("inputNonce", type("binData"))
+                        .append("inputCommitment", hash()).append("inputCiphertext", type("binData"));
+            }
             if (includePostPublicationFields) {
                 fields.append("postPublicationState", type("string").append("enum", List.of("NOT_APPLICABLE", "WAITING_PUBLICATION",
-                                "PENDING", "LEASED", "COMPLETE", "DENIED", "CONFLICT", "EXHAUSTED")))
+                                "PENDING", "LEASED", "AUTHORIZED", "COMPLETE", "DENIED", "CONFLICT", "EXHAUSTED")))
                         .append("postPublicationAttempts", type("int").append("minimum", 0).append("maximum", 8))
                         .append("postPublicationNextAttemptAt", type("date"))
                         .append("postPublicationDeadline", type("date"))
                         .append("postPublicationLeaseId", reference()).append("postPublicationLeaseUntil", type("date"))
                         .append("postPublicationRequestDigest", hash())
                         .append("postPublicationVerifiedAt", type("date"))
-                        .append("postPublicationValidUntil", type("date"));
+                        .append("postPublicationValidUntil", type("date"))
+                        .append("postPublicationEvidenceDigest", hash())
+                        .append("postPublicationEvidenceReferences", type("array").append("items", hash())
+                                .append("minItems", 1).append("maxItems", 6));
+                if (includeAssessmentLifecycleFields) {
+                    fields.append("postPublicationEvidenceKeyId", reference())
+                            .append("postPublicationEvidenceNonce", type("binData"))
+                            .append("postPublicationEvidenceCiphertext", type("binData"));
+                }
             }
             if (includeBaselineFields) {
                 fields.append("baselineKeyId", reference()).append("baselineNonce", type("binData"))
                         .append("baselineCiphertext", type("binData")).append("baselineCommitment", hash());
             }
             if (includeLaterAssessmentFields) {
-                fields.append("laterAssessmentState", type("string").append("enum", List.of("COMMITTED", "EXPIRED")))
+                fields.append("laterAssessmentState", type("string").append("enum", List.of(
+                                "PENDING", "LEASED", "RETRYABLE", "COMMITTED", "DENIED", "CONFLICT", "EXHAUSTED", "EXPIRED")))
+                        .append("laterAssessmentAttempts", type("int").append("minimum", 0).append("maximum", 8))
+                        .append("laterAssessmentNextAttemptAt", type("date"))
+                        .append("laterAssessmentLeaseId", reference()).append("laterAssessmentLeaseUntil", type("date"))
                         .append("laterAssessmentCommitment", hash()).append("laterAssessmentKeyId", reference())
                         .append("laterAssessmentNonce", type("binData")).append("laterAssessmentCiphertext", type("binData"));
             }
@@ -118,14 +139,21 @@ final class SourceOccurrenceSchema {
         if (includePostPublicationFields) {
             required.removeAll(List.of("postPublicationAttempts", "postPublicationNextAttemptAt", "postPublicationDeadline",
                     "postPublicationLeaseId", "postPublicationLeaseUntil", "postPublicationRequestDigest", "postPublicationState",
-                    "postPublicationVerifiedAt", "postPublicationValidUntil"));
+                    "postPublicationVerifiedAt", "postPublicationValidUntil", "postPublicationEvidenceDigest",
+                    "postPublicationEvidenceReferences"));
         }
         if (includeBaselineFields) {
             required.removeAll(List.of("baselineKeyId", "baselineNonce", "baselineCiphertext", "baselineCommitment"));
         }
         if (includeLaterAssessmentFields) {
-            required.removeAll(List.of("laterAssessmentState", "laterAssessmentCommitment", "laterAssessmentKeyId",
-                    "laterAssessmentNonce", "laterAssessmentCiphertext"));
+            required.removeAll(List.of("inputKeyId", "inputNonce", "inputCommitment", "inputCiphertext",
+                    "laterAssessmentState", "laterAssessmentAttempts", "laterAssessmentNextAttemptAt",
+                    "laterAssessmentLeaseId", "laterAssessmentLeaseUntil", "laterAssessmentCommitment",
+                    "laterAssessmentKeyId", "laterAssessmentNonce", "laterAssessmentCiphertext"));
+        }
+        if (includeAssessmentLifecycleFields) {
+            required.removeAll(List.of("postPublicationEvidenceKeyId", "postPublicationEvidenceNonce",
+                    "postPublicationEvidenceCiphertext"));
         }
         return new Document("$jsonSchema", type("object").append("additionalProperties", false)
                 .append("required", required).append("properties", fields));

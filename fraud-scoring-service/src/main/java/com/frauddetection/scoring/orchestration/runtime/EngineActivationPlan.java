@@ -2,7 +2,9 @@ package com.frauddetection.scoring.orchestration.runtime;
 
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineType;
+import com.frauddetection.common.events.source.SourcePurpose;
 import com.frauddetection.common.events.source.SourceOccurrenceRunId;
+import com.frauddetection.common.events.source.SourceScope;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -46,6 +48,17 @@ record EngineActivationPlan(
             throw new IllegalArgumentException("ACTIVATION_ENGINE_IDENTITY_INVALID");
         }
         Objects.requireNonNull(scope, "ACTIVATION_SCOPE_REQUIRED");
+        Objects.requireNonNull(occurrence, "ACTIVATION_OCCURRENCE_REQUIRED");
+        SourceScope transactionSource = occurrence.transactionSource();
+        if (!scope.institution().equals(transactionSource.institution())
+                || !scope.source().equals(transactionSource.source())
+                || !scope.sourceEpoch().equals(transactionSource.sourceEpoch())
+                || !SourcePurpose.isTransactionAttestation(transactionSource.purpose())
+                || !SourcePurpose.TRANSACTION_INGRESS_AUDIENCE.equals(transactionSource.audience())
+                || (scope.environment() == Environment.LOCAL_SIMULATION)
+                != SourcePurpose.LOCAL_SIMULATION_TRANSACTION_SOURCE_ATTESTATION.equals(transactionSource.purpose())) {
+            throw new IllegalArgumentException("ACTIVATION_TRANSACTION_SOURCE_BINDING_INVALID");
+        }
         Objects.requireNonNull(executionPhase, "ACTIVATION_PHASE_REQUIRED");
         Objects.requireNonNull(informationTimeBasis, "ACTIVATION_INFORMATION_TIME_BASIS_REQUIRED");
         if (executionPhase != definition.executionPhase()
@@ -53,7 +66,6 @@ record EngineActivationPlan(
             throw new IllegalArgumentException("ACTIVATION_ENGINE_PHASE_DATA_BASIS_INVALID");
         }
         Objects.requireNonNull(engineIdentity, "ACTIVATION_ENGINE_IDENTITY_REQUIRED");
-        Objects.requireNonNull(occurrence, "ACTIVATION_OCCURRENCE_REQUIRED");
         Objects.requireNonNull(policyEvidence, "ACTIVATION_POLICY_EVIDENCE_REQUIRED");
         requireReference(approvalReference, "ACTIVATION_APPROVAL_REFERENCE_INVALID");
         Objects.requireNonNull(validFrom, "ACTIVATION_VALID_FROM_REQUIRED");
@@ -144,26 +156,30 @@ record EngineActivationPlan(
     }
 
     record OccurrenceBinding(
+            SourceScope transactionSource,
+            String sourceReceiptId,
+            String enrichedCommitment,
+            String inputSnapshotCommitment,
             String scoredEventId,
             Instant scoredCreatedAt,
             String scoredFingerprint,
-            String sourceEventId,
-            String sourceReceiptId,
-            String eventCommitment,
             String runId
     ) {
         OccurrenceBinding {
+            Objects.requireNonNull(transactionSource, "ACTIVATION_TRANSACTION_SOURCE_REQUIRED");
+            if (sourceReceiptId == null || !sourceReceiptId.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("ACTIVATION_SOURCE_RECEIPT_INVALID");
+            }
+            if (enrichedCommitment == null || !enrichedCommitment.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("ACTIVATION_ENRICHED_COMMITMENT_INVALID");
+            }
+            if (inputSnapshotCommitment == null || !inputSnapshotCommitment.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("ACTIVATION_INPUT_SNAPSHOT_COMMITMENT_INVALID");
+            }
             requireReference(scoredEventId, "ACTIVATION_EVENT_ID_INVALID");
             Objects.requireNonNull(scoredCreatedAt, "ACTIVATION_SCORED_CREATED_AT_REQUIRED");
             if (scoredFingerprint == null || !scoredFingerprint.matches("[0-9a-f]{64}")) {
                 throw new IllegalArgumentException("ACTIVATION_SCORED_FINGERPRINT_INVALID");
-            }
-            requireReference(sourceEventId, "ACTIVATION_SOURCE_EVENT_ID_INVALID");
-            if (sourceReceiptId == null || !sourceReceiptId.matches("[0-9a-f]{64}")) {
-                throw new IllegalArgumentException("ACTIVATION_SOURCE_RECEIPT_INVALID");
-            }
-            if (eventCommitment == null || !eventCommitment.matches("[0-9a-f]{64}")) {
-                throw new IllegalArgumentException("ACTIVATION_EVENT_COMMITMENT_INVALID");
             }
             SourceOccurrenceRunId.require(runId);
         }

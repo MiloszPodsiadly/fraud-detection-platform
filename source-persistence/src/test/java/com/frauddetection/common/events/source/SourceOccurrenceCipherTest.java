@@ -1,6 +1,7 @@
 package com.frauddetection.common.events.source;
 
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
+import com.frauddetection.common.events.engine.AssessmentCategory;
 import com.frauddetection.common.events.enums.RiskLevel;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,33 @@ class SourceOccurrenceCipherTest {
     }
 
     @Test
+    void encryptsExactEnrichedInputAndOwnerEvidenceWithTheirOccurrenceBindings() {
+        byte[] key = new byte[32];
+        SourceOccurrenceCipher cipher = new SourceOccurrenceCipher("key-1", Map.of("key-1",
+                Base64.getEncoder().encodeToString(key)));
+        Document row = occurrenceRow();
+        byte[] input = "exact-enriched-input-bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        cipher.encryptEnrichedInput(row, input);
+        assertThat(cipher.decryptEnrichedInput(row)).isEqualTo(input);
+
+        row.append("postPublicationRequestDigest", "f".repeat(64))
+                .append("postPublicationEvidenceDigest", "a".repeat(64))
+                .append("postPublicationVerifiedAt", Date.from(CREATED_AT.plusSeconds(5)))
+                .append("postPublicationValidUntil", Date.from(CREATED_AT.plusSeconds(30)));
+        var response = new PostPublicationOwnerHandoffResponse(PostPublicationOwnerHandoffResponse.Status.VERIFIED,
+                "f".repeat(64), CREATED_AT.plusSeconds(5), CREATED_AT.plusSeconds(30));
+        byte[] evidence = PostPublicationOwnerHandoffJson.encodeResponse(response);
+        cipher.encryptPostPublicationEvidence(row, evidence);
+        assertThat(cipher.decryptPostPublicationEvidence(row)).isEqualTo(evidence);
+
+        row.put("enrichedCommitment", "e".repeat(64));
+        assertThatThrownBy(() -> cipher.decryptEnrichedInput(row))
+                .hasMessage("SOURCE_OCCURRENCE_PAYLOAD_UNAVAILABLE");
+        assertThatThrownBy(() -> cipher.decryptPostPublicationEvidence(row))
+                .hasMessage("SOURCE_OCCURRENCE_PAYLOAD_UNAVAILABLE");
+    }
+
+    @Test
     void encryptsLaterAssessmentWithOccurrenceAndBaselineBinding() {
         byte[] key = new byte[32];
         SourceOccurrenceCipher cipher = new SourceOccurrenceCipher("key-1", Map.of("key-1",
@@ -58,6 +86,12 @@ class SourceOccurrenceCipherTest {
 
         assertThat(LaterAssessmentPersistenceDecision.evaluate(null, null, commitment, expiry, now))
                 .isEqualTo(LaterAssessmentPersistenceDecision.Outcome.WRITE);
+        assertThat(LaterAssessmentPersistenceDecision.evaluate("LEASED", null, commitment, expiry, now))
+                .isEqualTo(LaterAssessmentPersistenceDecision.Outcome.WRITE);
+        assertThat(LaterAssessmentPersistenceDecision.evaluate("LEASED", null, commitment, expiry, now))
+                .isEqualTo(LaterAssessmentPersistenceDecision.Outcome.WRITE);
+        assertThat(LaterAssessmentPersistenceDecision.evaluate("RETRYABLE", null, commitment, expiry, now))
+                .isEqualTo(LaterAssessmentPersistenceDecision.Outcome.WRITE);
         assertThat(LaterAssessmentPersistenceDecision.evaluate("COMMITTED", commitment, commitment, expiry, now))
                 .isEqualTo(LaterAssessmentPersistenceDecision.Outcome.REPLAY);
         assertThat(LaterAssessmentPersistenceDecision.evaluate("COMMITTED", commitment, "b".repeat(64), expiry, now))
@@ -70,6 +104,10 @@ class SourceOccurrenceCipherTest {
 
     static LaterRiskAssessment sufficientAssessment() {
         List<String> engineIds = FraudEngineIdentityContract.engineOrder();
+        List<String> categories = List.of("RULES_EVALUATION", "ML_EVALUATION",
+                AssessmentCategory.VELOCITY_RAPID_BURST.name(), AssessmentCategory.DEVICE_SWITCH_OBSERVED.name(),
+                AssessmentCategory.MERCHANT_RECENT_ACTIVITY_ABOVE_BASELINE.name(),
+                AssessmentCategory.GRAPH_SHARED_DEVICE_WITH_INDEPENDENT_PRIOR_FRAUD_CORROBORATION.name());
         List<LaterRiskAssessment.EngineOutcome> outcomes = new ArrayList<>();
         List<String> evidenceReferences = new ArrayList<>();
         for (int index = 0; index < engineIds.size(); index++) {
@@ -78,7 +116,7 @@ class SourceOccurrenceCipherTest {
             boolean baseline = index < 2;
             boolean preScoreEvidence = index < 3;
             outcomes.add(new LaterRiskAssessment.EngineOutcome(engineIds.get(index), LaterRiskAssessment.Outcome.EVALUATED,
-                    LaterRiskAssessment.UseReason.POLICY_CONTRIBUTION, "SUPPORTED_OBSERVATION", 1,
+                    LaterRiskAssessment.UseReason.POLICY_CONTRIBUTION, categories.get(index), 1,
                     preScoreEvidence ? CREATED_AT.minusSeconds(5) : CREATED_AT.plusSeconds(1),
                     preScoreEvidence ? CREATED_AT.minusSeconds(4) : CREATED_AT.plusSeconds(2),
                     baseline ? null : CREATED_AT.plusSeconds(3),

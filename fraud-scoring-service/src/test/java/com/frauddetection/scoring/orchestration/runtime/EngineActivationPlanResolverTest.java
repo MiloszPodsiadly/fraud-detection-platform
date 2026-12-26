@@ -8,11 +8,14 @@ import com.frauddetection.common.events.engine.FraudEngineIdentityContract.Execu
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract.InformationTimeBasis;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract.PermittedInfluence;
 import com.frauddetection.common.events.engine.FraudEngineType;
+import com.frauddetection.common.events.source.SourcePurpose;
+import com.frauddetection.common.events.source.SourceScope;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -23,7 +26,8 @@ class EngineActivationPlanResolverTest {
     private static final EngineActivationPlan.Scope SCOPE = new EngineActivationPlan.Scope(
             "institution-a", "source-a", "epoch-1", EngineActivationPlan.Environment.LOCAL_SIMULATION);
     private static final EngineActivationPlan.OccurrenceBinding OCCURRENCE = new EngineActivationPlan.OccurrenceBinding(
-            "scored-event-a", NOW.minusSeconds(30), "a".repeat(64), "event-a", "b".repeat(64), "c".repeat(64), "initial");
+            transactionSource(), "b".repeat(64), "c".repeat(64), "d".repeat(64),
+            "scored-event-a", NOW.minusSeconds(30), "a".repeat(64), "initial");
     private final EngineActivationPlanResolver resolver = new EngineActivationPlanResolver(
             new ActivationAuthorityVerifier(ActivationAuthorityTrust.Snapshot::empty));
 
@@ -116,8 +120,9 @@ class EngineActivationPlanResolverTest {
                 .hasMessage("ACTIVATION_ENGINE_PHASE_DATA_BASIS_INVALID");
 
         EngineActivationPlan.OccurrenceBinding rescore = new EngineActivationPlan.OccurrenceBinding(
-                OCCURRENCE.scoredEventId(), OCCURRENCE.scoredCreatedAt(), OCCURRENCE.scoredFingerprint(),
-                OCCURRENCE.sourceEventId(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.eventCommitment(),
+                OCCURRENCE.transactionSource(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.enrichedCommitment(),
+                OCCURRENCE.inputSnapshotCommitment(), OCCURRENCE.scoredEventId(), OCCURRENCE.scoredCreatedAt(),
+                OCCURRENCE.scoredFingerprint(),
                 "rescore:second-attempt");
         assertThatThrownBy(() -> plan(
                 device,
@@ -186,28 +191,82 @@ class EngineActivationPlanResolverTest {
                 EngineActivationPlanResolver.DenialReason.CURRENT_EXECUTION_BINDING_MISMATCH);
 
         EngineActivationPlan.OccurrenceBinding wrongOccurrence = new EngineActivationPlan.OccurrenceBinding(
-                "scored-event-b", OCCURRENCE.scoredCreatedAt(), OCCURRENCE.scoredFingerprint(),
-                OCCURRENCE.sourceEventId(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.eventCommitment(), "initial");
+                OCCURRENCE.transactionSource(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.enrichedCommitment(),
+                OCCURRENCE.inputSnapshotCommitment(), "scored-event-b", OCCURRENCE.scoredCreatedAt(),
+                OCCURRENCE.scoredFingerprint(), "initial");
         assertDenied(resolver.resolve(plan, observed(plan, plan.scope(), wrongOccurrence), null, null, NOW),
                 EngineActivationPlanResolver.DenialReason.CURRENT_EXECUTION_BINDING_MISMATCH);
 
         EngineActivationPlan.OccurrenceBinding wrongFingerprint = new EngineActivationPlan.OccurrenceBinding(
-                OCCURRENCE.scoredEventId(), OCCURRENCE.scoredCreatedAt(), "f".repeat(64),
-                OCCURRENCE.sourceEventId(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.eventCommitment(),
+                OCCURRENCE.transactionSource(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.enrichedCommitment(),
+                OCCURRENCE.inputSnapshotCommitment(), OCCURRENCE.scoredEventId(), OCCURRENCE.scoredCreatedAt(),
+                "f".repeat(64),
                 OCCURRENCE.runId());
         assertDenied(resolver.resolve(plan, observed(plan, plan.scope(), wrongFingerprint), null, null, NOW),
                 EngineActivationPlanResolver.DenialReason.CURRENT_EXECUTION_BINDING_MISMATCH);
     }
 
     @Test
+    void resolverRejectsTamperedTransactionCommitmentReceiptEnrichmentSnapshotAndRun() {
+        EngineActivationPlan plan = planFor(definition(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID));
+        List<EngineActivationPlan.OccurrenceBinding> tampered = List.of(
+                copyOccurrence(OCCURRENCE, OCCURRENCE.transactionSource(), "f".repeat(64),
+                        OCCURRENCE.enrichedCommitment(), OCCURRENCE.inputSnapshotCommitment(), OCCURRENCE.runId()),
+                copyOccurrence(OCCURRENCE, OCCURRENCE.transactionSource(), OCCURRENCE.sourceReceiptId(),
+                        "f".repeat(64), OCCURRENCE.inputSnapshotCommitment(), OCCURRENCE.runId()),
+                copyOccurrence(OCCURRENCE, OCCURRENCE.transactionSource(), OCCURRENCE.sourceReceiptId(),
+                        OCCURRENCE.enrichedCommitment(), "f".repeat(64), OCCURRENCE.runId()),
+                copyOccurrence(OCCURRENCE, new SourceScope(
+                        OCCURRENCE.transactionSource().issuer(), OCCURRENCE.transactionSource().institution(),
+                        OCCURRENCE.transactionSource().source(), OCCURRENCE.transactionSource().sourceEpoch(),
+                        OCCURRENCE.transactionSource().signingKeyVersion(), OCCURRENCE.transactionSource().sourceEventId(),
+                        OCCURRENCE.transactionSource().eventTime(), OCCURRENCE.transactionSource().purpose(),
+                        OCCURRENCE.transactionSource().audience(), "f".repeat(64)),
+                        OCCURRENCE.sourceReceiptId(), OCCURRENCE.enrichedCommitment(),
+                        OCCURRENCE.inputSnapshotCommitment(), OCCURRENCE.runId()),
+                copyOccurrence(OCCURRENCE, OCCURRENCE.transactionSource(), OCCURRENCE.sourceReceiptId(),
+                        OCCURRENCE.enrichedCommitment(), OCCURRENCE.inputSnapshotCommitment(), "rescore:second-attempt"));
+
+        for (EngineActivationPlan.OccurrenceBinding occurrence : tampered) {
+            assertDenied(resolver.resolve(plan, observed(plan, plan.scope(), occurrence), null, null, NOW),
+                    EngineActivationPlanResolver.DenialReason.CURRENT_EXECUTION_BINDING_MISMATCH);
+        }
+    }
+
+    @Test
+    void activationPlanRejectsTransactionSourcePurposeOrAudienceForAnotherTrustDomain() {
+        EngineActivationPlan plan = planFor(definition(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID));
+        SourceScope source = OCCURRENCE.transactionSource();
+        SourceScope wrongPurpose = new SourceScope(source.issuer(), source.institution(), source.source(), source.sourceEpoch(),
+                source.signingKeyVersion(), source.sourceEventId(), source.eventTime(),
+                "engine-activation-synthetic-source", "fraud-scoring-service", source.payloadCommitment());
+        SourceScope wrongAudience = new SourceScope(source.issuer(), source.institution(), source.source(), source.sourceEpoch(),
+                source.signingKeyVersion(), source.sourceEventId(), source.eventTime(), source.purpose(),
+                "fraud-scoring-service", source.payloadCommitment());
+
+        assertThatThrownBy(() -> copyPlan(plan, plan.executionPhase(), plan.informationTimeBasis(),
+                copyOccurrence(OCCURRENCE, wrongPurpose, OCCURRENCE.sourceReceiptId(),
+                        OCCURRENCE.enrichedCommitment(), OCCURRENCE.inputSnapshotCommitment(), OCCURRENCE.runId()),
+                plan.permittedInfluence(), plan.contributionMethod(), plan.policyEvidence(), plan.evidenceWindow()))
+                .hasMessage("ACTIVATION_TRANSACTION_SOURCE_BINDING_INVALID");
+        assertThatThrownBy(() -> copyPlan(plan, plan.executionPhase(), plan.informationTimeBasis(),
+                copyOccurrence(OCCURRENCE, wrongAudience, OCCURRENCE.sourceReceiptId(),
+                        OCCURRENCE.enrichedCommitment(), OCCURRENCE.inputSnapshotCommitment(), OCCURRENCE.runId()),
+                plan.permittedInfluence(), plan.contributionMethod(), plan.policyEvidence(), plan.evidenceWindow()))
+                .hasMessage("ACTIVATION_TRANSACTION_SOURCE_BINDING_INVALID");
+    }
+
+    @Test
     void occurrenceBindingRequiresExactScoredTimeFingerprintAndSourceHashes() {
         assertThatThrownBy(() -> new EngineActivationPlan.OccurrenceBinding(
-                OCCURRENCE.scoredEventId(), null, OCCURRENCE.scoredFingerprint(), OCCURRENCE.sourceEventId(),
-                OCCURRENCE.sourceReceiptId(), OCCURRENCE.eventCommitment(), OCCURRENCE.runId()))
+                OCCURRENCE.transactionSource(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.enrichedCommitment(),
+                OCCURRENCE.inputSnapshotCommitment(), OCCURRENCE.scoredEventId(), null,
+                OCCURRENCE.scoredFingerprint(), OCCURRENCE.runId()))
                 .hasMessage("ACTIVATION_SCORED_CREATED_AT_REQUIRED");
         assertThatThrownBy(() -> new EngineActivationPlan.OccurrenceBinding(
-                OCCURRENCE.scoredEventId(), OCCURRENCE.scoredCreatedAt(), "not-a-hash", OCCURRENCE.sourceEventId(),
-                OCCURRENCE.sourceReceiptId(), OCCURRENCE.eventCommitment(), OCCURRENCE.runId()))
+                OCCURRENCE.transactionSource(), OCCURRENCE.sourceReceiptId(), OCCURRENCE.enrichedCommitment(),
+                OCCURRENCE.inputSnapshotCommitment(), OCCURRENCE.scoredEventId(), OCCURRENCE.scoredCreatedAt(),
+                "not-a-hash", OCCURRENCE.runId()))
                 .hasMessage("ACTIVATION_SCORED_FINGERPRINT_INVALID");
     }
 
@@ -267,6 +326,26 @@ class EngineActivationPlanResolverTest {
 
     private static EngineDefinition definition(String engineId) {
         return FraudEngineIdentityContract.engineDefinitionFor(engineId).orElseThrow();
+    }
+
+    private static EngineActivationPlan.OccurrenceBinding copyOccurrence(
+            EngineActivationPlan.OccurrenceBinding source,
+            SourceScope transactionSource,
+            String receiptId,
+            String enrichedCommitment,
+            String inputSnapshotCommitment,
+            String runId
+    ) {
+        return new EngineActivationPlan.OccurrenceBinding(transactionSource, receiptId, enrichedCommitment,
+                inputSnapshotCommitment, source.scoredEventId(), source.scoredCreatedAt(),
+                source.scoredFingerprint(), runId);
+    }
+
+    private static SourceScope transactionSource() {
+        return new SourceScope("transaction-ingress", SCOPE.institution(), SCOPE.source(), SCOPE.sourceEpoch(),
+                "transaction-key-1", "event-a", NOW.minusSeconds(60),
+                SourcePurpose.LOCAL_SIMULATION_TRANSACTION_SOURCE_ATTESTATION,
+                SourcePurpose.TRANSACTION_INGRESS_AUDIENCE, "e".repeat(64));
     }
 
     private static EngineActivationPlan planFor(EngineDefinition definition) {

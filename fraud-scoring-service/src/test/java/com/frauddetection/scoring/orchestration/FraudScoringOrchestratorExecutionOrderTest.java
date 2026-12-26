@@ -1,7 +1,8 @@
 package com.frauddetection.scoring.orchestration;
 
 import com.frauddetection.common.events.engine.FraudEngineType;
-import com.frauddetection.common.events.engine.FraudEngineIdentityContract.ExecutionPhase;
+import com.frauddetection.common.events.engine.FraudEngineConfidence;
+import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.scoring.engine.FraudEngineDescriptor;
 import com.frauddetection.scoring.engine.FraudSignalEngine;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.frauddetection.scoring.orchestration.FraudScoringOrchestratorTestSupport.availableResult;
 import static com.frauddetection.scoring.orchestration.FraudScoringOrchestratorTestSupport.context;
@@ -49,17 +51,28 @@ class FraudScoringOrchestratorExecutionOrderTest {
     }
 
     @Test
-    void explicitPostPublicationPhaseRunsVelocityWithoutReinvokingBaselineEngines() {
+    void ordinaryOrchestratorApiCannotSelectPostPublicationPhase() {
+        AtomicInteger velocityCalls = new AtomicInteger();
+        FraudSignalEngine velocity = new FraudSignalEngine() {
+            @Override public FraudSignalEvaluation evaluate(com.frauddetection.scoring.context.ScoringContext ignored) {
+                velocityCalls.incrementAndGet();
+                return new FraudSignalEvaluation(FraudEngineStatus.AVAILABLE, 0.95d, RiskLevel.CRITICAL,
+                        FraudEngineConfidence.UNKNOWN, List.of(), List.of(), List.of(), null, null, null);
+            }
+            @Override public FraudEngineDescriptor descriptor() { return velocityDescriptor(); }
+        };
         FraudScoringOrchestrator orchestrator = new FraudScoringOrchestrator(new FraudSignalEngineRegistry(List.of(
-                velocityEngine(availableResult(velocityDescriptor(), 0.95d, RiskLevel.CRITICAL)),
+                velocity,
                 mlEngine(availableResult(mlDescriptor(), 0.72d, RiskLevel.MEDIUM)),
                 ruleEngine(availableResult(ruleDescriptor(), 0.42d, RiskLevel.LOW))
         )));
 
-        assertThat(engineIds(orchestrator.evaluate(context(), ExecutionPhase.PRE_SCORE)))
+        assertThat(engineIds(orchestrator.evaluate(context())))
                 .containsExactly("rules.primary", "ml.python.primary");
-        assertThat(engineIds(orchestrator.evaluate(context(), ExecutionPhase.POST_PUBLICATION)))
-                .containsExactly("velocity.primary");
+        assertThat(velocityCalls).hasValue(0);
+        assertThat(Arrays.stream(FraudScoringOrchestrator.class.getMethods())
+                .filter(method -> method.getName().equals("evaluate"))
+                .noneMatch(method -> method.getParameterCount() > 1)).isTrue();
     }
 
     @Test

@@ -15,6 +15,11 @@ public interface SourceLineageAccess {
         return SourceLineage.unavailable(SourceLineage.State.UNAVAILABLE);
     }
 
+    /** Recovers the exact encrypted ENRICHED input only after durable publication and current lineage verification. */
+    default SourceEnrichedPublication recoverEnrichedPublication(String receiptId, String enrichedCommitment) {
+        return SourceEnrichedPublication.unavailable(SourceLineage.State.UNAVAILABLE);
+    }
+
     /** Binds and durably stores the exact event before its Kafka publication. */
     default SourceEnrichedPublication prepareEnrichedPublication(TransactionRawEvent input, TransactionEnrichedEvent output) {
         return SourceEnrichedPublication.unavailable(SourceLineage.State.UNAVAILABLE);

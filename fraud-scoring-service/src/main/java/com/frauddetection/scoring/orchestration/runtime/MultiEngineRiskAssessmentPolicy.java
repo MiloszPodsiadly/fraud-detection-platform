@@ -1,6 +1,8 @@
 package com.frauddetection.scoring.orchestration.runtime;
 
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.events.engine.AssessmentCategory;
+import com.frauddetection.common.events.engine.CategoricalEvidenceSemantics;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.source.LaterRiskAssessment;
@@ -17,11 +19,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /** Deterministic ordinal interpreter; its private input is issued only after current authority verification. */
 final class MultiEngineRiskAssessmentPolicy {
@@ -252,7 +252,8 @@ final class MultiEngineRiskAssessmentPolicy {
             validateSupplemental(
                     baseline, policyId, policyRevision, cutoffAt, assessedAt,
                     outcome.engineId(), plan, contributionPolicy, capability, signal);
-            if (!supportedCategoricalMapping(outcome.engineId(), contributionPolicy.categoricalMapping())) {
+            if (!CategoricalEvidenceSemantics.validMapping(
+                    outcome.engineId(), contributionPolicy.categoricalMapping())) {
                 throw new IllegalArgumentException("ASSESSMENT_CATEGORY_NOT_AUTHORIZED_BY_POLICY");
             }
             Integer mappedOrdinal = contributionPolicy.categoricalMapping().get(signal.category().name());
@@ -347,42 +348,21 @@ final class MultiEngineRiskAssessmentPolicy {
                 || !isReference(signal.correlationGroupReference())) {
             throw new IllegalArgumentException("ASSESSMENT_SUPPLEMENTAL_BINDING_INVALID");
         }
-        SourceScope source = capability.sourceScope();
-        if (source == null
-                || !source.equals(baseline.source())
+        SourceScope transactionSource = plan.occurrence().transactionSource();
+        if (capability.qualityEvidenceSource() == null
+                || !transactionSource.equals(baseline.source())
+                || !plan.occurrence().sourceReceiptId().equals(baseline.receiptId())
+                || !plan.occurrence().enrichedCommitment().equals(baseline.enrichedCommitment())
+                || !plan.occurrence().inputSnapshotCommitment().equals(baseline.inputSnapshotCommitment())
                 || !plan.occurrence().scoredEventId().equals(baseline.scoredEventId())
                 || !plan.occurrence().scoredCreatedAt().equals(baseline.scoredCreatedAt())
                 || !plan.occurrence().scoredFingerprint().equals(baseline.scoredFingerprint())
-                || !plan.occurrence().sourceEventId().equals(source.sourceEventId())
                 || !plan.occurrence().runId().equals(baseline.runId())
-                || !plan.occurrence().sourceReceiptId().equals(baseline.receiptId())
-                || !plan.occurrence().eventCommitment().equals(source.payloadCommitment())
-                || !signal.sourceIssuer().equals(source.issuer())
-                || !signal.sourceEventId().equals(source.sourceEventId())
-                || !signal.sourceCommitment().equals(source.payloadCommitment())) {
+                || !signal.sourceIssuer().equals(transactionSource.issuer())
+                || !signal.sourceEventId().equals(transactionSource.sourceEventId())
+                || !signal.sourceCommitment().equals(transactionSource.payloadCommitment())) {
             throw new IllegalArgumentException("ASSESSMENT_SUPPLEMENTAL_SOURCE_BINDING_INVALID");
         }
-    }
-
-    private static boolean supportedCategoricalMapping(String engineId, Map<String, Integer> mapping) {
-        if (mapping.size() < 2 || mapping.size() > 16) {
-            return false;
-        }
-        Set<Integer> ordinals = new HashSet<>();
-        Set<String> supportedCategories = new HashSet<>();
-        for (AssessmentCategory category : AssessmentCategory.values()) {
-            if (category.engineId().equals(engineId)) {
-                supportedCategories.add(category.name());
-            }
-        }
-        for (Map.Entry<String, Integer> entry : mapping.entrySet()) {
-            if (!supportedCategories.contains(entry.getKey()) || entry.getValue() == null
-                    || entry.getValue() < 0 || entry.getValue() > 4) {
-                return false;
-            }
-            ordinals.add(entry.getValue());
-        }
-        return ordinals.size() > 1;
     }
 
     private static boolean canRefineGraphCorrelationGroup(EngineInput engine, int previousOrdinal) {
@@ -483,24 +463,6 @@ final class MultiEngineRiskAssessmentPolicy {
         CONFLICT,
         DUPLICATE_EVIDENCE,
         CORRELATED_NO_ADDITIONAL_EFFECT
-    }
-
-    enum AssessmentCategory {
-        VELOCITY_RAPID_BURST(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID),
-        VELOCITY_HIGH_RATE(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID),
-        DEVICE_SWITCH_OBSERVED(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID),
-        DEVICE_NOVELTY_SEEN_IN_WINDOW(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID),
-        MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
-        MERCHANT_FIRST_OBSERVED_IN_WINDOW(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
-        MERCHANT_RECENT_ACTIVITY_ABOVE_BASELINE(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
-        MERCHANT_RECENT_ACTIVITY_NOT_ABOVE_BASELINE(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID),
-        GRAPH_SHARED_DEVICE_ASSOCIATION_OBSERVED(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID),
-        GRAPH_SHARED_DEVICE_WITH_INDEPENDENT_PRIOR_FRAUD_CORROBORATION(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID);
-
-        private final String engineId;
-
-        AssessmentCategory(String engineId) { this.engineId = engineId; }
-        String engineId() { return engineId; }
     }
 
     record EvidenceSignal(

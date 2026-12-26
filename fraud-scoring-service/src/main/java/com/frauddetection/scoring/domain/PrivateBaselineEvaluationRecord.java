@@ -1,6 +1,7 @@
 package com.frauddetection.scoring.domain;
 
 import com.frauddetection.common.events.contract.TransactionScoredEvent;
+import com.frauddetection.common.events.features.FraudFeatureContract;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineType;
 import com.frauddetection.common.events.enums.RiskLevel;
@@ -10,10 +11,14 @@ import com.frauddetection.common.events.source.SourceLineage;
 import com.frauddetection.common.events.source.SourceOccurrenceRunId;
 import com.frauddetection.common.events.source.SourceScoredOccurrence;
 import com.frauddetection.common.events.source.SourceScope;
+import com.frauddetection.scoring.features.FeatureSnapshotValue;
+import com.frauddetection.scoring.features.FeatureSnapshotValueStatus;
 import com.frauddetection.scoring.config.ScoringMode;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** Encrypted scoring-owned capture of actual baseline outputs for one exact initial occurrence. */
@@ -27,6 +32,7 @@ public record PrivateBaselineEvaluationRecord(
         Instant scoredCreatedAt,
         String scoredFingerprint,
         String inputSnapshotCommitment,
+        VelocityInputSnapshot velocityInputSnapshot,
         Instant inputAvailableAt,
         Instant capturedAt,
         ScoringMode scoringMode,
@@ -34,11 +40,13 @@ public record PrivateBaselineEvaluationRecord(
         BaselineOutput selectedBaseline,
         List<EngineEvaluation> engineEvaluations
 ) {
-    public static final int CURRENT_SCHEMA_VERSION = 1;
+    public static final int CURRENT_SCHEMA_VERSION = 2;
     public static final int MAX_PAYLOAD_BYTES = 131_072;
 
     public PrivateBaselineEvaluationRecord {
-        if (schemaVersion != CURRENT_SCHEMA_VERSION || !SourceOccurrenceRunId.isInitial(runId)
+        if ((schemaVersion != 1 && schemaVersion != CURRENT_SCHEMA_VERSION)
+                || (schemaVersion == CURRENT_SCHEMA_VERSION) != (velocityInputSnapshot != null)
+                || !SourceOccurrenceRunId.isInitial(runId)
                 || !hash(receiptId) || !hash(enrichedCommitment) || source == null
                 || !reference(scoredEventId) || scoredCreatedAt == null || !hash(scoredFingerprint)
                 || !hash(inputSnapshotCommitment) || inputAvailableAt == null || capturedAt == null
@@ -80,9 +88,70 @@ public record PrivateBaselineEvaluationRecord(
         }
         return new PrivateBaselineEvaluationRecord(CURRENT_SCHEMA_VERSION, runId, sourceLineage.receiptId(),
                 sourceLineage.eventCommitment(), sourceLineage.source(), event.eventId(), event.createdAt(),
-                SourceScoredOccurrence.fingerprint(event), inputSnapshotCommitment, inputAvailableAt, capturedAt, mode,
+                SourceScoredOccurrence.fingerprint(event), inputSnapshotCommitment,
+                VelocityInputSnapshot.capture(event.featureSnapshot()), inputAvailableAt, capturedAt, mode,
                 selectedEngineId, selectedBaseline, engineEvaluations);
     }
+
+    /** Minimal immutable pre-score values needed by the later Velocity diagnostic. */
+    public record VelocityInputSnapshot(
+            VelocityField<Integer> recentTransactionCount,
+            VelocityField<String> recentTransactionCountWindow,
+            VelocityField<BigDecimal> recentAmountSumPln,
+            VelocityField<Double> transactionVelocityPerMinute
+    ) {
+        public VelocityInputSnapshot {
+            Objects.requireNonNull(recentTransactionCount, "VELOCITY_COUNT_SNAPSHOT_REQUIRED");
+            Objects.requireNonNull(recentTransactionCountWindow, "VELOCITY_WINDOW_SNAPSHOT_REQUIRED");
+            Objects.requireNonNull(recentAmountSumPln, "VELOCITY_AMOUNT_SNAPSHOT_REQUIRED");
+            Objects.requireNonNull(transactionVelocityPerMinute, "VELOCITY_RATE_SNAPSHOT_REQUIRED");
+        }
+
+        public static VelocityInputSnapshot capture(Map<String, Object> featureSnapshot) {
+            Objects.requireNonNull(featureSnapshot, "VELOCITY_FEATURE_SNAPSHOT_REQUIRED");
+            return new VelocityInputSnapshot(
+                    VelocityField.capture(featureSnapshot, FraudFeatureContract.RECENT_TRANSACTION_COUNT, Integer.class),
+                    VelocityField.capture(featureSnapshot, FraudFeatureContract.RECENT_TRANSACTION_COUNT_WINDOW, String.class),
+                    VelocityField.capture(featureSnapshot, FraudFeatureContract.RECENT_AMOUNT_SUM_PLN, BigDecimal.class),
+                    VelocityField.capture(featureSnapshot, FraudFeatureContract.TRANSACTION_VELOCITY_PER_MINUTE, Double.class));
+        }
+
+        public boolean matches(Map<String, Object> featureSnapshot) {
+            try { return equals(capture(featureSnapshot)); }
+            catch (RuntimeException invalid) { return false; }
+        }
+    }
+
+    public record VelocityField<T>(VelocityFieldStatus status, T value, String actualType) {
+        public VelocityField {
+            Objects.requireNonNull(status, "VELOCITY_FIELD_STATUS_REQUIRED");
+            if (status == VelocityFieldStatus.PRESENT && (value == null || actualType != null)
+                    || status == VelocityFieldStatus.MISSING && (value != null || actualType != null)
+                    || status == VelocityFieldStatus.INVALID_TYPE && (value != null || actualType == null
+                        || !actualType.matches("[A-Za-z0-9_$.-]{1,64}"))) {
+                throw new IllegalArgumentException("VELOCITY_FIELD_SNAPSHOT_INVALID");
+            }
+        }
+
+        private static <T> VelocityField<T> capture(Map<String, Object> features, String key, Class<T> expectedType) {
+            if (!features.containsKey(key)) { return new VelocityField<>(VelocityFieldStatus.MISSING, null, null); }
+            Object value = features.get(key);
+            return value != null && value.getClass() == expectedType
+                    ? new VelocityField<>(VelocityFieldStatus.PRESENT, expectedType.cast(value), null)
+                    : new VelocityField<>(VelocityFieldStatus.INVALID_TYPE, null,
+                        value == null ? "null" : value.getClass().getSimpleName());
+        }
+
+        public FeatureSnapshotValue<T> asFeatureValue(String key) {
+            return switch (status) {
+                case PRESENT -> FeatureSnapshotValue.present(key, value);
+                case MISSING -> FeatureSnapshotValue.missing(key);
+                case INVALID_TYPE -> new FeatureSnapshotValue<>(key, FeatureSnapshotValueStatus.INVALID_TYPE, null, actualType);
+            };
+        }
+    }
+
+    public enum VelocityFieldStatus { PRESENT, MISSING, INVALID_TYPE }
 
     private static boolean knownBaselineEngine(String engineId) {
         return FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID.equals(engineId)

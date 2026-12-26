@@ -112,7 +112,8 @@ for (const file of changedFiles) {
         && !isRuntimeClientFactoryImport(normalized, sourceLine)) {
       violations.push(`${normalized}: workspace/runtime/container code must not import default API wrappers.`);
     }
-    if (!isAllowedRawFetchFile(normalized)
+    if (normalized.startsWith("analyst-console-ui/src/")
+        && !isAllowedRawFetchFile(normalized)
         && !isReviewedSecurityInfrastructureFile(normalized)
         && /\bfetch\s*\(/.test(sourceLine)) {
       violations.push(`${normalized}: raw fetch is only allowed inside API/auth layers.`);

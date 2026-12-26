@@ -1,6 +1,7 @@
 package com.frauddetection.common.events.source;
 
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
+import com.frauddetection.common.events.engine.AssessmentCategory;
 import com.frauddetection.common.events.enums.RiskLevel;
 import org.junit.jupiter.api.Test;
 
@@ -108,6 +109,23 @@ class LaterRiskAssessmentJsonTest {
         assertThat(LaterRiskAssessmentJson.decode(LaterRiskAssessmentJson.encode(assessment))).isEqualTo(assessment);
     }
 
+    @Test
+    void rejectsPositiveFloorForNeutralGraphAssociationInDurableRecord() {
+        LaterRiskAssessment complete = sufficient();
+        List<LaterRiskAssessment.EngineOutcome> invalid = new ArrayList<>(complete.engineOutcomes());
+        LaterRiskAssessment.EngineOutcome graph = invalid.get(5);
+        invalid.set(5, new LaterRiskAssessment.EngineOutcome(graph.engineId(), graph.outcome(),
+                LaterRiskAssessment.UseReason.POLICY_CONTRIBUTION,
+                AssessmentCategory.GRAPH_SHARED_DEVICE_ASSOCIATION_OBSERVED.name(), 1,
+                graph.evidenceAvailableAt(), graph.evidenceObservedAt(), graph.authorityVerifiedAt(),
+                graph.evaluationStartedAt(), graph.evaluatedAt(), graph.engineIdentityDigest(),
+                graph.riskBefore(), graph.riskAfter(), graph.changedAssessment(), graph.evidenceReference(),
+                graph.correlationGroupDigest()));
+
+        assertThatThrownBy(() -> copyWith(complete, complete.status(), complete.riskLevel(), invalid,
+                complete.eligibleEvidenceReferences())).hasMessage("LATER_RISK_ASSESSMENT_INVALID");
+    }
+
     private static LaterRiskAssessment sufficient() {
         List<LaterRiskAssessment.EngineOutcome> outcomes = new ArrayList<>();
         List<String> references = new ArrayList<>();
@@ -116,8 +134,15 @@ class LaterRiskAssessmentJsonTest {
             String reference = String.format("%064x", index + 1);
             references.add(reference);
             boolean baseline = index < 2;
+            String classification = switch (index) {
+                case 0, 1 -> "LOW";
+                case 2 -> AssessmentCategory.VELOCITY_RAPID_BURST.name();
+                case 3 -> AssessmentCategory.DEVICE_SWITCH_OBSERVED.name();
+                case 4 -> AssessmentCategory.MERCHANT_RECENT_ACTIVITY_ABOVE_BASELINE.name();
+                default -> AssessmentCategory.GRAPH_SHARED_DEVICE_WITH_INDEPENDENT_PRIOR_FRAUD_CORROBORATION.name();
+            };
             outcomes.add(new LaterRiskAssessment.EngineOutcome(engineIds.get(index), LaterRiskAssessment.Outcome.EVALUATED,
-                    LaterRiskAssessment.UseReason.POLICY_CONTRIBUTION, "SUPPORTED_OBSERVATION", 1,
+                    LaterRiskAssessment.UseReason.POLICY_CONTRIBUTION, classification, 1,
                     CREATED_AT.plusSeconds(1), CREATED_AT.plusSeconds(2), baseline ? null : CREATED_AT.plusSeconds(7),
                     CREATED_AT.plusSeconds(baseline ? 3 : 8), CREATED_AT.plusSeconds(baseline ? 4 : 9),
                     String.format("%064x", index + 20), index == 0 ? null : RiskLevel.LOW, RiskLevel.LOW,

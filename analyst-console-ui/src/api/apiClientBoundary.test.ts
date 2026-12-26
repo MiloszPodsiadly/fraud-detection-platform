@@ -272,6 +272,27 @@ describe("api client boundary", () => {
     expect(failure).toContain("workspace runtime ownership is frontend-only; backend production code/resources must not change.");
   });
 
+  it("keeps browser raw fetch blocked while excluding the local Node simulator from the browser transport rule", () => {
+    const fixtureDirectory = mkdtempSync(join(process.cwd(), "src/workspace/runtime-ownership-fetch-fixture-"));
+    const fixtureFile = join(fixtureDirectory, "unexpected-fetch.ts");
+    const changedFile = relative(join(process.cwd(), ".."), fixtureFile).replaceAll("\\", "/");
+    writeFileSync(fixtureFile, "export const load = () => fetch('/api/v1/alerts');\n");
+    try {
+      const failure = captureScopeFailure({
+        WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_BASE: "refs/heads/does-not-exist-runtime-ownership",
+        WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES: changedFile
+      }, "runtimeOwnership");
+      expect(failure).toContain(`${changedFile}: raw fetch is only allowed inside API/auth layers.`);
+    } finally {
+      rmSync(fixtureDirectory, { recursive: true, force: true });
+    }
+
+    expect(() => runScopeGuard({
+      WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_BASE: "refs/heads/does-not-exist-runtime-ownership",
+      WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_CHANGED_FILES: "scripts/run-local-signed-source-simulation.mjs"
+    }, "runtimeOwnership")).not.toThrow();
+  });
+
   it("resolves legacy JSX paths to their migrated TSX runtime sources", () => {
     expect(() => runScopeGuard({
       WORKSPACE_RUNTIME_OWNERSHIP_SCOPE_BASE: "refs/heads/does-not-exist-runtime-ownership",

@@ -17,8 +17,8 @@ import java.nio.charset.StandardCharsets;
 
 /** Strict bounded JSON codec shared by the handoff sender and receiver. */
 public final class PostPublicationOwnerHandoffJson {
-    public static final int MAX_REQUEST_BYTES = 4_096;
-    public static final int MAX_RESPONSE_BYTES = 1_024;
+    public static final int MAX_REQUEST_BYTES = 8_192;
+    public static final int MAX_RESPONSE_BYTES = 4_096;
     private static final JsonFactory FACTORY = JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .streamReadConstraints(StreamReadConstraints.builder()
@@ -80,13 +80,14 @@ public final class PostPublicationOwnerHandoffJson {
                 if (parser.currentToken() != JsonToken.PROPERTY_NAME) { continue; }
                 String name = parser.currentName();
                 boolean required = switch (name) {
-                    case "sourceEventTime", "scoredCreatedAt", "deadline" -> true;
+                    case "sourceEventTime", "scoredCreatedAt", "deadline", "windowStart", "windowEnd",
+                            "cutoffAt", "inputAvailableAt", "readAt" -> true;
                     default -> false;
                 };
                 boolean nullable = response && ("verifiedAt".equals(name) || "validUntil".equals(name));
                 if (required) {
                     if (parser.nextToken() != JsonToken.VALUE_STRING) { throw invalid(); }
-                } else if (nullable) {
+                } else if (nullable || response && "validUntil".equals(name)) {
                     JsonToken value = parser.nextToken();
                     if (value != JsonToken.VALUE_STRING && value != JsonToken.VALUE_NULL) { throw invalid(); }
                 }

@@ -27,6 +27,8 @@ public final class SourceOccurrencePublisher {
     private final MongoSourceOccurrenceStore store;
     private final TransactionScoredEventPublisher kafka;
     private final PostPublicationOwnerHandoffClient ownerHandoffClient;
+    private final PostPublicationOwnerReadRequestProvider ownerReadRequests;
+    private final LaterRiskAssessmentWorker laterRiskAssessmentWorker;
     private final Clock clock;
     public SourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher kafka) {
         this(store, kafka, null);
@@ -37,9 +39,22 @@ public final class SourceOccurrencePublisher {
     }
     public SourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher kafka,
                                      PostPublicationOwnerHandoffClient ownerHandoffClient, Clock clock) {
+        this(store, kafka, ownerHandoffClient, clock, (authorization, occurrence, event, deadline) -> java.util.List.of());
+    }
+    public SourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher kafka,
+                                     PostPublicationOwnerHandoffClient ownerHandoffClient, Clock clock,
+                                     PostPublicationOwnerReadRequestProvider ownerReadRequests) {
+        this(store, kafka, ownerHandoffClient, clock, ownerReadRequests, null);
+    }
+    public SourceOccurrencePublisher(MongoSourceOccurrenceStore store, TransactionScoredEventPublisher kafka,
+                                     PostPublicationOwnerHandoffClient ownerHandoffClient, Clock clock,
+                                     PostPublicationOwnerReadRequestProvider ownerReadRequests,
+                                     LaterRiskAssessmentWorker laterRiskAssessmentWorker) {
         this.store = Objects.requireNonNull(store); this.kafka = Objects.requireNonNull(kafka);
         this.ownerHandoffClient = ownerHandoffClient;
         this.clock = Objects.requireNonNull(clock);
+        this.ownerReadRequests = Objects.requireNonNull(ownerReadRequests);
+        this.laterRiskAssessmentWorker = laterRiskAssessmentWorker;
     }
     public TransactionScoredEvent publish(TransactionEnrichedEvent input, String runId, Supplier<TransactionScoredEvent> compute) {
         return publish(input, runId, compute, () -> null);
@@ -104,6 +119,7 @@ public final class SourceOccurrencePublisher {
             recoverPending(25);
             store.expirePostPublicationHandoffs(25);
             dispatchPostPublicationHandoffs(25);
+            if (laterRiskAssessmentWorker != null) { laterRiskAssessmentWorker.recoverPending(25); }
             store.compactExpired(25);
         }
         catch (RuntimeException unavailable) { log.warn("Source scored recovery unavailable."); }
@@ -115,8 +131,9 @@ public final class SourceOccurrencePublisher {
             var claim = store.claimPostPublicationHandoff(id);
             if (claim == null) { continue; }
             try {
+                var readRequests = ownerReadRequests.requests(claim.authorization(), claim.reference(), claim.event(), claim.deadline());
                 var request = PostPublicationOwnerHandoffRequest.from(claim.authorization(), claim.reference(),
-                        claim.event(), claim.deadline());
+                        claim.event(), readRequests, claim.deadline());
                 var response = ownerHandoffClient.submit(request);
                 Instant receivedAt = clock.instant();
                 if (response == null || !request.digest().equals(response.requestDigest())) {
@@ -125,16 +142,12 @@ public final class SourceOccurrencePublisher {
                 }
                 switch (response.status()) {
                     case VERIFIED -> {
-                        if (response.envelope().kind() != PostPublicationOwnerHandoffResponse.ResultKind.HANDOFF_STATUS
-                                || response.verifiedAt().isAfter(receivedAt)
-                                || !receivedAt.isBefore(response.validUntil()) || !receivedAt.isBefore(claim.deadline())
-                                || response.verifiedAt().isAfter(claim.deadline())
-                                || response.validUntil().isAfter(claim.deadline())
-                                || !response.validUntil().isAfter(response.verifiedAt())) {
+                        if (!validOwnerResponse(request, response, receivedAt, claim.deadline())) {
                             store.denyPostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), true);
+                        } else if (response.envelope().kind() == PostPublicationOwnerHandoffResponse.ResultKind.HANDOFF_STATUS) {
+                            store.authorizePostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), request, response);
                         } else {
-                            store.completePostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), request.digest(),
-                                    response.verifiedAt(), response.validUntil());
+                            store.completePostPublicationHandoff(claim.occurrenceId(), claim.leaseId(), request, response);
                         }
                     }
                     case PENDING -> store.retryPostPublicationHandoff(
@@ -150,5 +163,31 @@ public final class SourceOccurrencePublisher {
             }
         }
     }
+
+    private static boolean validOwnerResponse(
+            PostPublicationOwnerHandoffRequest request,
+            PostPublicationOwnerHandoffResponse response,
+            Instant receivedAt,
+            Instant deadline
+    ) {
+        if (response.verifiedAt() == null || response.validUntil() == null
+                || response.verifiedAt().isAfter(receivedAt) || !receivedAt.isBefore(response.validUntil())
+                || !receivedAt.isBefore(deadline) || response.verifiedAt().isAfter(deadline)
+                || response.validUntil().isAfter(deadline) || !response.validUntil().isAfter(response.verifiedAt())) {
+            return false;
+        }
+        if (response.envelope().kind() == PostPublicationOwnerHandoffResponse.ResultKind.HANDOFF_STATUS) {
+            return request.readRequests().isEmpty();
+        }
+        if (response.envelope().kind() != PostPublicationOwnerHandoffResponse.ResultKind.ENGINE_RESULT
+                || request.readRequests().isEmpty()
+                || response.envelope().engineResults().size() != request.readRequests().size()) { return false; }
+        return request.readRequests().stream().allMatch(expected -> response.envelope().engineResults().stream()
+                .filter(result -> result.matches(expected)).count() == 1)
+                && response.envelope().engineResults().stream().allMatch(result -> !result.readAt().isAfter(receivedAt)
+                    && !result.validUntil().isAfter(response.validUntil())
+                    && receivedAt.isBefore(result.validUntil()));
+    }
+
     private static IllegalStateException unresolved() { return new IllegalStateException("SOURCE_SCORED_PUBLICATION_UNRESOLVED"); }
 }

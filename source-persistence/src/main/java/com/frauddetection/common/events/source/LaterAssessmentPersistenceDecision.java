@@ -13,7 +13,8 @@ final class LaterAssessmentPersistenceDecision {
         if (expiresAt == null || now == null || !expiresAt.isAfter(now) || "EXPIRED".equals(currentState)) {
             return Outcome.EXPIRED;
         }
-        if (currentState == null && currentCommitment == null) { return Outcome.WRITE; }
+        if (currentCommitment == null && (currentState == null || "PENDING".equals(currentState)
+                || "RETRYABLE".equals(currentState) || "LEASED".equals(currentState))) { return Outcome.WRITE; }
         if ("COMMITTED".equals(currentState) && currentCommitment != null
                 && currentCommitment.equals(candidateCommitment)) { return Outcome.REPLAY; }
         return Outcome.CONFLICT;

@@ -191,6 +191,24 @@ public final class MongoSourceLineage implements SourceLineageAccess {
         return transaction(session -> recoverEnriched(session, receiptId, commitment));
     }
 
+    /** Private owner-side lookup of the exact persisted event used by post-publication diagnostic readers. */
+    @Override public SourceEnrichedPublication recoverEnrichedPublication(String receiptId, String commitment) {
+        if (stage != Stage.ENRICHER || enrichedPublicationCipher == null || !hash(receiptId) || !hash(commitment)) {
+            return SourceEnrichedPublication.unavailable(UNVERIFIED);
+        }
+        return transaction(session -> {
+            List<Document> rows = database.getCollection(ENRICHED_PUBLICATIONS)
+                    .find(session, and(eq("receiptId", receiptId), eq("enrichedCommitment", commitment)))
+                    .limit(2).into(new ArrayList<>());
+            if (rows.isEmpty()) { return SourceEnrichedPublication.unavailable(UNAVAILABLE); }
+            if (rows.size() != 1) { return SourceEnrichedPublication.unavailable(CONFLICT); }
+            SourceEnrichedPublication publication = readStoredEnrichedPublication(session, rows.getFirst());
+            return publication.authority().state() == VERIFIED && publication.published() && publication.historyApplied()
+                    ? publication : SourceEnrichedPublication.unavailable(publication.authority().state() == VERIFIED
+                    ? UNAVAILABLE : publication.authority().state());
+        }, SourceEnrichedPublication.unavailable(UNAVAILABLE));
+    }
+
     public SourceLineage recoverEnriched(String receiptId, String commitment, Duration remainingBudget) {
         if (!validBudget(remainingBudget)) { return absent(UNAVAILABLE); }
         MongoOperationBudget budget = MongoOperationBudget.starting(remainingBudget);

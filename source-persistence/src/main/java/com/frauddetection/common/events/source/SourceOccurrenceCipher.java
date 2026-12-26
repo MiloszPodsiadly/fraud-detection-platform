@@ -19,6 +19,7 @@ public final class SourceOccurrenceCipher {
     static final int MAX_BYTES = 262_144;
     static final int MAX_BASELINE_BYTES = 131_072;
     static final int MAX_LATER_ASSESSMENT_BYTES = LaterRiskAssessmentJson.MAX_SERIALIZED_BYTES;
+    static final int MAX_OWNER_EVIDENCE_BYTES = PostPublicationOwnerHandoffJson.MAX_RESPONSE_BYTES;
     private final String active;
     private final Map<String, SecretKeySpec> keys;
     private final SecureRandom random = new SecureRandom();
@@ -48,6 +49,22 @@ public final class SourceOccurrenceCipher {
         Binary payload = row.get("ciphertext", Binary.class);
         if (payload == null || payload.length() < 17 || payload.length() > MAX_BYTES + 16) { throw invalid(); }
         return crypt(Cipher.DECRYPT_MODE, row, payload.getData());
+    }
+
+    void encryptEnrichedInput(Document row, byte[] plaintext) {
+        if (plaintext == null || plaintext.length == 0 || plaintext.length > MAX_BYTES) { throw invalid(); }
+        byte[] nonce = new byte[12]; random.nextBytes(nonce);
+        row.append("inputKeyId", active).append("inputNonce", new Binary(nonce))
+                .append("inputCommitment", commitment(plaintext));
+        row.append("inputCiphertext", new Binary(cryptEnrichedInput(Cipher.ENCRYPT_MODE, row, plaintext)));
+    }
+
+    byte[] decryptEnrichedInput(Document row) {
+        Binary payload = row.get("inputCiphertext", Binary.class);
+        if (payload == null || payload.length() < 17 || payload.length() > MAX_BYTES + 16) { throw invalid(); }
+        byte[] plaintext = cryptEnrichedInput(Cipher.DECRYPT_MODE, row, payload.getData());
+        if (!commitment(plaintext).equals(row.getString("inputCommitment"))) { throw invalid(); }
+        return plaintext;
     }
 
     void encryptBaseline(Document row, byte[] plaintext) {
@@ -82,6 +99,58 @@ public final class SourceOccurrenceCipher {
         byte[] plaintext = cryptLaterAssessment(Cipher.DECRYPT_MODE, row, payload.getData());
         if (!commitment(plaintext).equals(row.getString("laterAssessmentCommitment"))) { throw invalid(); }
         return plaintext;
+    }
+
+    void encryptPostPublicationEvidence(Document row, byte[] plaintext) {
+        if (plaintext == null || plaintext.length == 0 || plaintext.length > MAX_OWNER_EVIDENCE_BYTES) { throw invalid(); }
+        byte[] nonce = new byte[12]; random.nextBytes(nonce);
+        row.append("postPublicationEvidenceKeyId", active).append("postPublicationEvidenceNonce", new Binary(nonce));
+        row.append("postPublicationEvidenceCiphertext",
+                new Binary(cryptPostPublicationEvidence(Cipher.ENCRYPT_MODE, row, plaintext)));
+    }
+
+    byte[] decryptPostPublicationEvidence(Document row) {
+        Binary payload = row.get("postPublicationEvidenceCiphertext", Binary.class);
+        if (payload == null || payload.length() < 17 || payload.length() > MAX_OWNER_EVIDENCE_BYTES + 16) { throw invalid(); }
+        return cryptPostPublicationEvidence(Cipher.DECRYPT_MODE, row, payload.getData());
+    }
+
+    private byte[] cryptEnrichedInput(int mode, Document row, byte[] input) {
+        try {
+            var key = keys.get(row.getString("inputKeyId"));
+            Binary nonce = row.get("inputNonce", Binary.class);
+            if (key == null || nonce == null || nonce.length() != 12 || row.getString("inputCommitment") == null) {
+                throw invalid();
+            }
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(mode, key, new GCMParameterSpec(128, nonce.getData()));
+            cipher.updateAAD(SourceReceiptIdentity.digest("source-scored-enriched-input/v1", row.getString("_id"),
+                    row.getString("receiptId"), row.getString("enrichedCommitment"), row.getString("runId"),
+                    row.getString("eventId"), row.getString("eventCreatedAt"), row.getString("fingerprint"),
+                    row.getDate("createdAt").toInstant().toString(), row.getDate("expiresAt").toInstant().toString(),
+                    row.getString("inputCommitment"), row.getString("inputKeyId")).getBytes(StandardCharsets.US_ASCII));
+            return cipher.doFinal(input);
+        } catch (Exception unavailable) { throw invalid(); }
+    }
+
+    private byte[] cryptPostPublicationEvidence(int mode, Document row, byte[] input) {
+        try {
+            var key = keys.get(row.getString("postPublicationEvidenceKeyId"));
+            Binary nonce = row.get("postPublicationEvidenceNonce", Binary.class);
+            if (key == null || nonce == null || nonce.length() != 12
+                    || row.getString("postPublicationRequestDigest") == null
+                    || row.getString("postPublicationEvidenceDigest") == null) { throw invalid(); }
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(mode, key, new GCMParameterSpec(128, nonce.getData()));
+            cipher.updateAAD(SourceReceiptIdentity.digest("source-scored-postpublication-evidence/v1", row.getString("_id"),
+                    row.getString("receiptId"), row.getString("enrichedCommitment"), row.getString("runId"),
+                    row.getString("eventId"), row.getString("eventCreatedAt"), row.getString("fingerprint"),
+                    row.getString("postPublicationRequestDigest"), row.getString("postPublicationEvidenceDigest"),
+                    row.getDate("postPublicationVerifiedAt").toInstant().toString(),
+                    row.getDate("postPublicationValidUntil").toInstant().toString(),
+                    row.getString("postPublicationEvidenceKeyId")).getBytes(StandardCharsets.US_ASCII));
+            return cipher.doFinal(input);
+        } catch (Exception unavailable) { throw invalid(); }
     }
     private byte[] crypt(int mode, Document row, byte[] input) {
         try {

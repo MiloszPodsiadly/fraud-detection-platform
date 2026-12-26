@@ -65,6 +65,8 @@ public final class PrivateBaselineEvaluationRecordCodec {
                     || !record.scoredEventId().equals(event.eventId()) || !record.scoredCreatedAt().equals(event.createdAt())
                     || !record.scoredFingerprint().equals(SourceScoredOccurrence.fingerprint(event))
                     || !record.inputSnapshotCommitment().equals(featureSnapshotCommitment(input))
+                    || record.schemaVersion() == PrivateBaselineEvaluationRecord.CURRENT_SCHEMA_VERSION
+                        && !record.velocityInputSnapshot().matches(input.featureSnapshot())
                     || !Objects.equals(input.featureSnapshot(), event.featureSnapshot())
                     || !record.selectedBaseline().matches(event)) {
                 throw invalid();
