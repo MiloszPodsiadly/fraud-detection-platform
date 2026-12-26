@@ -5,6 +5,8 @@ import com.frauddetection.common.events.engine.FraudEngineEvidenceType;
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
+import com.frauddetection.common.events.contract.TransactionEnrichedEvent;
+import com.frauddetection.common.events.contract.TransactionScoredEvent;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.features.FraudFeatureContract;
 import com.frauddetection.common.events.features.FraudFeatureThresholdContract;
@@ -12,7 +14,13 @@ import com.frauddetection.common.events.features.VelocityFeatureContract;
 import com.frauddetection.common.testsupport.fixture.TransactionFixtures;
 import com.frauddetection.scoring.config.ScoringMode;
 import com.frauddetection.scoring.context.ScoringContext;
+import com.frauddetection.scoring.domain.FraudScoreResult;
+import com.frauddetection.scoring.domain.OccurrenceScoringResultReuse;
+import com.frauddetection.scoring.domain.PrivateBaselineEvaluationRecord;
+import com.frauddetection.scoring.domain.PrivateBaselineEvaluationRecordCodec;
 import com.frauddetection.scoring.features.FeatureSnapshotReaderFactory;
+import com.frauddetection.common.events.source.SourceLineage;
+import com.frauddetection.common.events.source.SourceScope;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -20,9 +28,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class VelocitySignalEngineTest {
     private static final Instant RECEIVED_AT = Instant.parse("2026-05-30T10:00:00Z");
@@ -200,6 +212,31 @@ class VelocitySignalEngineTest {
     }
 
     @Test
+    void postPublicationEvaluationReusesTheSealedPreScoreSnapshotAndKeepsItsTimeBasis() {
+        Map<String, Object> snapshot = producerSnapshot(5, "25000.00");
+        snapshot.put(FraudFeatureContract.RAPID_TRANSFER_TRANSACTION_IDS, "txn-secret");
+        PrivateBaselineEvaluationRecord baseline = baseline(snapshot);
+        Instant acknowledgedAt = baseline.scoredCreatedAt().plusSeconds(2);
+        Instant startedAt = acknowledgedAt.plusSeconds(1);
+        Instant evaluatedAt = startedAt.plusSeconds(2);
+
+        var result = engine.evaluatePostPublicationSnapshot(baseline, acknowledgedAt, startedAt, evaluatedAt);
+
+        assertThat(result.cutoffAt()).isEqualTo(baseline.scoredCreatedAt());
+        assertThat(result.inputAvailableAt()).isEqualTo(baseline.inputAvailableAt());
+        assertThat(result.publicationAcknowledgedAt()).isEqualTo(acknowledgedAt);
+        assertThat(result.evaluationStartedAt()).isEqualTo(startedAt);
+        assertThat(result.evaluatedAt()).isEqualTo(evaluatedAt);
+        assertThat(result.status()).isEqualTo(VelocitySignalEngine.PostPublicationSnapshotStatus.AVAILABLE);
+        assertThat(result.category()).isEqualTo(VelocitySignalEngine.PostPublicationSnapshotCategory.RAPID_BURST_AND_HIGH_RATE);
+        assertThat(result.reasonCodes()).containsExactly("RAPID_PLN_20K_BURST", "TRANSACTION_VELOCITY");
+        assertThat(result.toString()).doesNotContain("txn-secret", "0.95");
+        assertThatThrownBy(() -> engine.evaluatePostPublicationSnapshot(baseline,
+                baseline.scoredCreatedAt().minusMillis(1), startedAt, evaluatedAt))
+                .hasMessage("VELOCITY_POSTPUBLICATION_SNAPSHOT_BINDING_INVALID");
+    }
+
+    @Test
     void authoritativeThresholdsAndWindowComeFromSharedFeatureContract() {
         assertThat(VelocityFeatureContract.CANONICAL_RECENT_TRANSACTION_COUNT_WINDOW_TEXT).isEqualTo("PT1M");
         assertThat(FraudFeatureThresholdContract.RAPID_TRANSFER_MIN_COUNT).isEqualTo(2);
@@ -237,6 +274,43 @@ class VelocitySignalEngineTest {
         snapshot.put(FraudFeatureContract.TRANSACTION_VELOCITY_PER_MINUTE, velocityPerMinute);
         snapshot.put(FraudFeatureContract.RAPID_TRANSFER_TRANSACTION_IDS, "txn-secret");
         return snapshot;
+    }
+
+    private PrivateBaselineEvaluationRecord baseline(Map<String, Object> featureSnapshot) {
+        TransactionEnrichedEvent template = TransactionFixtures.enrichedTransaction().build();
+        TransactionEnrichedEvent input = new TransactionEnrichedEvent(template.eventId(), template.transactionId(),
+                template.correlationId(), template.customerId(), template.accountId(), template.createdAt(),
+                template.transactionTimestamp(), template.transactionAmount(), template.merchantInfo(), template.deviceInfo(),
+                template.locationInfo(), template.customerContext(), featureSnapshot);
+        TransactionScoredEvent scored = TransactionFixtures.scoredTransaction()
+                .withFeatureSnapshot(featureSnapshot).build();
+        Instant capturedAt = scored.createdAt().minusMillis(1);
+        Instant inputAvailableAt = scored.createdAt().minusSeconds(10);
+        String inputCommitment = PrivateBaselineEvaluationRecordCodec.featureSnapshotCommitment(input);
+        FraudScoreResult result = new FraudScoreResult(scored.fraudScore(), scored.riskLevel(), scored.scoringStrategy(),
+                scored.modelName(), scored.modelVersion(), null, scored.inferenceTimestamp(), scored.reasonCodes(),
+                Map.of(), scored.featureSnapshot(), Map.of(), scored.alertRecommended(), scored.scoringEvidence(), null);
+        PrivateBaselineEvaluationRecord.BaselineOutput output = new PrivateBaselineEvaluationRecord.BaselineOutput(
+                result.fraudScore(), result.riskLevel(), result.scoringStrategy(), result.modelName(), result.modelVersion(),
+                result.featureContractVersion(), result.modelArtifactSha256(), result.inferenceTimestamp(), result.reasonCodes(),
+                result.alertRecommended(), result.scoringEvidence());
+        var rules = new PrivateBaselineEvaluationRecord.EngineEvaluation("rules.primary", FraudEngineType.RULES,
+                ScoringMode.RULE_BASED, OccurrenceScoringResultReuse.Purpose.RULES_PRIMARY, "rules-v1", inputCommitment,
+                PrivateBaselineEvaluationRecord.EvaluationStatus.EVALUATED, capturedAt.minusSeconds(2),
+                capturedAt.minusSeconds(1), output);
+        var ml = new PrivateBaselineEvaluationRecord.EngineEvaluation("ml.python.primary", FraudEngineType.ML_MODEL,
+                ScoringMode.RULE_BASED, null, null, inputCommitment,
+                PrivateBaselineEvaluationRecord.EvaluationStatus.NOT_EXECUTED, null, null, null);
+        SourceLineage authorization = mock(SourceLineage.class);
+        SourceScope source = new SourceScope("issuer", "institution", "source", "epoch", "key-1", "source-event",
+                scored.transactionTimestamp(), "TRANSACTION_SOURCE_ATTESTATION", "transaction-ingest", "a".repeat(64));
+        when(authorization.state()).thenReturn(SourceLineage.State.VERIFIED);
+        when(authorization.receiptId()).thenReturn("b".repeat(64));
+        when(authorization.eventCommitment()).thenReturn("c".repeat(64));
+        when(authorization.source()).thenReturn(source);
+        return PrivateBaselineEvaluationRecord.capture("initial", authorization, scored, inputCommitment,
+                inputAvailableAt, capturedAt, ScoringMode.RULE_BASED,
+                "ML".equals(scored.scoringStrategy()) ? "ml.python.primary" : "rules.primary", output, List.of(rules, ml));
     }
 
     private String flatten(Object value) {

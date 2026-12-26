@@ -16,10 +16,13 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CompositeFraudScoringEngineTest {
     private static final String FEATURE_CONTRACT_VERSION = "2026-05-30.feature-contract.v1";
@@ -202,15 +205,90 @@ class CompositeFraudScoringEngineTest {
                 null
         );
 
-        var rulesPrimary = engine(ScoringMode.RULE_BASED, availableMl).score(request);
-        var mlPrimary = engine(ScoringMode.ML, availableMl).score(request);
-        var shadowMode = engine(ScoringMode.SHADOW, availableMl).score(request);
+        var rulesPrimary = engine(ScoringMode.RULE_BASED, availableMl).score(
+                FraudScoringRequest.from(request.event(), request.sourceLineage(), request.runId())
+        );
+        var mlPrimary = engine(ScoringMode.ML, availableMl).score(
+                FraudScoringRequest.from(request.event(), request.sourceLineage(), request.runId())
+        );
+        var shadowMode = engine(ScoringMode.SHADOW, availableMl).score(
+                FraudScoringRequest.from(request.event(), request.sourceLineage(), request.runId())
+        );
 
         assertThat(rulesPrimary.featureSnapshot()).containsExactlyInAnyOrderEntriesOf(request.featureSnapshot());
         assertThat(mlPrimary.featureSnapshot()).containsExactlyInAnyOrderEntriesOf(request.featureSnapshot());
         assertThat(shadowMode.featureSnapshot()).containsExactlyInAnyOrderEntriesOf(request.featureSnapshot());
         assertThat(rulesPrimary.featureSnapshot().get(FraudFeatureContract.RAPID_TRANSFER_TRANSACTION_IDS))
                 .isEqualTo(List.of("rapid-txn-1", "rapid-txn-2"));
+    }
+
+    @Test
+    void deeplyFreezesResultDetailsFeatureSnapshotAndExplanationMetadata() {
+        List<Object> mutableDetailValues = new ArrayList<>(List.of("private-detail"));
+        Map<String, Object> mutableDetail = new HashMap<>();
+        mutableDetail.put("signals", mutableDetailValues);
+        Map<String, Object> mutableDetails = new HashMap<>();
+        mutableDetails.put("nested", mutableDetail);
+
+        List<Object> mutableFeatureValues = new ArrayList<>(List.of("private-feature"));
+        Map<String, Object> mutableFeature = new HashMap<>();
+        mutableFeature.put("signals", mutableFeatureValues);
+        Map<String, Object> mutableFeatureSnapshot = new HashMap<>();
+        mutableFeatureSnapshot.put("nested", mutableFeature);
+
+        List<Object> mutableExplanationValues = new ArrayList<>(List.of("private-explanation"));
+        Map<String, Object> mutableExplanation = new HashMap<>();
+        mutableExplanation.put("signals", mutableExplanationValues);
+        Map<String, Object> mutableExplanationMetadata = new HashMap<>();
+        mutableExplanationMetadata.put("nested", mutableExplanation);
+
+        var result = new com.frauddetection.scoring.domain.FraudScoreResult(
+                0.21d,
+                RiskLevel.LOW,
+                "RULE_BASED",
+                "rule-based-engine",
+                "2.0.0",
+                null,
+                Instant.parse("2026-06-01T10:00:00Z"),
+                List.of("BASELINE"),
+                mutableDetails,
+                mutableFeatureSnapshot,
+                mutableExplanationMetadata,
+                false,
+                List.of(),
+                null
+        );
+
+        mutableDetailValues.add("late-detail");
+        mutableDetail.put("late", true);
+        mutableDetails.put("late", true);
+        mutableFeatureValues.add("late-feature");
+        mutableFeature.put("late", true);
+        mutableFeatureSnapshot.put("late", true);
+        mutableExplanationValues.add("late-explanation");
+        mutableExplanation.put("late", true);
+        mutableExplanationMetadata.put("late", true);
+
+        Map<?, ?> frozenDetail = (Map<?, ?>) result.scoreDetails().get("nested");
+        List<?> frozenDetailValues = (List<?>) frozenDetail.get("signals");
+        Map<?, ?> frozenFeature = (Map<?, ?>) result.featureSnapshot().get("nested");
+        List<?> frozenFeatureValues = (List<?>) frozenFeature.get("signals");
+        Map<?, ?> frozenExplanation = (Map<?, ?>) result.explanationMetadata().get("nested");
+        List<?> frozenExplanationValues = (List<?>) frozenExplanation.get("signals");
+
+        assertThat(frozenDetailValues).isEqualTo(List.of("private-detail"));
+        assertThat(frozenFeatureValues).isEqualTo(List.of("private-feature"));
+        assertThat(frozenExplanationValues).isEqualTo(List.of("private-explanation"));
+        assertThat(result.scoreDetails()).doesNotContainKey("late");
+        assertThat(result.featureSnapshot()).doesNotContainKey("late");
+        assertThat(result.explanationMetadata()).doesNotContainKey("late");
+        assertThatThrownBy(frozenDetail::clear).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(frozenDetailValues::clear).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(frozenFeature::clear).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(frozenFeatureValues::clear).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(frozenExplanation::clear).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(frozenExplanationValues::clear).isInstanceOf(UnsupportedOperationException.class);
+        assertThat(result.toString()).doesNotContain("private-detail", "private-feature", "private-explanation");
     }
 
     private CompositeFraudScoringEngine engine(ScoringMode mode) {

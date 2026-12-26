@@ -38,10 +38,11 @@ final class MerchantRiskSignalEngine implements FraudSignalEngine, AutoCloseable
         deadline = null;
     }
 
-    /** Disconnected component seam. Only test sources currently implement independent occurrence/profile authorization. */
-    MerchantRiskSignalEngine(MerchantProfileAccess access, Duration recentWindow, Duration baselineWindow, Duration deadline) {
+    /** Explicitly configured scoped policy; the access boundary still must independently authorize every read. */
+    MerchantRiskSignalEngine(MerchantProfileAccess access, Duration recentWindow, Duration baselineWindow,
+                             int minimumBaselineSupport, Duration deadline) {
         this.access = Objects.requireNonNull(access, "MERCHANT_PROFILE_ACCESS_REQUIRED");
-        this.policy = new MerchantRiskSignalPolicy(recentWindow, baselineWindow, access);
+        this.policy = new MerchantRiskSignalPolicy(recentWindow, baselineWindow, minimumBaselineSupport, access);
         this.deadline = new FraudEngineExecutionPolicy(ENGINE_ID, deadline, false).deadline();
         this.executor = new BoundedFraudEngineExecutor(1, 1);
     }
@@ -92,12 +93,15 @@ final class MerchantRiskSignalEngine implements FraudSignalEngine, AutoCloseable
     private static FraudEngineEvidence evidence(MerchantRiskSignalPolicy.SignalOutcome signal) {
         String title = switch (signal.signal()) {
             case MERCHANT_FRAUD_RATE -> "Merchant fraud rate";
-            case MERCHANT_ACTIVITY_SPIKE -> "Merchant activity spike";
+            case MERCHANT_ACTIVITY_SPIKE -> "Merchant activity comparison";
             case MERCHANT_CATEGORY_CONTEXT -> "Merchant category context";
             case MERCHANT_POPULATION_CONCENTRATION -> "Merchant population concentration";
             case MERCHANT_FIRST_OBSERVED_IN_WINDOW -> "Merchant first observation in window";
         };
         String description = switch (signal.reason()) {
+            case MERCHANT_ACTIVITY_ABOVE_BASELINE -> "Complete equal-duration history shows more prior activity in the recent window than in the adjacent baseline window.";
+            case MERCHANT_ACTIVITY_NOT_ABOVE_BASELINE -> "Complete equal-duration history does not show more prior activity in the recent window than in the adjacent baseline window.";
+            case MERCHANT_ACTIVITY_SUPPORT_BELOW_MINIMUM -> "The configured baseline minimum support was not met.";
             case MERCHANT_FIRST_OBSERVED_IN_WINDOW -> "No earlier matching activity exists in the complete prior window for this institution and source.";
             case MERCHANT_PREVIOUSLY_OBSERVED_IN_WINDOW -> "Earlier matching activity exists in the complete prior window for this institution and source.";
             case MERCHANT_FRAUD_RATE_LABELS_UNSUPPORTED -> "Mature authoritative labels and covered population are unavailable.";

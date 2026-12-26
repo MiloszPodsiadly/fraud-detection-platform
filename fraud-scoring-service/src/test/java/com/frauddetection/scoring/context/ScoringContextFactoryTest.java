@@ -1,9 +1,13 @@
 package com.frauddetection.scoring.context;
 
 import com.frauddetection.common.events.contract.TransactionEnrichedEvent;
+import com.frauddetection.common.events.features.FraudFeatureContract;
+import com.frauddetection.common.events.features.FeatureSnapshotWireValueNormalizer;
+import com.frauddetection.common.events.source.SourceLineage;
 import com.frauddetection.common.testsupport.fixture.TransactionFixtures;
 import com.frauddetection.scoring.config.ScoringMode;
 import com.frauddetection.scoring.domain.FraudScoringRequest;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.RecordComponent;
@@ -112,24 +116,98 @@ class ScoringContextFactoryTest {
     }
 
     @Test
-    void documentsTopLevelCopyOnly() {
+    void deeplyFreezesNestedValuesAndSharesTheCanonicalNormalizedSnapshot() {
         TransactionEnrichedEvent event = TransactionFixtures.enrichedTransaction().build();
-        List<String> nestedSignals = new ArrayList<>(List.of("velocity"));
+        List<Object> nestedSignals = new ArrayList<>();
+        nestedSignals.add("velocity");
+        nestedSignals.add(null);
+        Map<String, Object> nested = new HashMap<>();
+        nested.put("signals", nestedSignals);
         Map<String, Object> snapshot = new HashMap<>();
-        snapshot.put("signals", nestedSignals);
+        snapshot.put("diagnostics", nested);
 
+        FraudScoringRequest request = new FraudScoringRequest(event, snapshot);
         ScoringContext context = factory.from(
-                new FraudScoringRequest(event, snapshot),
+                request,
                 ScoringMode.RULE_BASED,
                 receivedAt
         );
         snapshot.put("lateAddition", "ignored");
         nestedSignals.add("new-signal");
+        nested.put("lateNestedAddition", true);
 
+        Map<?, ?> frozenNested = (Map<?, ?>) context.featureSnapshot().get("diagnostics");
+        List<?> frozenSignals = (List<?>) frozenNested.get("signals");
         assertThat(context.featureSnapshot()).doesNotContainKey("lateAddition");
+        assertThat(frozenNested.containsKey("lateNestedAddition")).isFalse();
+        assertThat(frozenSignals).isEqualTo(Arrays.asList("velocity", null));
+        assertThat(context.featureSnapshot()).isSameAs(request.featureSnapshot());
         assertThatThrownBy(() -> context.featureSnapshot().put("score", 1))
                 .isInstanceOf(UnsupportedOperationException.class);
-        assertThat(context.featureSnapshot().get("signals")).isSameAs(nestedSignals);
-        assertThat(nestedSignals).contains("new-signal");
+        assertThatThrownBy(frozenNested::clear)
+                .isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(frozenSignals::clear)
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void equivalentRecognizedIntegerWireFormsShareTheSameCanonicalSnapshot() {
+        TransactionEnrichedEvent event = TransactionFixtures.enrichedTransaction().build();
+        FraudScoringRequest byteValue = new FraudScoringRequest(
+                event,
+                Map.of(FraudFeatureContract.RECENT_TRANSACTION_COUNT, (byte) 4)
+        );
+        FraudScoringRequest longValue = new FraudScoringRequest(
+                event,
+                Map.of(FraudFeatureContract.RECENT_TRANSACTION_COUNT, 4L)
+        );
+
+        assertThat(byteValue.featureSnapshot()).isEqualTo(longValue.featureSnapshot());
+        assertThat(byteValue.featureSnapshot().get(FraudFeatureContract.RECENT_TRANSACTION_COUNT))
+                .isInstanceOf(Integer.class)
+                .isEqualTo(4);
+        ScoringContext context = factory.from(byteValue, ScoringMode.RULE_BASED, receivedAt);
+        assertThat(context.featureSnapshot()).isSameAs(byteValue.featureSnapshot());
+    }
+
+    @Test
+    void rejectsUnsupportedMutableNestedSnapshotValues() {
+        TransactionEnrichedEvent event = TransactionFixtures.enrichedTransaction().build();
+        java.util.concurrent.atomic.AtomicInteger mutableNumber = new java.util.concurrent.atomic.AtomicInteger(4);
+
+        assertThatThrownBy(() -> new FraudScoringRequest(event, Map.of("unregistered", mutableNumber)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("unsupported mutable");
+    }
+
+    @Test
+    void jsonSnapshotPreservesNestedNullAndRejectsTopLevelNull() throws Exception {
+        JsonMapper mapper = JsonMapper.builder().build();
+        Map<String, Object> snapshot = FeatureSnapshotWireValueNormalizer.normalizeJsonObject(
+                mapper.readTree("{\"diagnostics\":{\"signals\":[\"velocity\",null]}}")
+        );
+        Map<?, ?> diagnostics = (Map<?, ?>) snapshot.get("diagnostics");
+        List<?> signals = (List<?>) diagnostics.get("signals");
+
+        assertThat(signals).isEqualTo(Arrays.asList("velocity", null));
+
+        var topLevelNull = mapper.readTree("{\"velocity\":null}");
+        assertThatThrownBy(() -> FeatureSnapshotWireValueNormalizer.normalizeJsonObject(topLevelNull))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("null values");
+    }
+
+    @Test
+    void requestSerializationAndToStringDoNotExposeOccurrencePrivateState() throws Exception {
+        TransactionEnrichedEvent event = TransactionFixtures.enrichedTransaction().build();
+        FraudScoringRequest request = FraudScoringRequest.from(
+                event,
+                SourceLineage.unavailable(SourceLineage.State.UNVERIFIED),
+                "rescore:private-run"
+        );
+        String json = JsonMapper.builder().findAndAddModules().build().writeValueAsString(request);
+
+        assertThat(json).doesNotContain("runId", "rescore:private-run", "occurrenceResults", "sourceLineage");
+        assertThat(request.toString()).doesNotContain("rescore:private-run", "sourceLineage", "featureSnapshot");
     }
 }

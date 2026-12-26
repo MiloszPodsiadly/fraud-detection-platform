@@ -20,11 +20,13 @@ import com.frauddetection.scoring.orchestration.runtime.BoundedFraudEngineExecut
 import com.frauddetection.scoring.orchestration.runtime.FraudScoringOrchestratorExecutionPolicy;
 import com.frauddetection.scoring.orchestration.runtime.FraudScoringOrchestratorMetrics;
 import com.frauddetection.scoring.orchestration.runtime.MicrometerFraudScoringOrchestratorMetrics;
+import com.frauddetection.scoring.orchestration.runtime.NoOpFraudScoringOrchestratorMetrics;
 import com.frauddetection.scoring.orchestration.runtime.MonotonicTicker;
 import com.frauddetection.scoring.service.MlFraudScoringEngine;
 import com.frauddetection.scoring.service.RuleBasedFraudScoringEngine;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -37,7 +39,6 @@ import java.util.List;
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties({
         EngineIntelligenceEmissionProperties.class,
-        VelocityEngineProperties.class,
         DeviceRiskEngineProperties.class,
         MerchantRiskEngineProperties.class
 })
@@ -70,17 +71,14 @@ public class EngineIntelligenceRuntimeConfig {
 
     @Bean
     public EngineIntelligenceRuntimeConfigurationValidator engineIntelligenceRuntimeConfigurationValidator(
-            EngineIntelligenceEmissionProperties emissionProperties,
-            VelocityEngineProperties velocityEngineProperties,
             DeviceRiskEngineProperties deviceRiskEngineProperties
     ) {
-        return new EngineIntelligenceRuntimeConfigurationValidator(
-                emissionProperties, velocityEngineProperties, deviceRiskEngineProperties);
+        return new EngineIntelligenceRuntimeConfigurationValidator(deviceRiskEngineProperties);
     }
 
     @Configuration(proxyBeanMethods = false)
-    @ConditionalOnProperty(name = EngineIntelligenceEmissionProperties.PROPERTY_NAME, havingValue = "true")
-    static class EnabledDiagnosticRuntimeConfig {
+    @ConditionalOnBean({RuleBasedFraudScoringEngine.class, MlFraudScoringEngine.class})
+    static class SharedScoringRuntimeConfig {
 
         @Bean
         ScoringContextFactory scoringContextFactory() {
@@ -106,7 +104,6 @@ public class EngineIntelligenceRuntimeConfig {
         }
 
         @Bean
-        @ConditionalOnProperty(name = "fraud.scoring.engines.velocity.enabled", havingValue = "true")
         VelocitySignalEngine velocitySignalEngine(FeatureSnapshotReaderFactory featureSnapshotReaderFactory) {
             return new VelocitySignalEngine(featureSnapshotReaderFactory);
         }
@@ -115,13 +112,10 @@ public class EngineIntelligenceRuntimeConfig {
         FraudSignalEngineRegistry fraudSignalEngineRegistry(
                 RuleBasedSignalEngine ruleBasedSignalEngine,
                 PythonMlSignalEngine pythonMlSignalEngine,
-                ObjectProvider<VelocitySignalEngine> velocitySignalEngine
+                VelocitySignalEngine velocitySignalEngine
         ) {
-            VelocitySignalEngine velocity = velocitySignalEngine.getIfAvailable();
-            if (velocity == null) {
-                return new FraudSignalEngineRegistry(List.of(ruleBasedSignalEngine, pythonMlSignalEngine));
-            }
-            return new FraudSignalEngineRegistry(List.of(ruleBasedSignalEngine, pythonMlSignalEngine, velocity));
+            return new FraudSignalEngineRegistry(List.of(
+                    ruleBasedSignalEngine, pythonMlSignalEngine, velocitySignalEngine));
         }
 
         @Bean(destroyMethod = "close")
@@ -154,8 +148,11 @@ public class EngineIntelligenceRuntimeConfig {
         }
 
         @Bean
-        FraudScoringOrchestratorMetrics fraudScoringOrchestratorMetrics(MeterRegistry meterRegistry) {
-            return new MicrometerFraudScoringOrchestratorMetrics(meterRegistry);
+        FraudScoringOrchestratorMetrics fraudScoringOrchestratorMetrics(ObjectProvider<MeterRegistry> meterRegistry) {
+            MeterRegistry registry = meterRegistry.getIfAvailable();
+            return registry == null
+                    ? new NoOpFraudScoringOrchestratorMetrics()
+                    : new MicrometerFraudScoringOrchestratorMetrics(registry);
         }
 
         @Bean
@@ -168,6 +165,11 @@ public class EngineIntelligenceRuntimeConfig {
             return MonotonicTicker.system();
         }
 
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnProperty(name = EngineIntelligenceEmissionProperties.PROPERTY_NAME, havingValue = "true")
+    static class EnabledDiagnosticRuntimeConfig {
         @Bean
         FraudEngineAggregationService fraudEngineAggregationService() {
             return new FraudEngineAggregationService(FraudEngineAggregationPolicy.defaultInternalPolicy());

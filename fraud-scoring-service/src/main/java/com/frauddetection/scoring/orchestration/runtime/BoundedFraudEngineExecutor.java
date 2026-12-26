@@ -16,8 +16,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class BoundedFraudEngineExecutor implements AutoCloseable {
-    private static final int DEFAULT_MAX_POOL_SIZE = 2;
-    private static final int DEFAULT_QUEUE_CAPACITY = 2;
+    static final int DEFAULT_MAX_POOL_SIZE = 2;
+    static final int DEFAULT_QUEUE_CAPACITY = 2;
     private static final long IDLE_THREAD_TIMEOUT_SECONDS = 1L;
 
     private final ExecutorService executorService;
@@ -52,6 +52,13 @@ public final class BoundedFraudEngineExecutor implements AutoCloseable {
 
     public <T> ExecutionResult<T> execute(Callable<T> task, Duration deadline) {
         Objects.requireNonNull(task, "task is required");
+        Objects.requireNonNull(deadline, "deadline is required");
+        if (deadline.isNegative()) {
+            throw new IllegalArgumentException("deadline must not be negative");
+        }
+        if (deadline.isZero()) {
+            return ExecutionResult.timedOut();
+        }
         FraudEngineExecutionPolicy.validateDeadline(deadline);
         Future<T> future;
         try {

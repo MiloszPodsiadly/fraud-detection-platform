@@ -1,8 +1,10 @@
 package com.frauddetection.common.events.source;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreType;
 import com.frauddetection.common.events.contract.TransactionEnrichedEvent;
 
 /** Private durable publication state; it is never added to the public event contract. */
+@JsonIgnoreType
 public record SourceEnrichedPublication(SourceLineage authority, TransactionEnrichedEvent event,
                                        boolean published, boolean historyApplied) {
     public SourceEnrichedPublication {

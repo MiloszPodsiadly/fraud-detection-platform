@@ -14,6 +14,7 @@ final class GraphRiskDiagnosticPolicy {
         }
         return switch (read.status()) {
             case VERIFIED_POSITIVE -> Diagnostic.observed(read.witnesses().getFirst());
+            case VERIFIED_CORROBORATED_RISK_PATTERN -> Diagnostic.corroborated(read.witnesses().getFirst());
             case PENDING -> new Diagnostic(State.PENDING, ReasonCode.GRAPH_OWNER_EVIDENCE_PENDING,
                     Optional.empty(), Optional.empty());
             case UNAVAILABLE -> unavailable(switch (read.reason()) {
@@ -35,16 +36,17 @@ final class GraphRiskDiagnosticPolicy {
         return new Diagnostic(State.UNAVAILABLE, reason, Optional.empty(), Optional.empty());
     }
 
-    enum State { OBSERVED, PENDING, UNAVAILABLE, DENIED, CONFLICT, TRUNCATED_UNVERIFIED }
+    enum State { OBSERVED, CORROBORATED_RISK_PATTERN, PENDING, UNAVAILABLE, DENIED, CONFLICT, TRUNCATED_UNVERIFIED }
 
-    enum Predicate { GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED }
+    enum Predicate { GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED, GRAPH_SHARED_DEVICE_WITH_PRIOR_CONFIRMED_FRAUD }
 
-    enum RiskInference { NOT_CALIBRATED }
+    enum RiskInference { NOT_CALIBRATED, CATEGORICAL_POLICY_ELIGIBLE }
 
     enum OriginalScoringKnowledge { NOT_ESTABLISHED }
 
     enum ReasonCode {
         GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED("An earlier owner-verified occurrence shares the scoped Device pseudonym; the read is retrospective, not a scoring-time claim."),
+        GRAPH_SHARED_DEVICE_WITH_PRIOR_CONFIRMED_FRAUD("A scoped shared-device witness is linked to an independently admitted mature fraud outcome for that earlier occurrence."),
         GRAPH_OWNER_EVIDENCE_PENDING("Authorized Graph evidence is pending."),
         GRAPH_PROVIDER_NOT_CONFIGURED("No Graph evidence provider is configured."),
         GRAPH_AUTHORITY_UNAVAILABLE("Authorized Graph evidence is currently unavailable."),
@@ -70,9 +72,11 @@ final class GraphRiskDiagnosticPolicy {
             Objects.requireNonNull(reasonCode, "GRAPH_DIAGNOSTIC_REASON_REQUIRED");
             predicate = Objects.requireNonNull(predicate, "GRAPH_DIAGNOSTIC_PREDICATE_REQUIRED");
             witness = Objects.requireNonNull(witness, "GRAPH_DIAGNOSTIC_WITNESS_REQUIRED");
-            boolean observed = state == State.OBSERVED;
-            if (observed != predicate.isPresent() || observed != witness.isPresent()
-                    || observed != (reasonCode == ReasonCode.GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED)
+            boolean positive = state == State.OBSERVED || state == State.CORROBORATED_RISK_PATTERN;
+            boolean corroborated = state == State.CORROBORATED_RISK_PATTERN;
+            if (positive != predicate.isPresent() || positive != witness.isPresent()
+                    || (state == State.OBSERVED) != (reasonCode == ReasonCode.GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED)
+                    || corroborated != (reasonCode == ReasonCode.GRAPH_SHARED_DEVICE_WITH_PRIOR_CONFIRMED_FRAUD)
                     || !reasonMatchesState(state, reasonCode)) {
                 throw new IllegalArgumentException("GRAPH_DIAGNOSTIC_INCONSISTENT");
             }
@@ -81,6 +85,7 @@ final class GraphRiskDiagnosticPolicy {
         private static boolean reasonMatchesState(State state, ReasonCode reason) {
             return switch (state) {
                 case OBSERVED -> reason == ReasonCode.GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED;
+                case CORROBORATED_RISK_PATTERN -> reason == ReasonCode.GRAPH_SHARED_DEVICE_WITH_PRIOR_CONFIRMED_FRAUD;
                 case PENDING -> reason == ReasonCode.GRAPH_OWNER_EVIDENCE_PENDING;
                 case UNAVAILABLE -> reason == ReasonCode.GRAPH_PROVIDER_NOT_CONFIGURED
                         || reason == ReasonCode.GRAPH_AUTHORITY_UNAVAILABLE
@@ -93,7 +98,10 @@ final class GraphRiskDiagnosticPolicy {
         }
 
         String explanation() { return reasonCode.explanation(); }
-        RiskInference riskInference() { return RiskInference.NOT_CALIBRATED; }
+        RiskInference riskInference() {
+            return state == State.CORROBORATED_RISK_PATTERN
+                    ? RiskInference.CATEGORICAL_POLICY_ELIGIBLE : RiskInference.NOT_CALIBRATED;
+        }
         OriginalScoringKnowledge originalScoringKnowledge() { return OriginalScoringKnowledge.NOT_ESTABLISHED; }
 
         @Override public String toString() {
@@ -104,6 +112,11 @@ final class GraphRiskDiagnosticPolicy {
         static Diagnostic observed(GraphRiskEvidenceRead.WitnessDescription witness) {
             return new Diagnostic(State.OBSERVED, ReasonCode.GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED,
                     Optional.of(Predicate.GRAPH_SHARED_DEVICE_OCCURRENCES_OBSERVED), Optional.of(witness));
+        }
+
+        static Diagnostic corroborated(GraphRiskEvidenceRead.WitnessDescription witness) {
+            return new Diagnostic(State.CORROBORATED_RISK_PATTERN, ReasonCode.GRAPH_SHARED_DEVICE_WITH_PRIOR_CONFIRMED_FRAUD,
+                    Optional.of(Predicate.GRAPH_SHARED_DEVICE_WITH_PRIOR_CONFIRMED_FRAUD), Optional.of(witness));
         }
     }
 }

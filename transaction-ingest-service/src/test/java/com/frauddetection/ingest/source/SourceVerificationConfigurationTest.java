@@ -2,6 +2,7 @@ package com.frauddetection.ingest.source;
 
 import com.frauddetection.common.events.source.SourceVerificationProperties;
 import com.frauddetection.common.events.source.SourceSignatureVerifier;
+import com.frauddetection.common.events.source.SourcePurpose;
 
 
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,26 @@ class SourceVerificationConfigurationTest {
                     new SourceSignatureVerifier.Context(PURPOSE, AUDIENCE)))
                     .isEqualTo(SourceSignatureVerifier.Denied.PROOF_ABSENT);
         });
+    }
+
+    @Test void localSimulationPurposeRequiresAnExplicitLocalTrustDomain() throws Exception {
+        var standard = policy(0, false);
+        var local = new SourceVerificationProperties.TrustedKey(standard.issuer(), standard.institution(), standard.source(),
+                standard.sourceEpoch(), standard.signingKeyVersion(), standard.algorithm(), standard.publicKeyBase64(),
+                standard.notBefore(), standard.notAfter(), standard.revoked(),
+                SourcePurpose.LOCAL_SIMULATION_TRANSACTION_SOURCE_ATTESTATION, standard.audience(), standard.policyVersion());
+
+        assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> new SourceVerificationProperties(java.util.List.of(local))))
+                .hasMessage("SOURCE_LOCAL_SIMULATION_TRUST_NOT_ALLOWED");
+        assertThat(org.assertj.core.api.Assertions.catchThrowable(() ->
+                new SourceVerificationProperties(java.util.List.of(local), "PRODUCTION", true)))
+                .hasMessage("SOURCE_LOCAL_SIMULATION_ENVIRONMENT_INVALID");
+
+        byte[] proof = proof(PAYLOAD, java.util.Map.of("purpose", local.purpose()), 0);
+        SourceVerificationProperties localTrust = new SourceVerificationProperties(java.util.List.of(local), "LOCAL_SIMULATION", true);
+        assertThat(new SourceSignatureVerifier(localTrust, java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC))
+                .verify(proof, PAYLOAD, new SourceSignatureVerifier.Context(local.purpose(), AUDIENCE)))
+                .isInstanceOf(SourceSignatureVerifier.Verified.class);
     }
 
     @Test void testIssuerAndKeysAreAbsentFromProductionSourcesAndDeploymentConfiguration() throws Exception {

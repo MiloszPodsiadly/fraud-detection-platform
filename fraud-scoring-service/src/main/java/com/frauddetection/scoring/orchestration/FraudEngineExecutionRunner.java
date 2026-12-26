@@ -4,7 +4,6 @@ import com.frauddetection.scoring.context.ScoringContext;
 import com.frauddetection.scoring.engine.FraudEngineDescriptor;
 import com.frauddetection.scoring.engine.FraudSignalEvaluation;
 import com.frauddetection.scoring.orchestration.runtime.BoundedFraudEngineExecutor;
-import com.frauddetection.scoring.orchestration.runtime.FraudEngineExecutionPolicy;
 import com.frauddetection.scoring.orchestration.runtime.MonotonicTicker;
 
 import java.time.Clock;
@@ -29,15 +28,15 @@ final class FraudEngineExecutionRunner implements AutoCloseable {
 
     FraudEngineExecution run(
             FraudSignalEngineRegistry.RegisteredEngine registeredEngine,
-            FraudEngineExecutionPolicy policy,
+            Duration deadline,
             ScoringContext context
     ) {
         long startedNanos = ticker.readNanos();
         BoundedFraudEngineExecutor.ExecutionResult<FraudSignalEvaluation> execution = executor.execute(
                 () -> registeredEngine.engine().evaluate(context),
-                policy.deadline()
+                deadline
         );
-        Duration latency = measuredLatency(startedNanos, policy.deadline(), execution.status());
+        Duration latency = measuredLatency(startedNanos, deadline, execution.status());
         return new FraudEngineExecution(
                 registeredEngine.descriptor(),
                 execution.status(),
@@ -50,6 +49,10 @@ final class FraudEngineExecutionRunner implements AutoCloseable {
     @Override
     public void close() {
         executor.close();
+    }
+
+    long readNanos() {
+        return ticker.readNanos();
     }
 
     private Duration measuredLatency(

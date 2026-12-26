@@ -751,6 +751,30 @@ class SourceLineagePipelineIntegrationTest {
                 .find().first().getString("state")).isEqualTo("PUBLISHED");
     }
 
+    @Test void ownerRecoversOnlyTheExactPublishedAndHistoryAppliedEnrichedInput() throws Exception {
+        var raw = admit(Map.of());
+        var candidate = new TransactionEnrichedEventMapper().toAttestedEvent(raw,
+                new TransactionFeatureCalculator(new CurrencyAmountConverter()).calculate(raw,
+                        new FeatureStoreSnapshot(0, BigDecimal.ZERO, List.of(), 0, null, false)));
+        var prepared = enricher.prepareEnrichedPublication(raw, candidate);
+        String receiptId = prepared.authority().receiptId();
+        String commitment = SourceEventCommitment.enriched(prepared.event());
+
+        assertThat(enricher.recoverEnrichedPublication(receiptId, commitment).authority().state()).isEqualTo(UNAVAILABLE);
+
+        var claim = enricher.claimEnrichedPublication(raw, candidate);
+        assertThat(enricher.markEnrichedHistoryApplied(claim).state()).isEqualTo(VERIFIED);
+        assertThat(enricher.markEnrichedPublished(claim).state()).isEqualTo(VERIFIED);
+
+        var recovered = enricher.recoverEnrichedPublication(receiptId, commitment);
+        assertThat(recovered.authority().state()).isEqualTo(VERIFIED);
+        assertThat(recovered.published()).isTrue();
+        assertThat(recovered.historyApplied()).isTrue();
+        assertThat(SourceEventCommitment.enriched(recovered.event())).isEqualTo(commitment);
+        assertThat(enricher.recoverEnrichedPublication(receiptId, "f".repeat(64)).authority().state())
+                .isEqualTo(UNAVAILABLE);
+    }
+
     @Test void enrichedRecoveryHealthIncludesPublishedRowsAwaitingHistoryFinalization() throws Exception {
         var raw = admit(Map.of());
         var candidate = new TransactionEnrichedEventMapper().toAttestedEvent(raw,

@@ -3,6 +3,7 @@ package com.frauddetection.scoring.service;
 import com.frauddetection.common.events.evidence.ScoringEvidenceItem;
 import com.frauddetection.common.events.evidence.ScoringEvidenceSource;
 import com.frauddetection.common.events.evidence.ScoringEvidenceStatus;
+import com.frauddetection.scoring.domain.OccurrenceScoringResultReuse.Purpose;
 import com.frauddetection.scoring.config.ScoringMode;
 import com.frauddetection.scoring.config.ScoringProperties;
 import com.frauddetection.scoring.domain.FraudScoreResult;
@@ -47,15 +48,24 @@ public class CompositeFraudScoringEngine implements FraudScoringEngine {
     @Override
     public FraudScoreResult score(FraudScoringRequest request) {
         return switch (scoringProperties.mode()) {
-            case RULE_BASED -> ruleBasedFraudScoringEngine.score(request);
+            case RULE_BASED -> scoreRulesAndMlCoverage(request);
             case ML -> scoreWithMlFallback(request);
             case SHADOW -> scoreWithShadow(request);
             case COMPARE -> scoreWithComparison(request);
         };
     }
 
+    private FraudScoreResult scoreRulesAndMlCoverage(FraudScoringRequest request) {
+        FraudScoreResult ruleResult = scoreRules(request, Purpose.RULES_PRIMARY);
+        // Capture the actual ML baseline evaluation even when Rules remains the selected public score.
+        scoreMl(request, Purpose.ML_BASELINE_EVALUATION);
+        return ruleResult;
+    }
+
     private FraudScoreResult scoreWithMlFallback(FraudScoringRequest request) {
-        FraudScoreResult mlResult = mlFraudScoringEngine.score(request);
+        // Rules is mandatory baseline coverage in the unified path; reuse this result if ML is unavailable.
+        FraudScoreResult ruleResult = scoreRules(request, Purpose.RULES_FALLBACK);
+        FraudScoreResult mlResult = scoreMl(request, Purpose.ML_PRIMARY);
         if (isModelAvailable(mlResult)) {
             return mlResult;
         }
@@ -70,12 +80,12 @@ public class CompositeFraudScoringEngine implements FraudScoringEngine {
         diagnostics.put("mlModelName", mlResult.modelName());
         diagnostics.put("mlModelVersion", mlResult.modelVersion());
 
-        return withDiagnostics(ruleBasedFraudScoringEngine.score(request), diagnostics, mlResult.scoringEvidence());
+        return withDiagnostics(ruleResult, diagnostics, mlResult.scoringEvidence());
     }
 
     private FraudScoreResult scoreWithShadow(FraudScoringRequest request) {
-        FraudScoreResult ruleResult = ruleBasedFraudScoringEngine.score(request);
-        FraudScoreResult mlResult = mlFraudScoringEngine.score(request);
+        FraudScoreResult ruleResult = scoreRules(request, Purpose.RULES_SHADOW);
+        FraudScoreResult mlResult = scoreMl(request, Purpose.ML_SHADOW);
 
         Map<String, Object> diagnostics = new LinkedHashMap<>();
         diagnostics.put("mode", ScoringMode.SHADOW.name());
@@ -100,8 +110,8 @@ public class CompositeFraudScoringEngine implements FraudScoringEngine {
     }
 
     private FraudScoreResult scoreWithComparison(FraudScoringRequest request) {
-        FraudScoreResult ruleResult = ruleBasedFraudScoringEngine.score(request);
-        FraudScoreResult mlResult = mlFraudScoringEngine.score(request);
+        FraudScoreResult ruleResult = scoreRules(request, Purpose.RULES_COMPARISON);
+        FraudScoreResult mlResult = scoreMl(request, Purpose.ML_COMPARISON);
 
         Map<String, Object> diagnostics = new LinkedHashMap<>();
         diagnostics.put("mode", ScoringMode.COMPARE.name());
@@ -125,6 +135,14 @@ public class CompositeFraudScoringEngine implements FraudScoringEngine {
 
         logModelMonitoring(request, diagnostics);
         return withDiagnostics(ruleResult, diagnostics, mlRuntimeEvidence(mlResult));
+    }
+
+    private FraudScoreResult scoreRules(FraudScoringRequest request, Purpose purpose) {
+        return request.scoreRules(ruleBasedFraudScoringEngine, scoringProperties.mode(), purpose);
+    }
+
+    private FraudScoreResult scoreMl(FraudScoringRequest request, Purpose purpose) {
+        return request.scoreMl(mlFraudScoringEngine, scoringProperties.mode(), purpose);
     }
 
     private boolean isModelAvailable(FraudScoreResult result) {

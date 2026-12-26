@@ -28,7 +28,7 @@ export also requires authorization, sensitive-read audit, rate limits, privacy r
 | --- | --- |
 | Java rules engine | Produces explainable rule-driven risk context. |
 | Python ML engine | Produces model risk context and bounded explanations; it is not a final decision source. |
-| Velocity engine | Current optional Java diagnostic engine for transaction-rate and rapid PLN burst context; disabled by default and not a decision source. |
+| Velocity engine | Existing Java adapter for transaction-rate and rapid PLN burst context; not registered before publication and not a decision source. |
 | Device risk engine | Canonical optional `device.primary` diagnostic identity. Admission and runtime activation are disabled because no independently authenticated, occurrence-bound evidence issuer exists. |
 | Merchant risk engine | Declared merchant-context risk category; not integrated by FDP-101. |
 | Graph risk engine | Declared relationship-context risk category; not integrated by FDP-101. |
@@ -39,10 +39,11 @@ FDP-129 introduced exactly one optional Velocity implementation. That implementa
 Velocity diagnostic contract: `velocity.primary` with `engineType=VELOCITY`, `engineLanguage=java`,
 `version=velocity-v1`, and `required=false`. The `velocity-v1` version belongs to Velocity lineage only; it is not
 Rules V1, is not replaced by Rules V2, and must not be renamed to `velocity-v2` just because Rules scoring is V2.
-It is enabled only by
-`fraud.scoring.engines.velocity.enabled=true` inside the disabled-by-default diagnostic runtime. The producer
-emission flag remains `fraud.scoring.events.engine-intelligence.emit-enabled`; emission controls publication,
-Velocity enablement controls registration inside that diagnostic runtime.
+Prompt 05 removes Velocity from the prepublication diagnostic runtime and removes its independent enable flag.
+The adapter, input validator, policy and result factory remain the single Velocity implementation for the common
+postpublication candidate path. That path is not yet available in the current runtime, so Velocity is not currently
+executed or authorized by this diagnostic configuration. The producer emission flag
+`fraud.scoring.events.engine-intelligence.emit-enabled` controls only original event publication.
 
 Velocity consumes factual bounded feature snapshot inputs only: `recentTransactionCount`,
 `recentTransactionCountWindow`, `recentAmountSumPln`, and `transactionVelocityPerMinute`.

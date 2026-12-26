@@ -116,7 +116,7 @@ class MerchantRiskEngineIsolationTest {
                     assertThat(context).hasNotFailed().doesNotHaveBean(MerchantRiskSignalEngine.class)
                             .doesNotHaveBean(MerchantProfileAccess.class).doesNotHaveBean(MerchantRiskSignalPolicy.class);
                     assertThat(context.getBean(FraudSignalEngineRegistry.class).orderedEngines())
-                            .extracting(engine -> engine.descriptor().engineId()).containsExactly("rules.primary", "ml.python.primary", "velocity.primary");
+                            .extracting(engine -> engine.descriptor().engineId()).containsExactly("rules.primary", "ml.python.primary");
                     verifyNoInteractions(rules, ml);
                 });
     }

@@ -52,7 +52,6 @@ final class MerchantProfileProjector {
             admission.requireObservation(current);
             admission.requireRead(current.scope());
             admission.requireHistoryRead(read);
-            if (read.coverage() != null) { admission.requireCoverage(read.coverage()); }
         } catch (RuntimeException exception) {
             return unavailable(read, Reason.NOT_ADMITTED);
         }

@@ -47,6 +47,23 @@ app:
     last-transaction-ttl: P30D
 
 fraud:
+  post-publication-handoff:
+    owner:
+      trust-file: ${FRAUD_POSTPUBLICATION_OWNER_TRUST_FILE:}
+      minimum-trust-generation: ${FRAUD_POSTPUBLICATION_OWNER_MIN_TRUST_GENERATION:0}
+      expected-issuer: ${FRAUD_POSTPUBLICATION_OWNER_EXPECTED_ISSUER:}
+      expected-caller: ${FRAUD_POSTPUBLICATION_OWNER_EXPECTED_CALLER:fraud-scoring-service}
+      audience: ${FRAUD_POSTPUBLICATION_OWNER_AUDIENCE:feature-enricher-service}
+      authority: ${FRAUD_POSTPUBLICATION_OWNER_AUTHORITY:post-publication-handoff}
+    source-occurrence-reader:
+      enabled: ${FRAUD_POSTPUBLICATION_OCCURRENCE_READER_ENABLED:false}
+      uri: ${FRAUD_POSTPUBLICATION_OCCURRENCE_READER_URI:}
+      database: ${FRAUD_POSTPUBLICATION_OCCURRENCE_READER_DATABASE:fraud_lineage}
+      expected-mongo-user: ${FRAUD_POSTPUBLICATION_OCCURRENCE_READER_USER:}
+      active-encryption-key-id: ${FRAUD_POSTPUBLICATION_OCCURRENCE_READER_ACTIVE_KEY_ID:}
+      encryption-keys: ${FRAUD_POSTPUBLICATION_OCCURRENCE_READER_ENCRYPTION_KEYS:}
+      source-purpose: ${FRAUD_POSTPUBLICATION_SOURCE_PURPOSE:TRANSACTION_SOURCE_ATTESTATION}
+      source-audience: ${FRAUD_POSTPUBLICATION_SOURCE_AUDIENCE:feature-enricher-service}
   device-risk:
     admission:
       enabled: false

@@ -18,7 +18,7 @@ final class VerifiedDeviceAdmission {
     private final DevicePseudonyms pseudonyms;
     private final DeviceEpoch epoch;
     private final MongoDeviceObservationStore store;
-    private final List<String> originAudiences;
+    private final List<SourceSignatureVerifier.Context> originContexts;
 
     VerifiedDeviceAdmission(MongoClient client, String database, Clock clock, DeviceEpoch epoch,
                             MongoSourceLineage source, SourceVerificationProperties origins,
@@ -26,8 +26,8 @@ final class VerifiedDeviceAdmission {
         this.source = Objects.requireNonNull(source); this.epoch = Objects.requireNonNull(epoch);
         this.pseudonyms = Objects.requireNonNull(pseudonyms);
         this.originVerifier = new SourceSignatureVerifier(origins, clock);
-        this.originAudiences = origins.keys().stream().filter(k -> DeviceAssertionVerifier.TRANSACTION_PURPOSE.equals(k.purpose()))
-                .map(SourceVerificationProperties.TrustedKey::audience).distinct().toList();
+        this.originContexts = origins.keys().stream().filter(k -> SourcePurpose.isTransactionAttestation(k.purpose()))
+                .map(k -> new SourceSignatureVerifier.Context(k.purpose(), k.audience())).distinct().toList();
         this.verifier = new DeviceAssertionVerifier(origins, grants, clock);
         this.store = new MongoDeviceObservationStore(client, database, clock, epoch,
                 historyAuthority(source, epoch, verifier, pseudonyms), pseudonyms);
@@ -130,9 +130,10 @@ final class VerifiedDeviceAdmission {
 
     private SourceSignatureVerifier.Verified verifiedOrigin(byte[] proof, byte[] payload) {
         // Try only explicitly configured transaction audiences; never take an audience from the caller's envelope.
-        for (String audience : originAudiences) {
-            if (originVerifier.verify(proof, payload, new SourceSignatureVerifier.Context(DeviceAssertionVerifier.TRANSACTION_PURPOSE, audience))
-                    instanceof SourceSignatureVerifier.Verified verified) { return verified; }
+        for (SourceSignatureVerifier.Context context : originContexts) {
+            if (originVerifier.verify(proof, payload, context) instanceof SourceSignatureVerifier.Verified verified) {
+                return verified;
+            }
         }
         throw denied();
     }

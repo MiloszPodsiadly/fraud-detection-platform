@@ -2,6 +2,7 @@ package com.frauddetection.scoring.orchestration.runtime;
 
 import com.frauddetection.common.events.contract.TransactionEnrichedEvent;
 import com.frauddetection.common.events.engine.FraudEngineConfidence;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineResult;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
@@ -90,8 +91,18 @@ final class RuntimeOrchestratorTestSupport {
 
     static FraudScoringOrchestratorExecutionPolicy executionPolicy() {
         return new FraudScoringOrchestratorExecutionPolicy(List.of(
-                new FraudEngineExecutionPolicy("rules.primary", RULES_DEADLINE, true),
-                new FraudEngineExecutionPolicy("ml.python.primary", ML_DEADLINE, false)
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID, RULES_DEADLINE, true),
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID, ML_DEADLINE, false),
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID, Duration.ofMillis(250), false),
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID, Duration.ofMillis(250), false),
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID, Duration.ofMillis(250), false),
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID, Duration.ofMillis(250), false)
         ));
     }
 

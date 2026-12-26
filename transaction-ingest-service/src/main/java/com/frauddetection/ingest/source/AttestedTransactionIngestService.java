@@ -2,6 +2,7 @@ package com.frauddetection.ingest.source;
 
 import com.frauddetection.common.events.source.SourceSignatureVerifier;
 import com.frauddetection.common.events.source.SourceSignedInput;
+import com.frauddetection.common.events.source.SourcePurpose;
 import com.frauddetection.ingest.api.IngestTransactionRequest;
 import com.frauddetection.ingest.api.IngestTransactionResponse;
 import com.frauddetection.ingest.config.KafkaTopicProperties;
@@ -42,20 +43,31 @@ public class AttestedTransactionIngestService {
     private final CorrelationIdProvider correlation;
     private final KafkaTopicProperties topics;
     private final Validator validator;
+    private final AttestedSourceIngressProperties ingressProperties;
 
     @Autowired
     public AttestedTransactionIngestService(TransactionRequestMapper mapper, SourceSignatureVerifier verifier,
                                             ObjectProvider<SourceReceiptStore> receipts, TransactionRawEventProducer publisher,
                                             CorrelationIdProvider correlation,
-                                            KafkaTopicProperties topics, Validator validator) {
-        this(mapper, verifier, receipts.getIfAvailable(), publisher, correlation, topics, validator);
+                                            KafkaTopicProperties topics, Validator validator,
+                                            AttestedSourceIngressProperties ingressProperties) {
+        this(mapper, verifier, receipts.getIfAvailable(), publisher, correlation, topics, validator, ingressProperties);
     }
 
     public AttestedTransactionIngestService(TransactionRequestMapper mapper, SourceSignatureVerifier verifier,
                                             SourceReceiptStore receipts, TransactionRawEventProducer publisher,
                                             CorrelationIdProvider correlation, KafkaTopicProperties topics, Validator validator) {
+        this(mapper, verifier, receipts, publisher, correlation, topics, validator,
+                new AttestedSourceIngressProperties(SourcePurpose.TRANSACTION_SOURCE_ATTESTATION));
+    }
+
+    public AttestedTransactionIngestService(TransactionRequestMapper mapper, SourceSignatureVerifier verifier,
+                                            SourceReceiptStore receipts, TransactionRawEventProducer publisher,
+                                            CorrelationIdProvider correlation, KafkaTopicProperties topics, Validator validator,
+                                            AttestedSourceIngressProperties ingressProperties) {
         this.mapper = mapper; this.verifier = verifier; this.receipts = receipts; this.publisher = publisher;
         this.correlation = correlation; this.topics = topics; this.validator = validator;
+        this.ingressProperties = ingressProperties;
     }
 
     public IngestTransactionResponse ingest(String encodedProof, byte[] payload) {
@@ -68,7 +80,8 @@ public class AttestedTransactionIngestService {
             proof = Base64.getUrlDecoder().decode(encodedProof);
             if (!Base64.getUrlEncoder().withoutPadding().encodeToString(proof).equals(encodedProof)) { throw new IllegalArgumentException(); }
         } catch (RuntimeException malformed) { throw reject(HttpStatus.FORBIDDEN, "SOURCE_PROOF_INVALID"); }
-        var verification = verifier.verify(proof, payload, new SourceSignatureVerifier.Context(PURPOSE, AUDIENCE));
+        var verification = verifier.verify(proof, payload,
+                new SourceSignatureVerifier.Context(ingressProperties.purpose(), AUDIENCE));
         if (!(verification instanceof SourceSignatureVerifier.Verified verified)) {
             throw reject(HttpStatus.FORBIDDEN, "SOURCE_PROOF_NOT_ADMITTED");
         }
@@ -81,7 +94,8 @@ public class AttestedTransactionIngestService {
         } catch (Exception malformed) { throw reject(HttpStatus.BAD_REQUEST, "SOURCE_TRANSACTION_INVALID"); }
         if (receipts == null) { throw reject(HttpStatus.SERVICE_UNAVAILABLE, "SOURCE_LINEAGE_UNAVAILABLE"); }
         String correlationId = correlation.currentOrGenerate();
-        var accepted = receipts.acceptRaw(verified, mapper.toEvent(request, correlationId));
+        var accepted = receipts.acceptRaw(verified, mapper.toEvent(request, correlationId,
+                verified.scope().sourceEventId(), verified.scope().eventTime()));
         if (accepted.status() != SourceReceiptStore.Status.ADMITTED && accepted.status() != SourceReceiptStore.Status.EXISTING) {
             HttpStatus status = accepted.status() == SourceReceiptStore.Status.CONFLICT ? HttpStatus.CONFLICT
                     : accepted.status() == SourceReceiptStore.Status.REVOKED ? HttpStatus.FORBIDDEN : HttpStatus.SERVICE_UNAVAILABLE;

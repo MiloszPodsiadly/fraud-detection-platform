@@ -48,6 +48,16 @@ public final class RuleBasedSignalEngine implements FraudSignalEngine {
     @Override
     public FraudSignalEvaluation evaluate(ScoringContext context) {
         Objects.requireNonNull(context, "context is required");
+        var reused = context.occurrenceResults().reusableRulesForDiagnostic(context, productionRuleEngine);
+        if (reused.isPresent()) {
+            return availableResult(reused.orElseThrow());
+        }
+        return context.occurrenceResults().evaluateDiagnosticRules(context, this);
+    }
+
+    /** Performs one actual adapter invocation; the occurrence session owns memoization. */
+    public FraudSignalEvaluation evaluateWithoutReuse(ScoringContext context) {
+        Objects.requireNonNull(context, "context is required");
         FeatureSnapshotReader reader = readerFactory.from(context);
         RulesInputValidationResult validation = RulesV2InputValidator.validate(reader);
         validation.requireNoAdapterDefect();

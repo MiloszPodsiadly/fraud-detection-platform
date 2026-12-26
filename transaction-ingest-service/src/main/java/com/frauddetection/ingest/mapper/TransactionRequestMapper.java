@@ -22,14 +22,23 @@ import java.util.UUID;
 public class TransactionRequestMapper {
 
     public TransactionRawEvent toEvent(IngestTransactionRequest request, String correlationId) {
+        return toEvent(request, correlationId, UUID.randomUUID().toString(), Instant.now());
+    }
+
+    /** Uses the authenticated source event identity and event time for the signed ingress path. */
+    public TransactionRawEvent toEvent(IngestTransactionRequest request, String correlationId,
+                                       String sourceEventId, Instant sourceEventTime) {
+        if (sourceEventId == null || sourceEventId.isBlank() || sourceEventTime == null) {
+            throw new IllegalArgumentException("SOURCE_EVENT_BINDING_REQUIRED");
+        }
         return new TransactionRawEvent(
-                UUID.randomUUID().toString(),
+                sourceEventId,
                 request.transactionId(),
                 correlationId,
                 request.customerId(),
                 request.accountId(),
                 request.paymentInstrumentId(),
-                Instant.now(),
+                sourceEventTime,
                 request.transactionTimestamp(),
                 toMoney(request.transactionAmount()),
                 toMerchantInfo(request.merchantInfo()),

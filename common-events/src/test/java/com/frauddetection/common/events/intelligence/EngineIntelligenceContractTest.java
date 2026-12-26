@@ -26,6 +26,7 @@ class EngineIntelligenceContractTest {
                 FraudEngineType.VELOCITY, FraudEngineType.DEVICE_RISK, FraudEngineType.MERCHANT_RISK,
                 FraudEngineType.GRAPH_RISK);
         assertThat(definition.comparisonEngineIds()).containsExactly("rules.primary", "ml.python.primary");
+        assertThat(definition.requiredScoringExecutionEngineIds()).containsExactly("rules.primary");
         assertThat(definition.engineOrder()).isUnmodifiable();
         assertThat(definition.engineTypes()).isUnmodifiable();
     }

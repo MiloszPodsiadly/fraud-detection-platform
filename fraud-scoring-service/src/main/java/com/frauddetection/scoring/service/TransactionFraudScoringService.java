@@ -10,9 +10,11 @@ import com.frauddetection.common.events.source.SourceLineageAccess;
 import com.frauddetection.common.events.source.SourceLineage;
 import com.frauddetection.common.events.source.SourceOriginProofs;
 import com.frauddetection.common.events.source.MongoSourceOccurrenceStore;
+import com.frauddetection.common.events.source.SourceOccurrenceRunId;
 import com.frauddetection.scoring.source.SourceOccurrencePublisher;
 import com.frauddetection.scoring.domain.FraudScoreResult;
 import com.frauddetection.scoring.domain.FraudScoringRequest;
+import com.frauddetection.scoring.domain.PrivateBaselineEvaluationRecordCodec;
 import com.frauddetection.scoring.config.ScoringProperties;
 import com.frauddetection.scoring.mapper.TransactionScoredEventMapper;
 import com.frauddetection.scoring.messaging.TransactionScoredEventPublisher;
@@ -21,6 +23,7 @@ import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEn
 import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEmissionOmissionReason;
 import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEmissionResult;
 import com.frauddetection.scoring.orchestration.aggregation.EngineIntelligenceEmissionService;
+import com.frauddetection.scoring.orchestration.runtime.MonotonicTicker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -28,6 +31,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
+import java.time.Clock;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -46,6 +50,8 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
     private final SourceLineageAccess sourceLineage;
     private final SourceOccurrencePublisher sourceOccurrences;
     private final SourceOriginProofs originProofs;
+    private final Clock clock;
+    private final MonotonicTicker ticker;
 
     public TransactionFraudScoringService(
             FraudScoringEngine fraudScoringEngine,
@@ -65,9 +71,11 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
                                           TransactionScoredEventPublisher publisher, ScoringProperties properties, ScoringMetrics metrics,
                                           EngineIntelligenceEmissionService emission, AnalystRecommendationService recommendations,
                                           ObjectProvider<SourceLineageAccess> lineage, ObjectProvider<SourceOccurrencePublisher> occurrences,
-                                          ObjectProvider<SourceOriginProofs> originProofs) {
+                                          ObjectProvider<SourceOriginProofs> originProofs, ObjectProvider<Clock> clock,
+                                          ObjectProvider<MonotonicTicker> ticker) {
         this(engine, mapper, publisher, properties, metrics, emission, recommendations,
-                lineage.getIfAvailable(SourceLineageAccess::disabled), occurrences.getIfAvailable(), originProofs.getIfAvailable());
+                lineage.getIfAvailable(SourceLineageAccess::disabled), occurrences.getIfAvailable(), originProofs.getIfAvailable(),
+                clock.getIfAvailable(Clock::systemUTC), ticker.getIfAvailable(MonotonicTicker::system));
     }
 
     public TransactionFraudScoringService(FraudScoringEngine fraudScoringEngine, TransactionScoredEventMapper transactionScoredEventMapper,
@@ -92,6 +100,17 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
                                           ScoringMetrics scoringMetrics, EngineIntelligenceEmissionService engineIntelligenceEmissionService,
                                           AnalystRecommendationService analystRecommendationService, SourceLineageAccess lineage,
                                           SourceOccurrencePublisher occurrences, SourceOriginProofs originProofs) {
+        this(fraudScoringEngine, transactionScoredEventMapper, transactionScoredEventPublisher, scoringProperties, scoringMetrics,
+                engineIntelligenceEmissionService, analystRecommendationService, lineage, occurrences, originProofs,
+                Clock.systemUTC(), MonotonicTicker.system());
+    }
+
+    public TransactionFraudScoringService(FraudScoringEngine fraudScoringEngine, TransactionScoredEventMapper transactionScoredEventMapper,
+                                          TransactionScoredEventPublisher transactionScoredEventPublisher, ScoringProperties scoringProperties,
+                                          ScoringMetrics scoringMetrics, EngineIntelligenceEmissionService engineIntelligenceEmissionService,
+                                          AnalystRecommendationService analystRecommendationService, SourceLineageAccess lineage,
+                                          SourceOccurrencePublisher occurrences, SourceOriginProofs originProofs,
+                                          Clock clock, MonotonicTicker ticker) {
         this.fraudScoringEngine = fraudScoringEngine;
         this.transactionScoredEventMapper = transactionScoredEventMapper;
         this.transactionScoredEventPublisher = transactionScoredEventPublisher;
@@ -102,6 +121,8 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
         this.sourceLineage = java.util.Objects.requireNonNull(lineage);
         this.sourceOccurrences = occurrences;
         this.originProofs = originProofs;
+        this.clock = java.util.Objects.requireNonNull(clock);
+        this.ticker = java.util.Objects.requireNonNull(ticker);
     }
 
     @Override
@@ -116,7 +137,7 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
 
     /** Internal explicit rescore seam. No Kafka header or HTTP field selects a new run. Reusing its ID is a replay. */
     public void rescore(TransactionEnrichedEvent event, String runId) {
-        if (sourceOccurrences == null || runId == null || !runId.matches("rescore:[A-Za-z0-9._:-]{1,119}")) {
+        if (sourceOccurrences == null || !SourceOccurrenceRunId.isRescore(runId)) {
             throw new IllegalArgumentException("SOURCE_RESCORE_RUN_REQUIRED");
         }
         score(event, null, runId);
@@ -128,16 +149,17 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
 
         try {
             OriginResolution origin = resolveOrigin(event, proof);
-            if (!MongoSourceOccurrenceStore.INITIAL_RUN.equals(runId)
+            if (!SourceOccurrenceRunId.isInitial(runId)
                     && (origin.legacy() || sourceOccurrences == null)) { throw new IllegalArgumentException("SOURCE_RESCORE_RUN_REQUIRED"); }
-            FraudScoringRequest scoringRequest = FraudScoringRequest.from(event, origin.authorization());
+            FraudScoringRequest scoringRequest = FraudScoringRequest.from(event, origin.authorization(), runId, clock, ticker);
             AtomicReference<FraudScoreResult> computed = new AtomicReference<>();
+            AtomicReference<byte[]> privateBaseline = new AtomicReference<>();
             Supplier<TransactionScoredEvent> compute = () -> {
                 FraudScoreResult scoreResult = fraudScoringEngine.score(scoringRequest);
                 computed.set(scoreResult);
                 EngineIntelligenceEmissionResult engineIntelligence = engineIntelligence(scoringRequest);
                 AnalystRecommendationResult analystRecommendation = analystRecommendation(scoreResult, engineIntelligence);
-                return transactionScoredEventMapper.toEvent(
+                TransactionScoredEvent scoredEvent = transactionScoredEventMapper.toEvent(
                         scoringRequest,
                         scoreResult,
                         summary(engineIntelligence),
@@ -145,10 +167,17 @@ public class TransactionFraudScoringService implements TransactionFraudScoringUs
                         mlPredictionEvidenceOmissionReason(engineIntelligence),
                         analystRecommendation
                 );
+                if (SourceOccurrenceRunId.isInitial(runId) && sourceOccurrences != null
+                        && scoringRequest.sourceLineage().state() == SourceLineage.State.VERIFIED) {
+                    var baseline = scoringRequest.occurrenceResults().captureBaseline(scoringProperties.mode(), scoreResult,
+                            scoredEvent, scoringRequest.now());
+                    privateBaseline.set(PrivateBaselineEvaluationRecordCodec.encode(baseline));
+                }
+                return scoredEvent;
             };
             TransactionScoredEvent scoredEvent;
             if (!origin.legacy() && sourceOccurrences != null && scoringRequest.sourceLineage().state() == SourceLineage.State.VERIFIED) {
-                scoredEvent = sourceOccurrences.publish(event, runId, compute);
+                scoredEvent = sourceOccurrences.publish(event, runId, compute, privateBaseline::get);
             } else {
                 if (!origin.legacy() && sourceOccurrences != null) {
                     throw new IllegalStateException("SOURCE_SCORED_PUBLICATION_UNRESOLVED");

@@ -8,6 +8,7 @@ import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.intelligence.MlPredictionEvidenceOmissionReason;
 import com.frauddetection.common.events.kafka.JacksonKafkaDeserializer;
 import com.frauddetection.common.events.kafka.JacksonKafkaSerializer;
+import com.frauddetection.common.events.merchant.MerchantProfile;
 import com.frauddetection.common.events.model.MerchantInfo;
 import com.frauddetection.common.events.source.*;
 import com.frauddetection.common.testsupport.container.KafkaImageReference;
@@ -631,7 +632,9 @@ class MerchantVerifiedSourceAdmissionEndToEndIntegrationTest {
         PrivateMerchantDiagnosticReader.ReadGrant grant = new PrivateMerchantDiagnosticReader.ReadGrant(
                 "merchant_diagnostic_reader", PrivateMerchantDiagnosticReader.PURPOSE,
                 PrivateMerchantDiagnosticReader.AUDIENCE, pseudonyms.scope(sourceScope(grantEvent)),
-                pseudonyms.merchant("institution-a", "merchant-a"), measuredLimits.maxHistoryRows());
+                pseudonyms.merchant("institution-a", "merchant-a"), measuredLimits.maxHistoryRows(),
+                new MerchantProfileProjector.Windows(Duration.ofSeconds(120), Duration.ofSeconds(120),
+                        measuredLimits.maxHistoryRows()));
         PrivateMerchantDiagnosticReader measuredReader = new PrivateMerchantDiagnosticReader(measuredLedgerClient,
                 database, grant, ignored -> true, measuredSource, occurrenceReader, origins, grants, pseudonyms,
                 CLOCK, measuredLimits, () -> { }, System::nanoTime);
@@ -754,6 +757,36 @@ class MerchantVerifiedSourceAdmissionEndToEndIntegrationTest {
     }
 
     @Test
+    void privateProfileReadUsesOnlyCompleteAdjacentOwnerWindows() {
+        List<DiagnosticFixture> scenarios = profileFixtures();
+        DiagnosticFixture aboveBaseline = scenarios.get(0);
+        SourceScoredOccurrence occurrence = aboveBaseline.admission.resolveScored(aboveBaseline.ticket,
+                occurrenceReader, aboveBaseline.reference);
+        VerifiedMerchantAdmission.ProfileRead direct = aboveBaseline.admission.readProfile(aboveBaseline.ticket,
+                occurrence, aboveBaseline.grant.windows(), NOW);
+        assertThat(direct.profile().recent().status()).as("recent profile reason: %s", direct.profile().recent().reason())
+                .isEqualTo(MerchantProfile.Status.AVAILABLE);
+        assertThat(direct.profile().baseline().status()).as("baseline profile reason: %s", direct.profile().baseline().reason())
+                .isEqualTo(MerchantProfile.Status.AVAILABLE);
+        PrivateMerchantDiagnosticReader.ProfileResult increased = aboveBaseline.reader.evaluateProfile(aboveBaseline.request);
+        assertThat(increased.outcome()).as("profile result: %s", increased.reason())
+                .isEqualTo(PrivateMerchantDiagnosticReader.Outcome.EVALUATED);
+        assertThat(increased.profile().recent().count()).isEqualTo(3);
+        assertThat(increased.profile().baseline().count()).isEqualTo(1);
+        assertThat(increased.profile().recent().status()).isEqualTo(MerchantProfile.Status.AVAILABLE);
+        assertThat(increased.profile().baseline().status()).isEqualTo(MerchantProfile.Status.AVAILABLE);
+        assertThat(increased.toString()).doesNotContain("merchant-a", "institution-a", "transaction-");
+
+        DiagnosticFixture belowBaseline = scenarios.get(1);
+        PrivateMerchantDiagnosticReader.ProfileResult decreased = belowBaseline.reader.evaluateProfile(belowBaseline.request);
+        assertThat(decreased.outcome()).isEqualTo(PrivateMerchantDiagnosticReader.Outcome.EVALUATED);
+        assertThat(decreased.profile().recent().count()).isEqualTo(2);
+        assertThat(decreased.profile().baseline().count()).isEqualTo(3);
+        assertThat(decreased.profile().recent().start()).isEqualTo(decreased.profile().baseline().end());
+        assertThat(decreased.profile().recent().end()).isEqualTo(decreased.profile().occurrence().eventTime());
+    }
+
+    @Test
     void privateReadRequiresCurrentGrantReadOnlyPrincipalAndFinalAuthorityRechecks() {
         DiagnosticFixture fixture = diagnosticFixture(false);
         AtomicBoolean active = new AtomicBoolean(true);
@@ -861,7 +894,8 @@ class MerchantVerifiedSourceAdmissionEndToEndIntegrationTest {
 
         PrivateMerchantDiagnosticReader.ReadGrant wrongMerchant = new PrivateMerchantDiagnosticReader.ReadGrant(
                 fixture.grant.principal(), PrivateMerchantDiagnosticReader.PURPOSE, PrivateMerchantDiagnosticReader.AUDIENCE,
-                fixture.grant.scope(), pseudonyms.merchant("institution-a", "merchant-other"), LIMITS.maxHistoryRows());
+                fixture.grant.scope(), pseudonyms.merchant("institution-a", "merchant-other"), LIMITS.maxHistoryRows(),
+                fixture.grant.windows());
         PrivateMerchantDiagnosticReader.Result wrongMerchantResult = reader(wrongMerchant, new AtomicBoolean(true), () -> { }, System::nanoTime)
                 .evaluate(fixture.request);
         assertThat(wrongMerchantResult.outcome()).isEqualTo(PrivateMerchantDiagnosticReader.Outcome.DENIED);
@@ -871,7 +905,7 @@ class MerchantVerifiedSourceAdmissionEndToEndIntegrationTest {
         PrivateMerchantDiagnosticReader.ReadGrant wrongEpoch = new PrivateMerchantDiagnosticReader.ReadGrant(
                 fixture.grant.principal(), PrivateMerchantDiagnosticReader.PURPOSE, PrivateMerchantDiagnosticReader.AUDIENCE,
                 new Scope(scope.issuer(), scope.institution(), scope.source(), "e".repeat(64), scope.identityVersion()),
-                fixture.grant.merchantPseudonym(), LIMITS.maxHistoryRows());
+                fixture.grant.merchantPseudonym(), LIMITS.maxHistoryRows(), fixture.grant.windows());
         assertThat(reader(wrongEpoch, new AtomicBoolean(true), () -> { }, System::nanoTime)
                 .evaluate(fixture.request).outcome()).isEqualTo(PrivateMerchantDiagnosticReader.Outcome.DENIED);
 
@@ -912,6 +946,37 @@ class MerchantVerifiedSourceAdmissionEndToEndIntegrationTest {
         PrivateMerchantDiagnosticReader reader = reader(grant, new AtomicBoolean(true), () -> { }, System::nanoTime);
         return new DiagnosticFixture(admission, prior, current, currentStaged.ticket, currentStaged.assertion,
                 published.reference, grant, reader, request(current, currentStaged, published.reference));
+    }
+
+    private List<DiagnosticFixture> profileFixtures() {
+        VerifiedMerchantAdmission admission = adapter();
+        List<Long> ages = List.of(220L, 160L, 150L, 100L, 60L, 20L);
+        int throughSequence = ages.size();
+        List<SourceEvent> events = new ArrayList<>(throughSequence);
+        List<Staged> staged = new ArrayList<>(throughSequence);
+        for (int index = 0; index < ages.size(); index++) {
+            SourceEvent event = sourceEvent(index + 1, "merchant-a", ages.get(index));
+            events.add(event);
+            staged.add(stageWithEvidence(admission, event, index + 1));
+        }
+        Staged aboveTarget = staged.get(4);
+        Staged belowTarget = staged.get(5);
+        Signed seal = coverage(throughSequence, events.getLast().raw.createdAt());
+        admission.seal(belowTarget.ticket, seal.proof, seal.payload);
+        for (Staged value : staged) { admission.commit(value.ticket); }
+        List<DiagnosticFixture> result = new ArrayList<>(2);
+        for (int targetIndex : List.of(4, 5)) {
+            Staged target = targetIndex == 4 ? aboveTarget : belowTarget;
+            SourceEvent event = events.get(targetIndex);
+            PersistedScore published = publish(event, MongoSourceOccurrenceStore.INITIAL_RUN,
+                    "score-profile-" + event.raw.eventId());
+            admission.bindScored(target.ticket, occurrenceReader, published.reference);
+            PrivateMerchantDiagnosticReader.ReadGrant grant = readGrant(event, "merchant-a");
+            PrivateMerchantDiagnosticReader reader = reader(grant, new AtomicBoolean(true), () -> { }, System::nanoTime);
+            result.add(new DiagnosticFixture(admission, null, event, target.ticket, target.assertion,
+                    published.reference, grant, reader, request(event, target, published.reference)));
+        }
+        return List.copyOf(result);
     }
 
     private VerifiedMerchantAdmission adapter() {
@@ -1041,7 +1106,9 @@ class MerchantVerifiedSourceAdmissionEndToEndIntegrationTest {
     private PrivateMerchantDiagnosticReader.ReadGrant readGrant(SourceEvent event, String merchantId) {
         return new PrivateMerchantDiagnosticReader.ReadGrant("merchant_diagnostic_reader",
                 PrivateMerchantDiagnosticReader.PURPOSE, PrivateMerchantDiagnosticReader.AUDIENCE,
-                pseudonyms.scope(sourceScope(event)), pseudonyms.merchant("institution-a", merchantId), LIMITS.maxHistoryRows());
+                pseudonyms.scope(sourceScope(event)), pseudonyms.merchant("institution-a", merchantId), LIMITS.maxHistoryRows(),
+                new MerchantProfileProjector.Windows(Duration.ofSeconds(120), Duration.ofSeconds(120),
+                        LIMITS.maxHistoryRows()));
     }
 
     private static PrivateMerchantDiagnosticReader.Request request(SourceEvent event, Staged staged,

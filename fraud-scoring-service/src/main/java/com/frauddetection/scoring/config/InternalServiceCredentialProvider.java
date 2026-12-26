@@ -30,15 +30,34 @@ final class InternalServiceCredentialProvider {
         if (!"JWT_SERVICE_IDENTITY".equals(properties.normalizedMode())) {
             return "";
         }
+        return bearerToken(properties.jwt().audience(), properties.jwtAuthorities(), null, null);
+    }
+
+    String bearerToken(String audience, String authority, String purpose, String requestDigest) {
+        if (!properties.jwtAuthorities().contains(authority)) {
+            throw new IllegalStateException("Internal JWT authority is not configured for this operation.");
+        }
+        return bearerToken(audience, java.util.List.of(authority), purpose, requestDigest);
+    }
+
+    private String bearerToken(String audience, java.util.List<String> authorities, String purpose, String requestDigest) {
+        if (!"JWT_SERVICE_IDENTITY".equals(properties.normalizedMode()) || audience == null || audience.isBlank()) {
+            throw new IllegalStateException("Internal JWT service identity is unavailable.");
+        }
         Instant now = Instant.now();
-        JWTClaimsSet claims = new JWTClaimsSet.Builder()
+        java.time.Duration lifetime = purpose == null || properties.jwt().ttl().compareTo(java.time.Duration.ofSeconds(60)) <= 0
+                ? properties.jwt().ttl() : java.time.Duration.ofSeconds(60);
+        JWTClaimsSet.Builder claimBuilder = new JWTClaimsSet.Builder()
                 .issuer(properties.jwt().issuer())
-                .audience(properties.jwt().audience())
+                .audience(audience)
                 .issueTime(Date.from(now))
-                .expirationTime(Date.from(now.plus(properties.jwt().ttl())))
+                .expirationTime(Date.from(now.plus(lifetime)))
                 .claim("service_name", properties.normalizedServiceName())
-                .claim("authorities", properties.jwtAuthorities())
-                .build();
+                .claim("authorities", authorities);
+        if (purpose != null && requestDigest != null) {
+            claimBuilder.claim("purpose", purpose).claim("request_digest", requestDigest);
+        }
+        JWTClaimsSet claims = claimBuilder.build();
         SignedJWT jwt = new SignedJWT(
                 new JWSHeader.Builder(jwsAlgorithm())
                         .type(JOSEObjectType.JWT)

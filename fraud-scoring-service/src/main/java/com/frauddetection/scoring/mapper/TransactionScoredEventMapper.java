@@ -10,7 +10,6 @@ import com.frauddetection.scoring.domain.FraudScoreResult;
 import com.frauddetection.scoring.domain.FraudScoringRequest;
 import org.springframework.stereotype.Component;
 
-import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -59,7 +58,7 @@ public class TransactionScoredEventMapper {
                 event.correlationId(),
                 event.customerId(),
                 event.accountId(),
-                Instant.now(),
+                scoringRequest.now(),
                 event.transactionTimestamp(),
                 event.transactionAmount(),
                 event.merchantInfo(),

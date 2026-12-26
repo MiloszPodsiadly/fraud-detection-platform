@@ -1,6 +1,6 @@
 package com.frauddetection.scoring.orchestration.runtime;
 
-import com.frauddetection.scoring.orchestration.FraudSignalEngineRegistry;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -39,7 +39,7 @@ class FraudEngineExecutionPolicyTest {
 
         entries.clear();
 
-        assertThat(policy.enginePolicies()).hasSize(4);
+        assertThat(policy.enginePolicies()).hasSize(FraudEngineIdentityContract.engineOrder().size());
         assertThatThrownBy(() -> policy.enginePolicies().clear())
                 .isInstanceOf(UnsupportedOperationException.class);
     }
@@ -65,7 +65,7 @@ class FraudEngineExecutionPolicyTest {
                 .hasMessage("ENGINE_EXECUTION_POLICY_DUPLICATE_ENGINE_ID");
         assertThatThrownBy(() -> new FraudScoringOrchestratorExecutionPolicy(List.of(defaultEntries().get(0))))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("ENGINE_EXECUTION_POLICY_REQUIRED_ENTRY_MISSING");
+                .hasMessage("ENGINE_EXECUTION_POLICY_COMPLETE_INVENTORY_REQUIRED");
     }
 
     @Test
@@ -83,12 +83,43 @@ class FraudEngineExecutionPolicyTest {
     }
 
     @Test
-    void devicePolicyMustRemainOptional() {
-        assertThatThrownBy(() -> new FraudScoringOrchestratorExecutionPolicy(List.of(
-                new FraudEngineExecutionPolicy("rules.primary", Duration.ofMillis(250), true),
-                new FraudEngineExecutionPolicy("ml.python.primary", Duration.ofSeconds(1), false),
-                new FraudEngineExecutionPolicy("device.primary", Duration.ofMillis(250), true)
-        ))).hasMessage("ENGINE_EXECUTION_POLICY_OPTIONAL_ENGINE_REQUIRED");
+    void orchestratorPolicyRequiresBoundedPositiveOverallDeadline() {
+        assertThatThrownBy(() -> new FraudScoringOrchestratorExecutionPolicy(defaultEntries(), null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("overallDeadline is required");
+        assertThatThrownBy(() -> new FraudScoringOrchestratorExecutionPolicy(defaultEntries(), Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("overallDeadline must be positive");
+        assertThatThrownBy(() -> new FraudScoringOrchestratorExecutionPolicy(defaultEntries(), Duration.ofSeconds(11)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("overallDeadline exceeds bounded maximum");
+    }
+
+    @Test
+    void remainingOverallBudgetNeverResetsAndFailsClosedOnBackwardTicker() {
+        FraudScoringOrchestratorExecutionPolicy policy =
+                new FraudScoringOrchestratorExecutionPolicy(defaultEntries(), Duration.ofMillis(60));
+
+        assertThat(policy.remainingOverallBudget(1_000L, 1_000L)).isEqualTo(Duration.ofMillis(60));
+        assertThat(policy.remainingOverallBudget(1_000L, 50_001_000L)).isEqualTo(Duration.ofMillis(10));
+        assertThat(policy.remainingOverallBudget(1_000L, 60_001_000L)).isZero();
+        assertThat(policy.remainingOverallBudget(1_000L, 999L)).isZero();
+    }
+
+    @Test
+    void allFourCandidatePoliciesMustRemainOptional() {
+        for (String engineId : FraudEngineIdentityContract.engineOrder().stream()
+                .filter(FraudEngineIdentityContract::isOptionalCandidateEngineId)
+                .toList()) {
+            List<FraudEngineExecutionPolicy> entries = new ArrayList<>(defaultEntries());
+            int index = FraudEngineIdentityContract.orderOf(engineId);
+            FraudEngineExecutionPolicy current = entries.get(index);
+            entries.set(index, new FraudEngineExecutionPolicy(engineId, current.deadline(), true));
+
+            assertThatThrownBy(() -> new FraudScoringOrchestratorExecutionPolicy(entries))
+                    .as(engineId)
+                    .hasMessage("ENGINE_EXECUTION_POLICY_OPTIONAL_ENGINE_REQUIRED");
+        }
     }
 
     @Test
@@ -98,7 +129,7 @@ class FraudEngineExecutionPolicyTest {
 
         assertThat(policy.enginePolicies())
                 .extracting(FraudEngineExecutionPolicy::engineId)
-                .containsExactlyInAnyOrder("rules.primary", "ml.python.primary", "velocity.primary", "device.primary");
+                .containsExactlyElementsOf(FraudEngineIdentityContract.engineOrder());
     }
 
     @Test
@@ -117,18 +148,24 @@ class FraudEngineExecutionPolicyTest {
         FraudScoringOrchestratorExecutionPolicy policy =
                 FraudScoringOrchestratorExecutionPolicy.defaultInternalPolicy();
 
-        FraudEngineExecutionPolicy rules = policy.policyFor(FraudSignalEngineRegistry.RULES_PRIMARY_ENGINE_ID);
-        FraudEngineExecutionPolicy ml = policy.policyFor(FraudSignalEngineRegistry.PYTHON_ML_PRIMARY_ENGINE_ID);
-        FraudEngineExecutionPolicy velocity = policy.policyFor(FraudSignalEngineRegistry.VELOCITY_PRIMARY_ENGINE_ID);
-        FraudEngineExecutionPolicy device = policy.policyFor(FraudSignalEngineRegistry.DEVICE_PRIMARY_ENGINE_ID);
+        FraudEngineExecutionPolicy rules = policy.policyFor(FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID);
+        FraudEngineExecutionPolicy ml = policy.policyFor(FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID);
+        FraudEngineExecutionPolicy velocity = policy.policyFor(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID);
+        FraudEngineExecutionPolicy device = policy.policyFor(FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID);
+        FraudEngineExecutionPolicy merchant = policy.policyFor(FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID);
+        FraudEngineExecutionPolicy graph = policy.policyFor(FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID);
 
         assertThat(rules.required()).isTrue();
         assertThat(ml.required()).isFalse();
         assertThat(velocity.required()).isFalse();
         assertThat(device.required()).isFalse();
+        assertThat(merchant.required()).isFalse();
+        assertThat(graph.required()).isFalse();
         assertThat(ml.deadline()).isGreaterThan(rules.deadline());
         assertThat(velocity.deadline()).isEqualTo(rules.deadline());
         assertThat(device.deadline()).isEqualTo(rules.deadline());
+        assertThat(merchant.deadline()).isEqualTo(rules.deadline());
+        assertThat(graph.deadline()).isEqualTo(rules.deadline());
     }
 
     private List<FraudEngineExecutionPolicy> defaultEntries() {

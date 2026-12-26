@@ -8,9 +8,7 @@ import com.frauddetection.common.events.engine.FraudEngineResult;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.enums.RiskLevel;
 import com.frauddetection.common.events.features.FraudFeatureContract;
-import com.frauddetection.common.events.features.VelocityFeatureContract;
 import com.frauddetection.common.events.intelligence.EngineIntelligenceSummary;
-import com.frauddetection.common.events.model.Money;
 import com.frauddetection.common.testsupport.fixture.TransactionFixtures;
 import com.frauddetection.scoring.config.ScoringMode;
 import com.frauddetection.scoring.config.ScoringProperties;
@@ -21,7 +19,6 @@ import com.frauddetection.scoring.engine.FraudSignalEvaluation;
 import com.frauddetection.scoring.engine.FraudSignalEngine;
 import com.frauddetection.scoring.engine.ml.PythonMlSignalEngine;
 import com.frauddetection.scoring.engine.rules.RuleBasedSignalEngine;
-import com.frauddetection.scoring.engine.velocity.VelocitySignalEngine;
 import com.frauddetection.scoring.features.FeatureSnapshotReaderFactory;
 import com.frauddetection.scoring.observability.ScoringMetrics;
 import com.frauddetection.scoring.orchestration.aggregation.FraudEngineAggregationPolicy;
@@ -34,24 +31,17 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.RecordComponent;
-import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.frauddetection.scoring.orchestration.FraudScoringOrchestratorTestSupport.context;
 import static com.frauddetection.scoring.orchestration.FraudScoringOrchestratorTestSupport.engineIds;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class FraudScoringOrchestratorRealAdapterCompositionTest {
-    private static final List<String> ACTIVE_RULES_ML_VELOCITY_ENGINE_IDS = List.of(
-            "rules.primary",
-            "ml.python.primary",
-            "velocity.primary"
-    );
-
     @Test
     void realRuleAndPythonMlAdaptersExecuteTogether() {
         RecordingMlClient mlClient = new RecordingMlClient(availableMlOutput());
@@ -86,22 +76,19 @@ class FraudScoringOrchestratorRealAdapterCompositionTest {
     }
 
     @Test
-    void realRulesMlBoundaryAndVelocityComposeIntoCanonicalPublicEngineIntelligence() {
+    void baselineEngineIntelligenceEmitsAllSlotsAndSkipsPostPublicationEngines() {
         RecordingMlClient mlClient = new RecordingMlClient(availableMlOutput());
-        ScoringContext context = velocityReadyContext();
-        FraudScoringOrchestrationResult result = orchestrator(realRuleEngine(), realMlEngine(mlClient), realVelocityEngine())
-                .evaluate(context);
-        FraudScoringOrchestrationResult withoutVelocity = orchestrator(realRuleEngine(), realMlEngine(new RecordingMlClient(availableMlOutput())))
-                .evaluate(context);
+        ScoringContext baselineContext = context();
+        FraudScoringOrchestrationResult result = orchestrator(realRuleEngine(), realMlEngine(mlClient))
+                .evaluate(baselineContext);
 
-        assertThat(result.engineResults()).hasSize(3);
-        assertThat(engineIds(result)).containsExactlyElementsOf(ACTIVE_RULES_ML_VELOCITY_ENGINE_IDS);
-        assertThat(result.registeredEngineIds()).containsExactlyElementsOf(ACTIVE_RULES_ML_VELOCITY_ENGINE_IDS);
-        assertThat(result.registeredEngineIds()).doesNotContain("device.primary", "merchant.primary", "graph.primary");
+        assertThat(result.engineResults()).hasSize(2);
+        assertThat(engineIds(result)).containsExactly("rules.primary", "ml.python.primary");
+        assertThat(result.registeredEngineIds()).containsExactly("rules.primary", "ml.python.primary");
         assertThat(result.engineResults()).extracting(FraudEngineResult::status)
-                .containsExactly(FraudEngineStatus.AVAILABLE, FraudEngineStatus.AVAILABLE, FraudEngineStatus.AVAILABLE);
+                .containsExactly(FraudEngineStatus.AVAILABLE, FraudEngineStatus.AVAILABLE);
         assertThat(result.engineResults()).allSatisfy(engineResult -> {
-            assertThat(engineResult.generatedAt()).isNotEqualTo(context.receivedAt());
+            assertThat(engineResult.generatedAt()).isNotEqualTo(baselineContext.receivedAt());
             assertThat(engineResult.generatedAt()).isBeforeOrEqualTo(result.generatedAt());
             assertThat(engineResult.latencyMs()).isNotNull();
         });
@@ -111,53 +98,33 @@ class FraudScoringOrchestratorRealAdapterCompositionTest {
                 FraudEngineAggregationPolicy.defaultInternalPolicy()
         );
         EngineIntelligenceSummary summary = publicMapper.map(aggregationService.aggregate(result));
-        EngineIntelligenceSummary twoEngineSummary = publicMapper.map(aggregationService.aggregate(withoutVelocity));
-
         assertThat(summary.engines()).extracting(engine -> engine.engineId())
-                .containsExactly(
-                        "rules.primary", "ml.python.primary", "velocity.primary",
+                .containsExactly("rules.primary", "ml.python.primary", "velocity.primary",
                         "device.primary", "merchant.primary", "graph.primary");
         assertThat(summary.engines()).extracting(engine -> engine.status())
                 .containsExactly(
                         FraudEngineStatus.AVAILABLE,
                         FraudEngineStatus.AVAILABLE,
-                        FraudEngineStatus.AVAILABLE,
-                        FraudEngineStatus.SKIPPED,
-                        FraudEngineStatus.SKIPPED,
-                        FraudEngineStatus.SKIPPED
-                );
-        assertThat(summary.comparison()).isEqualTo(twoEngineSummary.comparison());
-        assertThat(summary.diagnosticSignals()).extracting(signal -> signal.engineId())
-                .contains(FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID);
-        assertThat(twoEngineSummary.engines()).extracting(engine -> engine.engineId())
-                .containsExactly(
-                        "rules.primary", "ml.python.primary", "velocity.primary",
-                        "device.primary", "merchant.primary", "graph.primary");
-        assertThat(twoEngineSummary.engines()).extracting(engine -> engine.status())
-                .containsExactly(
-                        FraudEngineStatus.AVAILABLE,
-                        FraudEngineStatus.AVAILABLE,
                         FraudEngineStatus.SKIPPED,
                         FraudEngineStatus.SKIPPED,
                         FraudEngineStatus.SKIPPED,
                         FraudEngineStatus.SKIPPED
                 );
-        assertThat(withoutVelocity.registeredEngineIds()).containsExactly(
-                FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID,
-                FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID
-        );
         assertThat(mlClient.calls()).isEqualTo(1);
     }
 
     @Test
-    void registeredVelocitySkippedByTheRuntimeFailsClosedAtThePublicMapper() {
+    void postPublicationVelocityIsNeverInvokedByTheBaselineRuntime() {
         RecordingMlClient mlClient = new RecordingMlClient(availableMlOutput());
+        AtomicInteger velocityCalls = new AtomicInteger();
         FraudScoringOrchestrator orchestrator = orchestrator(
                 realRuleEngine(),
                 realMlEngine(mlClient),
                 new FraudScoringOrchestratorTestSupport.FakeFraudSignalEngine(
                         FraudScoringOrchestratorTestSupport.velocityDescriptor(),
-                        ignored -> new FraudSignalEvaluation(
+                        ignored -> {
+                            velocityCalls.incrementAndGet();
+                            return new FraudSignalEvaluation(
                                 FraudEngineStatus.SKIPPED,
                                 null,
                                 null,
@@ -168,26 +135,33 @@ class FraudScoringOrchestratorRealAdapterCompositionTest {
                                 null,
                                 null,
                                 "OPTIONAL_ENGINE_NOT_EVALUATED"
-                        )
+                            );
+                        }
                 )
         );
 
         try (orchestrator) {
             FraudScoringOrchestrationResult result = orchestrator.evaluate(context());
-            assertThat(result.registeredEngineIds()).containsExactlyElementsOf(ACTIVE_RULES_ML_VELOCITY_ENGINE_IDS);
-            assertThat(engineIds(result)).containsExactlyElementsOf(ACTIVE_RULES_ML_VELOCITY_ENGINE_IDS);
+            assertThat(result.registeredEngineIds()).containsExactly("rules.primary", "ml.python.primary");
+            assertThat(engineIds(result)).containsExactly("rules.primary", "ml.python.primary");
             assertThat(result.engineResults()).extracting(FraudEngineResult::status)
-                    .containsExactly(FraudEngineStatus.AVAILABLE, FraudEngineStatus.AVAILABLE, FraudEngineStatus.SKIPPED);
+                    .containsExactly(FraudEngineStatus.AVAILABLE, FraudEngineStatus.AVAILABLE);
 
             FraudEngineAggregationService aggregationService = new FraudEngineAggregationService(
                     FraudEngineAggregationPolicy.defaultInternalPolicy()
             );
-            assertThatThrownBy(() -> new PublicEngineIntelligenceMapper().map(aggregationService.aggregate(result)))
-                    .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessage("ENGINE_INTELLIGENCE_REGISTERED_ENGINE_SKIPPED");
+            EngineIntelligenceSummary summary = new PublicEngineIntelligenceMapper().map(aggregationService.aggregate(result));
+            assertThat(summary.engines()).extracting(engine -> engine.engineId())
+                    .containsExactly("rules.primary", "ml.python.primary", "velocity.primary",
+                            "device.primary", "merchant.primary", "graph.primary");
+            assertThat(summary.engines()).extracting(engine -> engine.status())
+                    .containsExactly(FraudEngineStatus.AVAILABLE, FraudEngineStatus.AVAILABLE,
+                            FraudEngineStatus.SKIPPED, FraudEngineStatus.SKIPPED,
+                            FraudEngineStatus.SKIPPED, FraudEngineStatus.SKIPPED);
         }
 
         assertThat(mlClient.calls()).isEqualTo(1);
+        assertThat(velocityCalls).hasValue(0);
     }
 
     @Test
@@ -237,48 +211,6 @@ class FraudScoringOrchestratorRealAdapterCompositionTest {
                 mlClient,
                 new ScoringMetrics(new SimpleMeterRegistry())
         ));
-    }
-
-    private VelocitySignalEngine realVelocityEngine() {
-        return new VelocitySignalEngine(new FeatureSnapshotReaderFactory());
-    }
-
-    private ScoringContext velocityReadyContext() {
-        TransactionEnrichedEvent event = TransactionFixtures.enrichedTransaction().build();
-        Map<String, Object> features = new HashMap<>(event.featureSnapshot());
-        features.put(FraudFeatureContract.RECENT_TRANSACTION_COUNT, 6);
-        features.put(
-                FraudFeatureContract.RECENT_TRANSACTION_COUNT_WINDOW,
-                VelocityFeatureContract.CANONICAL_RECENT_TRANSACTION_COUNT_WINDOW_TEXT
-        );
-        features.put(FraudFeatureContract.RECENT_AMOUNT_SUM_PLN, new BigDecimal("100.00"));
-        features.put(
-                FraudFeatureContract.RECENT_AMOUNT_SUM_WINDOW,
-                VelocityFeatureContract.CANONICAL_RECENT_TRANSACTION_COUNT_WINDOW_TEXT
-        );
-        features.put(FraudFeatureContract.TRANSACTION_VELOCITY_PER_MINUTE, 6.0d);
-        TransactionEnrichedEvent eventWithVelocityFeatures = new TransactionEnrichedEvent(
-                event.eventId(),
-                event.transactionId(),
-                event.correlationId(),
-                event.customerId(),
-                event.accountId(),
-                event.createdAt(),
-                event.transactionTimestamp(),
-                new Money(new BigDecimal("100.00"), "PLN"),
-                event.merchantInfo(),
-                event.deviceInfo(),
-                event.locationInfo(),
-                event.customerContext(),
-                Map.copyOf(features)
-        );
-        return new ScoringContext(
-                eventWithVelocityFeatures,
-                eventWithVelocityFeatures.featureSnapshot(),
-                ScoringMode.ML,
-                eventWithVelocityFeatures.correlationId(),
-                FraudScoringOrchestratorTestSupport.RECEIVED_AT
-        );
     }
 
     private ScoringContext invalidRulesContext() {

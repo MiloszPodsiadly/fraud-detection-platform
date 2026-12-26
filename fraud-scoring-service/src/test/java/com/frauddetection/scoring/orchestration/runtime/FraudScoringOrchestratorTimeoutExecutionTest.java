@@ -2,6 +2,7 @@ package com.frauddetection.scoring.orchestration.runtime;
 
 import com.frauddetection.common.events.contract.TransactionEnrichedEvent;
 import com.frauddetection.common.events.engine.FraudEngineConfidence;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
 import com.frauddetection.common.events.engine.FraudEngineResult;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
 import com.frauddetection.common.events.engine.FraudEngineType;
@@ -84,6 +85,36 @@ class FraudScoringOrchestratorTimeoutExecutionTest {
                 .contains(FraudScoringExecutionWarningCode.ENGINE_TIMEOUT_RECORDED);
         assertThat(result.engineResults().get(1).toString()).doesNotContain("LOW");
         assertNoDecisionSurface();
+    }
+
+    @Test
+    void exhaustedOverallDeadlineDoesNotInvokeNextRegisteredEngine() {
+        MutableClock clock = new MutableClock(RECEIVED_AT);
+        int[] mlEvaluations = {0};
+
+        FraudScoringOrchestrationResult result;
+        try (FraudScoringOrchestrator orchestrator = orchestrator(
+                List.of(ScriptedFutureMode.COMPLETED, ScriptedFutureMode.COMPLETED),
+                clock,
+                new RecordingMetrics(),
+                engine(ruleDescriptor(), ignored -> {
+                    clock.advance(Duration.ofMillis(30));
+                    return availableResult(ruleDescriptor(), 0.82d, RiskLevel.HIGH);
+                }),
+                engine(mlDescriptor(), ignored -> {
+                    mlEvaluations[0]++;
+                    return availableResult(mlDescriptor(), 0.72d, RiskLevel.MEDIUM);
+                }),
+                Duration.ofMillis(30)
+        )) {
+            result = orchestrator.evaluate(context());
+        }
+
+        assertThat(result.engineResults()).extracting(FraudEngineResult::status)
+                .containsExactly(FraudEngineStatus.AVAILABLE, FraudEngineStatus.TIMEOUT);
+        assertThat(result.engineResults().get(1).latencyMs()).isZero();
+        assertThat(mlEvaluations[0]).isZero();
+        assertThat(result.status()).isEqualTo(FraudScoringOrchestrationStatus.PARTIAL);
     }
 
     @Test
@@ -261,10 +292,31 @@ class FraudScoringOrchestratorTimeoutExecutionTest {
             FraudSignalEngine rules,
             FraudSignalEngine ml
     ) {
+        return orchestrator(modes, clock, metrics, rules, ml, Duration.ofSeconds(2));
+    }
+
+    private FraudScoringOrchestrator orchestrator(
+            List<ScriptedFutureMode> modes,
+            Clock clock,
+            FraudScoringOrchestratorMetrics metrics,
+            FraudSignalEngine rules,
+            FraudSignalEngine ml,
+            Duration overallDeadline
+    ) {
         FraudScoringOrchestratorExecutionPolicy policy = new FraudScoringOrchestratorExecutionPolicy(List.of(
-                new FraudEngineExecutionPolicy("rules.primary", RULES_DEADLINE, true),
-                new FraudEngineExecutionPolicy("ml.python.primary", ML_DEADLINE, false)
-        ));
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.RULES_PRIMARY_ENGINE_ID, RULES_DEADLINE, true),
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.PYTHON_ML_PRIMARY_ENGINE_ID, ML_DEADLINE, false),
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.VELOCITY_PRIMARY_ENGINE_ID, Duration.ofMillis(250), false),
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.DEVICE_PRIMARY_ENGINE_ID, Duration.ofMillis(250), false),
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.MERCHANT_PRIMARY_ENGINE_ID, Duration.ofMillis(250), false),
+                new FraudEngineExecutionPolicy(
+                        FraudEngineIdentityContract.GRAPH_PRIMARY_ENGINE_ID, Duration.ofMillis(250), false)
+        ), overallDeadline);
         return new FraudScoringOrchestrator(
                 new FraudSignalEngineRegistry(List.of(rules, ml)),
                 policy,

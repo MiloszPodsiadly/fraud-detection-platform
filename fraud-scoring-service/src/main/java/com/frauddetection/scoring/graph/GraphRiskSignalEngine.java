@@ -10,15 +10,12 @@ import com.frauddetection.scoring.context.ScoringContext;
 import com.frauddetection.scoring.engine.FraudEngineDescriptor;
 import com.frauddetection.scoring.engine.FraudSignalEngine;
 import com.frauddetection.scoring.engine.FraudSignalEvaluation;
-import com.frauddetection.scoring.orchestration.runtime.BoundedFraudEngineExecutor;
-import com.frauddetection.scoring.orchestration.runtime.FraudEngineExecutionPolicy;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 
 /** Disabled, disconnected diagnostic candidate. It has no production provider or runtime registration. */
-final class GraphRiskSignalEngine implements FraudSignalEngine, AutoCloseable {
+final class GraphRiskSignalEngine implements FraudSignalEngine {
     static final String ENGINE_ID = "graph.primary";
     static final String NOT_CALIBRATED_REASON = "GRAPH_SIGNAL_NOT_CALIBRATED";
     private static final String ENGINE_VERSION = "graph-v1";
@@ -28,28 +25,17 @@ final class GraphRiskSignalEngine implements FraudSignalEngine, AutoCloseable {
 
     private final GraphRiskEvidenceAccess access;
     private final GraphRiskDiagnosticPolicy policy;
-    private final BoundedFraudEngineExecutor executor;
-    private final Duration deadline;
 
     /** No provider is the production-safe default; it never attempts an evidence read. */
     GraphRiskSignalEngine() {
         access = null;
         policy = null;
-        executor = null;
-        deadline = null;
     }
 
-    /** Package-private test seam; no production configuration constructs this candidate. */
-    GraphRiskSignalEngine(GraphRiskEvidenceAccess access, Duration deadline) {
-        this(access, deadline, BoundedFraudEngineExecutor.defaultInternalExecutor());
-    }
-
-    GraphRiskSignalEngine(GraphRiskEvidenceAccess access, Duration deadline,
-                          BoundedFraudEngineExecutor executor) {
+    /** Package-private seam; execution deadlines belong to the common runner and owner boundary. */
+    GraphRiskSignalEngine(GraphRiskEvidenceAccess access) {
         this.access = Objects.requireNonNull(access, "GRAPH_EVIDENCE_ACCESS_REQUIRED");
         this.policy = new GraphRiskDiagnosticPolicy();
-        this.deadline = new FraudEngineExecutionPolicy(ENGINE_ID, deadline, false).deadline();
-        this.executor = Objects.requireNonNull(executor, "GRAPH_ENGINE_EXECUTOR_REQUIRED");
     }
 
     @Override
@@ -58,14 +44,7 @@ final class GraphRiskSignalEngine implements FraudSignalEngine, AutoCloseable {
         if (access == null) {
             return unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_PROVIDER_NOT_CONFIGURED);
         }
-        BoundedFraudEngineExecutor.ExecutionResult<FraudSignalEvaluation> execution = executor.execute(
-                () -> evaluateScoped(context), deadline);
-        return switch (execution.status()) {
-            case COMPLETED -> execution.value();
-            case TIMED_OUT -> unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_READ_DEADLINE_EXCEEDED);
-            case REJECTED -> unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_ACCESS_REJECTED);
-            case FAILED -> unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_AUTHORITY_UNAVAILABLE);
-        };
+        return evaluateScoped(context);
     }
 
     private FraudSignalEvaluation evaluateScoped(ScoringContext context) {
@@ -74,7 +53,7 @@ final class GraphRiskSignalEngine implements FraudSignalEngine, AutoCloseable {
             if (read == null) {
                 return unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_PROVIDER_NOT_CONFIGURED);
             }
-            if (read.status() == GraphRiskEvidenceRead.Status.VERIFIED_POSITIVE) {
+            if (read.positive()) {
                 if (!read.isBoundTo(context) || read.binding() == null) {
                     return unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_AUTHORITY_DENIED);
                 }
@@ -83,7 +62,7 @@ final class GraphRiskSignalEngine implements FraudSignalEngine, AutoCloseable {
                 if (current == null) {
                     return unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_PROVIDER_NOT_CONFIGURED);
                 }
-                if (current.status() == GraphRiskEvidenceRead.Status.VERIFIED_POSITIVE
+                if (current.positive()
                         && (!current.isBoundTo(context)
                         || !read.sameBoundWitnessAtNonRegressingReadTime(current))) {
                     return unavailable(GraphRiskDiagnosticPolicy.ReasonCode.GRAPH_AUTHORITY_DENIED);
@@ -100,7 +79,8 @@ final class GraphRiskSignalEngine implements FraudSignalEngine, AutoCloseable {
     }
 
     private static FraudSignalEvaluation map(GraphRiskDiagnosticPolicy.Diagnostic diagnostic) {
-        boolean observed = diagnostic.state() == GraphRiskDiagnosticPolicy.State.OBSERVED;
+        boolean observed = diagnostic.state() == GraphRiskDiagnosticPolicy.State.OBSERVED
+                || diagnostic.state() == GraphRiskDiagnosticPolicy.State.CORROBORATED_RISK_PATTERN;
         String reasonCode = diagnostic.reasonCode().wireValue();
         List<String> reasonCodes = observed
                 ? List.of(reasonCode, NOT_CALIBRATED_REASON)
@@ -124,8 +104,4 @@ final class GraphRiskSignalEngine implements FraudSignalEngine, AutoCloseable {
     }
 
     @Override public FraudEngineDescriptor descriptor() { return DESCRIPTOR; }
-
-    @Override public void close() {
-        if (executor != null) { executor.close(); }
-    }
 }

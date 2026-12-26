@@ -170,6 +170,8 @@ class FraudEngineContractRuntimeIsolationTest {
                 scoringRoot.resolve("config/EngineIntelligenceRuntimeConfigurationValidator.java")
         );
         String compositeRuntime = Files.readString(scoringRoot.resolve("service/CompositeFraudScoringEngine.java"));
+        String registry = Files.readString(scoringRoot.resolve("orchestration/FraudSignalEngineRegistry.java"));
+        String orchestrator = Files.readString(scoringRoot.resolve("orchestration/FraudScoringOrchestrator.java"));
 
         assertThat(existingScoringRuntime)
                 .doesNotContain("FraudSignalEngine")
@@ -180,13 +182,24 @@ class FraudEngineContractRuntimeIsolationTest {
                 .doesNotContain("engineResults");
         assertThat(runtimeConfiguration)
                 .contains("@ConditionalOnProperty(name = EngineIntelligenceEmissionProperties.PROPERTY_NAME, havingValue = \"true\")")
+                .contains("@ConditionalOnBean({RuleBasedFraudScoringEngine.class, MlFraudScoringEngine.class})")
+                .contains("static class SharedScoringRuntimeConfig")
                 .contains("FraudSignalEngineRegistry fraudSignalEngineRegistry(")
-                .contains("List.of(ruleBasedSignalEngine, pythonMlSignalEngine)")
-                .contains("List.of(ruleBasedSignalEngine, pythonMlSignalEngine, velocity)")
+                .contains("List.of(")
+                .contains("ruleBasedSignalEngine, pythonMlSignalEngine, velocitySignalEngine")
                 .doesNotContain("DeviceRiskSignalEngine")
                 .doesNotContain("MerchantRiskSignalEngine")
                 .doesNotContain("GraphRiskSignalEngine")
                 .doesNotContain("graph.primary");
+        assertThat(registry)
+                .contains("enginesForPhase(ExecutionPhase phase)")
+                .contains("FraudEngineIdentityContract.engineDefinitionFor")
+                .contains("definition.executionPhase() == phase");
+        assertThat(orchestrator)
+                .contains("return evaluate(context, ExecutionPhase.PRE_SCORE);")
+                .contains("evaluate(ScoringContext context, ExecutionPhase phase)")
+                .contains("registeredEnginesForPhase(phase)")
+                .doesNotContain("registeredEnginesForPhase(ExecutionPhase.POST_PUBLICATION)");
         assertThat(graphCandidate)
                 .contains("final class GraphRiskSignalEngine")
                 .doesNotContain("public class GraphRiskSignalEngine", "@Component", "@Service", "@Configuration");
@@ -290,11 +303,13 @@ class FraudEngineContractRuntimeIsolationTest {
                 scoringRoot.resolve("engine/rules"),
                 scoringRoot.resolve("engine/ml"),
                 scoringRoot.resolve("orchestration"),
-                reviewedProducerWiring
+                reviewedProducerWiring,
+                scoringRoot.resolve("domain/OccurrenceScoringResultReuse.java")
         );
         String compositeRuntime = Files.readString(scoringRoot.resolve("service/CompositeFraudScoringEngine.java"));
         String ruleRuntime = Files.readString(scoringRoot.resolve("service/RuleBasedFraudScoringEngine.java"));
         String mlRuntime = Files.readString(scoringRoot.resolve("service/MlFraudScoringEngine.java"));
+        String resultReuse = Files.readString(scoringRoot.resolve("domain/OccurrenceScoringResultReuse.java"));
         String alertRuntime = javaSources(repositoryRoot.resolve("alert-service/src/main/java"));
         String uiRuntime = analystConsoleUiSourcesExceptTransactionRiskIntelligence(repositoryRoot);
 
@@ -317,6 +332,9 @@ class FraudEngineContractRuntimeIsolationTest {
                 .doesNotContain("FraudScoringOrchestrator")
                 .doesNotContain("FraudIntelligenceResult")
                 .doesNotContain("engineResults[]");
+        assertThat(resultReuse)
+                .contains("evaluateDiagnosticRules(ScoringContext context, RuleBasedSignalEngine engine)")
+                .contains("evaluateDiagnosticMl(ScoringContext context, PythonMlSignalEngine engine)");
         assertThat(compositeRuntime)
                 .doesNotContain("RuleBasedSignalEngine")
                 .doesNotContain("FraudSignalEngine")
@@ -349,11 +367,13 @@ class FraudEngineContractRuntimeIsolationTest {
                 scoringRoot.resolve("engine/rules"),
                 scoringRoot.resolve("engine/ml"),
                 scoringRoot.resolve("orchestration"),
-                reviewedProducerWiring
+                reviewedProducerWiring,
+                scoringRoot.resolve("domain/OccurrenceScoringResultReuse.java")
         );
         String compositeRuntime = Files.readString(scoringRoot.resolve("service/CompositeFraudScoringEngine.java"));
         String ruleRuntime = Files.readString(scoringRoot.resolve("service/RuleBasedFraudScoringEngine.java"));
         String mlRuntime = Files.readString(scoringRoot.resolve("service/MlFraudScoringEngine.java"));
+        String resultReuse = Files.readString(scoringRoot.resolve("domain/OccurrenceScoringResultReuse.java"));
         String alertRuntime = javaSources(repositoryRoot.resolve("alert-service/src/main/java"));
         String uiRuntime = analystConsoleUiSourcesExceptTransactionRiskIntelligence(repositoryRoot);
 
@@ -378,6 +398,9 @@ class FraudEngineContractRuntimeIsolationTest {
                 .doesNotContain("FraudScoringOrchestrator")
                 .doesNotContain("FraudIntelligenceResult")
                 .doesNotContain("engineResults[]");
+        assertThat(resultReuse)
+                .contains("evaluateDiagnosticRules(ScoringContext context, RuleBasedSignalEngine engine)")
+                .contains("evaluateDiagnosticMl(ScoringContext context, PythonMlSignalEngine engine)");
         assertThat(compositeRuntime)
                 .doesNotContain("PythonMlSignalEngine")
                 .doesNotContain("RuleBasedSignalEngine")

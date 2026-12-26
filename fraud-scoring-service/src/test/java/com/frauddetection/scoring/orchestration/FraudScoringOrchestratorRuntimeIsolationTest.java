@@ -7,7 +7,9 @@ import java.io.IOException;
 import java.lang.reflect.RecordComponent;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -116,11 +118,19 @@ class FraudScoringOrchestratorRuntimeIsolationTest {
 
     @Test
     void orchestratorDoesNotUseExternalRuntimeChannels() throws Exception {
-        String orchestrationPackage = javaSources(repositoryRoot().resolve(
+        Path orchestrationRoot = repositoryRoot().resolve(
                 "fraud-scoring-service/src/main/java/com/frauddetection/scoring/orchestration"
-        ));
+        );
+        Path authorityConfigurationPath = orchestrationRoot.resolve("runtime/ActivationAuthorityRuntimeConfiguration.java");
+        Path authorityPropertiesPath = orchestrationRoot.resolve("runtime/ActivationAuthorityProperties.java");
+        Path assessmentPolicyPath = orchestrationRoot.resolve("runtime/MultiEngineRiskAssessmentPolicy.java");
+        String orchestrationRuntime = javaSourcesExcept(
+                orchestrationRoot, authorityConfigurationPath, authorityPropertiesPath, assessmentPolicyPath);
+        String authorityConfiguration = Files.readString(authorityConfigurationPath);
+        String authorityProperties = Files.readString(authorityPropertiesPath);
+        String assessmentPolicy = Files.readString(assessmentPolicyPath);
 
-        assertThat(orchestrationPackage)
+        assertThat(orchestrationRuntime)
                 .doesNotContain("@Component")
                 .doesNotContain("@Service")
                 .doesNotContain("@Bean")
@@ -135,6 +145,16 @@ class FraudScoringOrchestratorRuntimeIsolationTest {
                 .doesNotContain("ApiDto")
                 .doesNotContain("RuleBasedFraudScoringEngine")
                 .doesNotContain("MlFraudScoringEngine");
+        assertThat(assessmentPolicy)
+                .contains("TransactionScoredEvent")
+                .doesNotContain("@Component", "@Service", "@Bean", "@Configuration", "KafkaTemplate", "RestTemplate",
+                        "WebClient", "alert-service", "Controller", "Repository", "ApiDto");
+        assertThat(authorityConfiguration)
+                .contains("@Configuration", "@Bean", "activationAuthorityTrustProvider", "activationAuthorityVerifier")
+                .doesNotContain("FraudScoringOrchestrator", "FraudSignalEngineRegistry", "FraudScoringOrchestratorExecutionPolicy");
+        assertThat(authorityProperties)
+                .contains("@ConfigurationProperties(\"fraud.scoring.activation\")")
+                .doesNotContain("FraudScoringOrchestrator", "FraudSignalEngineRegistry");
     }
 
     private String javaSources(Path root) throws IOException {
@@ -142,6 +162,22 @@ class FraudScoringOrchestratorRuntimeIsolationTest {
             return "";
         }
         return sourceFiles(root, ".java");
+    }
+
+    private String javaSourcesExcept(Path root, Path... excluded) throws IOException {
+        List<Path> excludedPaths = Arrays.stream(excluded)
+                .map(path -> path.toAbsolutePath().normalize())
+                .toList();
+        try (Stream<Path> files = Files.walk(root)) {
+            StringBuilder content = new StringBuilder();
+            for (Path file : files.filter(Files::isRegularFile)
+                    .filter(path -> path.toString().endsWith(".java"))
+                    .filter(path -> !excludedPaths.contains(path.toAbsolutePath().normalize()))
+                    .toList()) {
+                content.append(Files.readString(file)).append('\n');
+            }
+            return content.toString();
+        }
     }
 
     private String sourceFiles(Path root, String... suffixes) throws IOException {
@@ -165,16 +201,22 @@ class FraudScoringOrchestratorRuntimeIsolationTest {
     }
 
     private void assertOnlyProductionSourceNamed(Path repositoryRoot, String filename, Path expectedPath) throws IOException {
-        try (Stream<Path> files = Files.walk(repositoryRoot)) {
-            assertThat(files.filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().equals(filename))
-                    .filter(path -> path.toString().contains("\\src\\main\\java\\")
-                            || path.toString().contains("/src/main/java/"))
-                    .map(Path::toAbsolutePath)
-                    .map(Path::normalize)
-                    .toList())
-                    .containsExactly(expectedPath.toAbsolutePath().normalize());
+        List<Path> productionMatches = new ArrayList<>();
+        try (Stream<Path> modules = Files.list(repositoryRoot)) {
+            for (Path module : modules.filter(Files::isDirectory).toList()) {
+                Path javaRoot = module.resolve("src/main/java");
+                if (!Files.isDirectory(javaRoot)) {
+                    continue;
+                }
+                try (Stream<Path> files = Files.walk(javaRoot)) {
+                    productionMatches.addAll(files.filter(Files::isRegularFile)
+                            .filter(path -> path.getFileName().toString().equals(filename))
+                            .map(path -> path.toAbsolutePath().normalize())
+                            .toList());
+                }
+            }
         }
+        assertThat(productionMatches).containsExactly(expectedPath.toAbsolutePath().normalize());
     }
 
     private Path repositoryRoot() {

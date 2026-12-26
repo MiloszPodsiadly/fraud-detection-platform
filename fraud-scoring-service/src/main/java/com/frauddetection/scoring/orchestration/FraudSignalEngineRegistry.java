@@ -1,6 +1,7 @@
 package com.frauddetection.scoring.orchestration;
 
 import com.frauddetection.common.events.engine.FraudEngineIdentityContract;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract.ExecutionPhase;
 import com.frauddetection.scoring.engine.FraudEngineDescriptor;
 import com.frauddetection.scoring.engine.FraudSignalEngine;
 
@@ -35,9 +36,12 @@ public final class FraudSignalEngineRegistry {
             if (!FraudEngineIdentityContract.hasExpectedType(engineId, descriptor.engineType())) {
                 throw new IllegalArgumentException("ENGINE_REGISTRY_ENGINE_TYPE_MISMATCH");
             }
-            if ((VELOCITY_PRIMARY_ENGINE_ID.equals(engineId) || DEVICE_PRIMARY_ENGINE_ID.equals(engineId))
-                    && descriptor.required()) {
+            boolean requiredForScoring = FraudEngineIdentityContract.isRequiredScoringExecutionEngineId(engineId);
+            if (descriptor.required() && !requiredForScoring) {
                 throw new IllegalArgumentException("ENGINE_REGISTRY_OPTIONAL_ENGINE_REQUIRED");
+            }
+            if (!descriptor.required() && requiredForScoring) {
+                throw new IllegalArgumentException("ENGINE_REGISTRY_REQUIRED_ENGINE_NOT_REQUIRED");
             }
             if (engineIds.contains(engineId)) {
                 throw new IllegalArgumentException("ENGINE_REGISTRY_DUPLICATE_ENGINE_ID");
@@ -58,6 +62,21 @@ public final class FraudSignalEngineRegistry {
     public List<FraudSignalEngine> orderedEngines() {
         return engines.stream()
                 .map(RegisteredEngine::engine)
+                .toList();
+    }
+
+    /** Returns the canonical phase view of the one registry, preserving catalog order. */
+    public List<FraudSignalEngine> enginesForPhase(ExecutionPhase phase) {
+        Objects.requireNonNull(phase, "ENGINE_EXECUTION_PHASE_REQUIRED");
+        return registeredEnginesForPhase(phase).stream().map(RegisteredEngine::engine).toList();
+    }
+
+    List<RegisteredEngine> registeredEnginesForPhase(ExecutionPhase phase) {
+        Objects.requireNonNull(phase, "ENGINE_EXECUTION_PHASE_REQUIRED");
+        return engines.stream()
+                .filter(engine -> FraudEngineIdentityContract.engineDefinitionFor(engine.descriptor().engineId())
+                        .map(definition -> definition.executionPhase() == phase)
+                        .orElse(false))
                 .toList();
     }
 

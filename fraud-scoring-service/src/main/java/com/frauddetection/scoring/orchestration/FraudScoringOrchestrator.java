@@ -2,6 +2,7 @@ package com.frauddetection.scoring.orchestration;
 
 import com.frauddetection.common.events.engine.FraudEngineResult;
 import com.frauddetection.common.events.engine.FraudEngineStatus;
+import com.frauddetection.common.events.engine.FraudEngineIdentityContract.ExecutionPhase;
 import com.frauddetection.scoring.context.ScoringContext;
 import com.frauddetection.scoring.engine.FraudEngineDescriptor;
 import com.frauddetection.scoring.orchestration.runtime.BoundedFraudEngineExecutor;
@@ -70,20 +71,35 @@ public final class FraudScoringOrchestrator implements AutoCloseable {
     }
 
     public FraudScoringOrchestrationResult evaluate(ScoringContext context) {
+        return evaluatePhase(context, ExecutionPhase.PRE_SCORE);
+    }
+
+    private FraudScoringOrchestrationResult evaluatePhase(ScoringContext context, ExecutionPhase phase) {
         Objects.requireNonNull(context, "context is required");
+        Objects.requireNonNull(phase, "execution phase is required");
+        List<FraudSignalEngineRegistry.RegisteredEngine> phaseEngines =
+                registry.registeredEnginesForPhase(phase);
+        long orchestrationStartedNanos = executionRunner.readNanos();
         List<FraudEngineResult> engineResults = new ArrayList<>();
         List<FraudScoringExecutionWarning> executionWarnings = new ArrayList<>();
-        for (FraudSignalEngineRegistry.RegisteredEngine registeredEngine : registry.registeredEngines()) {
+        for (FraudSignalEngineRegistry.RegisteredEngine registeredEngine : phaseEngines) {
             FraudEngineExecutionPolicy policy = executionPolicy.policyFor(registeredEngine.descriptor().engineId());
+            Duration remainingOverallBudget = executionPolicy.remainingOverallBudget(
+                    orchestrationStartedNanos,
+                    executionRunner.readNanos()
+            );
+            Duration engineDeadline = policy.deadline().compareTo(remainingOverallBudget) <= 0
+                    ? policy.deadline()
+                    : remainingOverallBudget;
             FraudEngineExecutionRunner.FraudEngineExecution execution =
-                    executionRunner.run(registeredEngine, policy, context);
+                    executionRunner.run(registeredEngine, engineDeadline, context);
             FraudEngineResult engineResult = publicationFactory.publish(execution);
 
             engineResults.add(engineResult);
             collectWarningsAndFailureMetric(policy, engineResult, executionWarnings);
             recordMetricsSafely(registeredEngine.descriptor(), policy, engineResult, execution.latency());
         }
-        FraudScoringOrchestrationStatus status = statusFor(registry.registeredEngines(), engineResults);
+        FraudScoringOrchestrationStatus status = statusFor(phaseEngines, engineResults);
         recordOrchestrationSafely(status);
         Instant generatedAt = engineResults.isEmpty()
                 ? clock.instant()
@@ -91,7 +107,7 @@ public final class FraudScoringOrchestrator implements AutoCloseable {
         return new FraudScoringOrchestrationResult(
                 status,
                 engineResults,
-                registry.registeredEngineIds(),
+                phaseEngines.stream().map(engine -> engine.descriptor().engineId()).toList(),
                 executionWarnings,
                 generatedAt
         );

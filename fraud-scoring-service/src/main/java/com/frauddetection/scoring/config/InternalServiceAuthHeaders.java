@@ -30,4 +30,11 @@ public class InternalServiceAuthHeaders {
             headers.setBearerAuth(credentialProvider.bearerToken());
         }
     }
+
+    public void applyForTarget(HttpHeaders headers, String audience, String authority, String purpose, String requestDigest) {
+        if (!properties.enabled() || !"JWT_SERVICE_IDENTITY".equals(properties.normalizedMode())) {
+            throw new IllegalStateException("Authenticated owner handoff requires JWT service identity.");
+        }
+        headers.setBearerAuth(credentialProvider.bearerToken(audience, authority, purpose, requestDigest));
+    }
 }

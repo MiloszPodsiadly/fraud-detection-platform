@@ -89,6 +89,15 @@ class BoundedFraudEngineExecutorSafetyTest {
     }
 
     @Test
+    void exhaustedOverallBudgetDoesNotSubmitEngineTask() {
+        try (BoundedFraudEngineExecutor executor =
+                     new BoundedFraudEngineExecutor(new RejectingExecutorService())) {
+            assertThat(executor.execute(() -> "unused", Duration.ZERO).status())
+                    .isEqualTo(BoundedFraudEngineExecutor.ExecutionStatus.TIMED_OUT);
+        }
+    }
+
+    @Test
     void boundedExecutorDoesNotUseForbiddenConcurrencyConstructs() throws Exception {
         String source = Files.readString(Path.of(
                 "src/main/java/com/frauddetection/scoring/orchestration/runtime/BoundedFraudEngineExecutor.java"
